@@ -3617,3 +3617,25 @@ it does **not** claim that the feature exists.
   parser/unit tests first, then sema/type changes, CFG lowering, cleanup
   integration, executable regressions, and full docs. Do not start another
   feature before this design is implemented and validated.
+
+## §65 — development promotion flow (`review` → `main` → release)
+
+The user directed that ongoing development continue through the GitHub `review`
+branch, with increments integrated there first. Once the combined result is
+implemented and validated, it is to be promoted to `main`, then released from a
+validated `main` commit using the existing release checklist.
+
+- New development increments should be reviewed and merged into `review` first;
+  keep `main` as the validated release line.
+- Do not promote an incomplete feature. The current error-handling work remains
+  design-only until parser/AST, semantic analysis, CFG/LLVM lowering, cleanup
+  integration, feature tests, and documentation all pass their gates.
+- When the integrated result is ready, promote `review` to `main` through a PR
+  and verify the exact resulting `main` commit with CI and the clean-room release
+  gate. Only then create the tagged GitHub release from that exact commit, in
+  accordance with [`release-checklist.md`](release-checklist.md). Do not release
+  directly from `review`.
+- This records the requested future workflow; it does not merge branches, change
+  the current PR base, create a tag, or publish a release now. At the time of
+  recording, the retained GitHub branches are `arena/54774707-kyn`, `main`, and
+  `review`; the current draft PR #75 is still open and unmerged.
