@@ -3635,7 +3635,7 @@ validated `main` commit using the existing release checklist.
   gate. Only then create the tagged GitHub release from that exact commit, in
   accordance with [`release-checklist.md`](release-checklist.md). Do not release
   directly from `review`.
-- This records the requested future workflow; it does not merge branches, change
-  the current PR base, create a tag, or publish a release now. At the time of
-  recording, the retained GitHub branches are `arena/54774707-kyn`, `main`, and
-  `review`; the current draft PR #75 is still open and unmerged.
+- The retained GitHub branches are `arena/54774707-kyn`, `main`, and `review`.
+  PR #75 was retargeted to `review` to follow this integration path; it remains a
+  draft and unmerged because the error-handling feature is not implemented yet.
+  No release tag or artifact was created.
