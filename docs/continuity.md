@@ -3626,7 +3626,8 @@ implemented and validated, it is to be promoted to `main`, then released from a
 validated `main` commit using the existing release checklist.
 
 - New development increments should be reviewed and merged into `review` first;
-  keep `main` as the validated release line.
+  keep `main` as the validated release line. The CI workflow is configured for
+  pushes and pull requests targeting both `review` and `main`.
 - Do not promote an incomplete feature. The current error-handling work remains
   design-only until parser/AST, semantic analysis, CFG/LLVM lowering, cleanup
   integration, feature tests, and documentation all pass their gates.
