@@ -215,6 +215,7 @@ Kyn v0.1 deliberately implements a small, verified core. The following are **ava
 | ❌ Generics or traits | Planned |
 | ✅ `match` over integers, `bool`, enums and tagged unions, with an exhaustive arm list | Implemented |
 | ✅ `defer` | Body runs on every way out of its block, in reverse order; `return`/`break`/`continue` inside one is `E0511` |
+| ❌ Explicit error propagation / `errdefer` | Designed, not implemented; see [design](docs/design-errors.md) |
 | ❌ Closures or exceptions | Planned |
 | ✅ `for` loops | C-style `for (init; cond; step)`, every clause optional, init scoped to the loop |
 | ✅ Variadic `extern` and `export` functions | C default promotions out; context-typed `va_arg()` in |

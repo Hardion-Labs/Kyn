@@ -1082,7 +1082,10 @@ The following are rejected or simply not part of v0.1:
 
 - isolated module namespaces, package registries and module re-exports (basic relative-path and qualified-alias imports are implemented);
 - `switch`, `do`, `goto`, labels;
-- `errdefer`, exceptions, closures, lambdas;
+- `throws`, `raise`, `try`, `catch`, and `errdefer` are not implemented; the
+  selected error semantics are recorded in
+  [the error-handling design](design-errors.md). Exceptions, closures and
+  lambdas are also not implemented;
 - const-polymorphic slice constructors and additional slice ergonomics;
 - generics, traits, interfaces, operator overloading;
 - variadic Kyn functions without a C caller (a variadic declaration must be

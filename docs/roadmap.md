@@ -135,6 +135,10 @@ is selected. Milestones below are directions, not release promises.
 
 ## Next direction
 
+- **Current selected increment: explicit errors and error-only cleanup.** The
+  architecture and target semantics are specified in
+  [design-errors.md](design-errors.md), but no error syntax or compiler support
+  has shipped. The implementation must be validated before this status changes.
 - **Tagged unions are implemented.** A variant may carry a payload (`Circle(f64)`),
   which makes the value `{ tag, payload }` — measured against clang at 16/8 for
   `Circle(f64) | Rect(i32)` with the payload at offset 8. `match` binds the payload
@@ -143,19 +147,18 @@ is selected. Milestones below are directions, not release promises.
   (`E0507`) because it is what the tag holds. At the boundary the value is the
   struct it is and travels as `{ i32, i64 }`, pinned by `abi/cabi_tagged_union` in
   both directions.
-- **`match` is implemented** over integers, `bool` and enums, and is the base a
-  tagged union extends. It lowers to a chain of equality branches on a value
-  evaluated once, which is the same `icmp eq` that `==` emits. The arm list must
-  be exhaustive (`E0495`, `E0496`). A tagged union is the natural next step: it
-  needs a payload-carrying enum shape plus a way to bind that payload in an arm,
-  which is the one part of this construct that does not exist yet.
+- **`match` is implemented** over integers, `bool`, enums, and tagged unions. It
+  lowers to a chain of equality branches on a value evaluated once, which is the
+  same `icmp eq` that `==` emits. The arm list must be exhaustive (`E0495`,
+  `E0496`); tagged-union arms also bind a copy of the payload.
 - **Bitfields are implemented**, with the width in the type: `kind: u3` is a real
   `u3`, adjacent bitfields pack into a 1/2/4/8-byte storage unit, reads
   sign-extend or zero-extend and writes mask so neighbours survive. The layout is a
   deterministic documented rule; the C-compatible subset is narrow and stated
   (widths summing to at most 8 bits), and a shape whose unit would overlap bytes
   already emitted is refused with `E0489` rather than emitted in a form that
-  disagrees with it. `align(N)` remains unimplemented.
+  disagrees with it. `align(N)` is implemented and raises the aggregate's
+  alignment without lowering it.
 - **Unions and packed structs are implemented.** A `union` overlaps its members
   (every one at offset 0, size and alignment from the largest) and has no tag, so
   the program owns which member is live; `packed struct`/`packed union` removes

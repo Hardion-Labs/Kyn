@@ -3556,8 +3556,64 @@ planned control-flow row.
   expected count of 1 where a per-iteration defer correctly gives 3, and a total of
   310 where the exit status keeps only the low 8 bits (54). Same class as §60; the
   rule is to compute the expected value from the code, not from intuition.
-- **Next task:** closures are what remains of the planned feature rows, and they
-  need an allocation and ownership story the language does not have (no allocator
-  abstraction, no lifetime rules). Before that, the honest options are narrower:
-  `switch` as a dispatch spelling, or `errdefer`/error propagation, which is the
-  other half of the failure story `defer` just started.
+- **Next task (selected after §63):** formalize and implement explicit errors
+  and error-only cleanup (`throws E`, `raise`, `try`, `catch`, `errdefer`). The
+  architecture/design phase is recorded in [design-errors.md](design-errors.md)
+  as §64 below; it is not implemented yet.
+
+## §64 — explicit errors and error-only cleanup (design phase; implementation pending)
+
+The §63 handoff named two possible next increments. The user selected explicit
+errors and error-only cleanup. Before implementation, the compiler architecture
+was checked and the proposed semantics were written in
+[`design-errors.md`](design-errors.md). This section records the actual stage;
+it does **not** claim that the feature exists.
+
+- **Selected surface:** fallible signatures use `fn f(...) T throws E` (including
+  function types), where `E` is an enum. `raise e;` returns an error,
+  `try call()` propagates it to a caller declaring the exact same `E`, and
+  `call() catch err => fallback` handles it as an expression. `errdefer { ... }`
+  runs only when an error leaves its lexical scope; ordinary `defer` continues to
+  run on every exit. The detailed rules, including LIFO cleanup ordering,
+  handled-error behavior, ABI limits, and regression matrix, are in the design
+  document.
+- **Architecture confirmed in source:** `compiler/parser.zig` is recursive
+  descent; `compiler/ast.zig` already carries `FnDecl` / `FnType` signatures,
+  statement variants, and a `DeferStmt`; `compiler/types.zig` has structural
+  function signatures and reusable tagged-union metadata; `compiler/sema.zig`
+  resolves types and checks calls/returns, with `defer_depth` already rejecting
+  control-flow exits from `defer`; `compiler/ir.zig` is an explicit typed CFG;
+  `compiler/backend/llvm.zig` lowers tagged unions, branches, return exits, and
+  per-block `DeferScope` unwind stacks; `compiler/analyzer.zig` tracks flow and
+  definite assignment. The design therefore targets ordinary tagged outcome
+  values and explicit branches, not exception tables or an unwinder.
+- **Implementation risks to retain:** exact typed error compatibility across
+  direct and indirect calls; a synthesized `Ok(T)`/`Err(E)` transport without
+  teaching the C ABI classifier an unmeasured case; one-time evaluation of
+  fallible expressions; error cleanup on `raise` and `try` but not on a locally
+  handled failure; preserving interleaved LIFO `defer`/`errdefer` ordering;
+  capturing a return/error payload before cleanup; and maintaining per-iteration
+  registration in loops.
+- **Branch audit at the start of this work:** the active checkout was
+  `arena/54774707-kyn` at `9238764`, with no local source changes. GitHub listed
+  `main`, `arena/d217181f-kyn`, and `arena/c6df6f65-kyn`; the two topic branches
+  correspond to merged PRs #71–72 and #73–74. There were no open PRs or issues.
+  Local remote-tracking refs only had `origin/main`, so the GitHub API branch
+  listing was used to verify the other remote branches. This turn changes only
+  the design, continuity, and documentation references/status noted here.
+- **Validation:** the base compiler was validated without repository changes.
+  Zig `0.17.0.post0` was installed into `/tmp` from the `ziglang` PyPI package;
+  its bundled `zig cc` was exposed through a temporary `/tmp` `clang` wrapper
+  because the host has no system Clang. `zig build`, `zig build test` (default),
+  and `zig build test -Doptimize=ReleaseSafe` passed; `zig fmt --check build.zig
+  compiler build-system` passed; the complete integration gate passed **247/0**
+  in the default and ReleaseSafe configurations (including the 902-case
+  robustness corpus and C/Zig interop); documentation links passed across 24
+  Markdown files; diagnostic documentation covered all 151 existing codes; and
+  `git diff --check` passed. The generated Zig/build caches are ignored by Git.
+  No compiler code or feature tests have been changed, and no implementation is
+  claimed—the design is a first incremental deliverable, not the completed task.
+- **Next step:** implement the parser/AST signature and statement changes, with
+  parser/unit tests first, then sema/type changes, CFG lowering, cleanup
+  integration, executable regressions, and full docs. Do not start another
+  feature before this design is implemented and validated.

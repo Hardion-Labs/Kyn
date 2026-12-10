@@ -159,15 +159,21 @@ Enums use their declared integer backing type as their representation.
 `char` is represented as an unsigned 32-bit integer. `bool` is represented as
 `i1` in LLVM IR.
 
-## 4. Initialization and destruction
+## 4. Initialization and cleanup
 
 - Locals with initializers are fully initialized before the declaration
   completes.
 - Locals without initializers are not zeroed.
 - Struct and array initializers must specify all fields/elements; there are no
   implicit zero values.
-- There are no destructors, `defer`, RAII or automatic cleanup. Resources must
-  be released explicitly on every path, including error paths.
+- `defer { ... }` runs its body when the owning lexical block exits, in reverse
+  registration order. It applies to normal fallthrough, `return`, `break` and
+  `continue`; it is explicit cleanup, not a destructor or ownership system.
+- Error-only cleanup (`errdefer`) and a fallible-call/error-propagation model are
+  **not implemented**. Their proposed semantics are in
+  [`design-errors.md`](design-errors.md). Until that increment is implemented,
+  callers must explicitly check any status/result values returned by their own
+  APIs and release resources on each path.
 
 ## 5. Concurrency and atomics
 
