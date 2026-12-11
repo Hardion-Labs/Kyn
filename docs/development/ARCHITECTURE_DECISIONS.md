@@ -1,0 +1,71 @@
+# Architecture decisions
+
+Decisions that constrain future increments. Each records *why*, so a later cycle
+does not quietly reverse it. Long-form rationale lives in
+[../continuity.md](../continuity.md); this is the short form.
+
+## AD-1 — Errors are explicit return values, never an unwinder
+
+`fn f(...) T throws E` fixes the error type in the signature. A fallible call is
+compiler-internal transport that must be consumed by `try` or `catch` at the
+place it happens. The transport is a synthesized `Ok(T)`/`Err(E)` aggregate laid
+out by the ordinary aggregate rules and returned through the ordinary return
+path. No exception tables, no unwind tables, no hidden global error slot, no
+allocation.
+
+Consequence: a trap is not an error. Overflow, division by zero, bounds and null
+dereference stay traps and cannot be caught. Turning them into errors would be a
+different language and would change the observable behaviour of existing code.
+
+## AD-2 — A synthesized type table keys on structural identity, not address
+
+`*Type` values are not canonical: `resolveType` allocates a fresh pointer, slice
+or array type for every mention of its spelling. Only primitives, `StructInfo`
+and `EnumInfo` have one object per declaration.
+
+Consequence: any table keyed by `*Type` must use `Type.eql` for equality and
+`types.structuralHash` for hashing. `std.AutoHashMap(K, V)` is only safe when
+`K` is itself address-stable; for a struct of `*Type` it compares by address and
+silently ignores `hash`/`eql` methods declared on the key. Use `std.HashMap` with
+an explicit `Context`, as `OutcomeKeyContext` does.
+
+## AD-3 — The C ABI is measured, never assumed
+
+Every boundary class in the classifier was probed against Clang before it was
+implemented, and each has an executable fixture that calls across the boundary in
+both directions. An unmeasured layout is rejected (`E0473`) rather than lowered
+with a guess.
+
+Consequence: a new boundary shape (including a fallible one) starts with a
+measurement, not with emitter code.
+
+## AD-4 — One record, reconciled against the code
+
+`docs/continuity.md` is the engineering record; `docs/development/` is an index
+into it, not a second source of truth. Before closing a cycle, every claim in the
+docs that the change contradicts is corrected in the same commit — the project
+rule is that no milestone is complete until implementation, tests and
+documentation agree. Several cycles have found stale "not implemented" claims
+(§62, §66); treat a documentation claim as unverified until checked.
+
+## AD-5 — Profile affects optimization only
+
+`debug`, `safe`, `release` and `fast` change `-O` and nothing else. No
+implemented check is removed by a profile, and adding a profile-specific
+observable behaviour requires a language-level decision plus profile-specific
+regressions. The suite runs the runtime-check fixtures under all four profiles.
+
+## AD-6 — No hidden runtime
+
+There is no `std` and no runtime support object linked into a program. Anything a
+program needs it links or writes itself. A future `std` must stay optional and
+must not introduce startup code, a global allocator or a panic handler that a
+freestanding target cannot provide.
+
+## AD-7 — Integration flows through `review`
+
+Increments are developed on a session branch, validated, then integrated into
+`review`; `main` is the validated release line and is promoted from `review` by
+PR, then released from that exact `main` commit through
+[../release-checklist.md](../release-checklist.md). Never release from `review`,
+never `push --force`, never discard unrelated working-tree changes.

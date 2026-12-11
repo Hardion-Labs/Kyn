@@ -1,9 +1,10 @@
 # Design: explicit errors and error-only cleanup
 
-**Status: implementation target; not implemented.** This is the
-language-level specification for the next compiler increment. No source syntax
-in this document is available in the current compiler. The design keeps
-errors explicit, uses Kyn's existing tagged-union representation, and introduces
+**Status: implemented, and merged into `review` via PR #76.** This is the
+language-level specification that increment followed. Every construct below is
+accepted by the current compiler; the incremental fix-ups made after it landed
+are recorded in [continuity.md](continuity.md) §66. The design keeps errors
+explicit, uses Kyn's existing tagged-union representation, and introduces
 no exception runtime or implicit allocation.
 
 ## 1. Design goals

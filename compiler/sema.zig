@@ -37,21 +37,38 @@ const NameResolution = union(enum) {
 };
 
 /// The key of the synthesized outcome transport: the structural `(T, E)` pair
-/// of a fallible signature. Types are compared by pointer because every type
-/// that can reach here is canonical -- aggregates are one `StructInfo` per
-/// declaration and the success/error types of one signature are single
-/// allocations -- so a pointer pair identifies the pair structurally.
+/// of a fallible signature.
+///
+/// Types are compared *structurally*, not by address. `StructInfo`/`EnumInfo`
+/// are one object per declaration, but a pointer, slice or array type is a
+/// fresh allocation each time its spelling is resolved, so `*u8` written in a
+/// return type and `*u8` written in a parameter are different pointers that
+/// compare equal. Keying this table by address therefore produced two outcome
+/// transports for one structural pair, and the two disagreed at the LLVM type
+/// level: a `try` returned one named struct where the caller expected another
+/// (`invalid IR`), and a direct `catch` read a payload out of the wrong one.
+/// `types.structuralHash`/`Type.eql` are the pair that keeps this consistent.
 const OutcomeKey = struct {
     ok: *Type,
     err: *Type,
+};
 
-    pub fn hash(self: OutcomeKey, hasher: *std.hash.MapHasher) void {
-        hasher.update(@as(u64, @intFromPtr(self.ok)));
-        hasher.update(@as(u64, @intFromPtr(self.err)));
+/// The map context that gives `OutcomeKey` its structural identity (see above).
+/// It must be a real `Context` type passed to `std.HashMap`: `AutoHashMap`
+/// compares keys with `std.meta.eql`, which compares the `*Type` fields by
+/// address, and it never consults `hash`/`eql` methods declared on the key at
+/// all. That is what made the original address-based key look structural in
+/// review while comparing addresses at run time.
+const OutcomeKeyContext = struct {
+    pub fn hash(_: OutcomeKeyContext, key: OutcomeKey) u64 {
+        var hasher = std.hash.Wyhash.init(0);
+        hasher.update(std.mem.asBytes(&types.structuralHash(key.ok)));
+        hasher.update(std.mem.asBytes(&types.structuralHash(key.err)));
+        return hasher.final();
     }
 
-    pub fn eql(self: OutcomeKey, other: OutcomeKey) bool {
-        return self.ok == other.ok and self.err == other.err;
+    pub fn eql(_: OutcomeKeyContext, a: OutcomeKey, b: OutcomeKey) bool {
+        return Type.eql(a.ok, b.ok) and Type.eql(a.err, b.err);
     }
 };
 
@@ -101,7 +118,7 @@ pub const Sema = struct {
     /// Synthesized `Ok(T)`/`Err(E)` outcome transports, interned per structural
     /// `(T, E)` pair so every fallible signature with the same success and
     /// error types shares one representation.
-    outcome_types: std.AutoHashMap(OutcomeKey, *Type),
+    outcome_types: std.HashMap(OutcomeKey, *Type, OutcomeKeyContext, std.hash_map.default_max_load_percentage),
     /// Discriminator for the llvm_name of a synthesized outcome transport.
     outcome_serial: u32 = 0,
     current_fn: ?*ast.FnDecl = null,
@@ -124,7 +141,7 @@ pub const Sema = struct {
             .module_aliases = std.AutoHashMap(u32, std.StringHashMap(u32)).init(allocator),
             .module_open_imports = std.AutoHashMap(u32, std.ArrayList(u32)).init(allocator),
             .module_name_cache = std.AutoHashMap(u32, std.StringHashMap(NameResolution)).init(allocator),
-            .outcome_types = std.AutoHashMap(OutcomeKey, *Type).init(allocator),
+            .outcome_types = std.HashMap(OutcomeKey, *Type, OutcomeKeyContext, std.hash_map.default_max_load_percentage).init(allocator),
         };
     }
 
@@ -2272,7 +2289,13 @@ pub const Sema = struct {
             try self.declareLocal(sym, expr.span);
         }
         const handler_ty = try self.checkExpr(catch_expr.handler, success);
-        if (handler_ty.* != .invalid and !Type.eql(handler_ty, success)) {
+        // The handler produces the call's success value, so it is checked for
+        // *assignability* rather than for exact equality: `null` is a valid
+        // handler value for a pointer-typed success (`f() catch e => null`),
+        // and an unconstrained literal takes its type from `success`, exactly
+        // as it would in an initializer. An incompatible value is still
+        // rejected, and the diagnostic keeps the exact type found.
+        if (handler_ty.* != .invalid and !self.isAssignable(success, catch_expr.handler, handler_ty)) {
             try self.reporter.err("E0520", catch_expr.handler.span, "'catch' handler must produce '{s}', found '{s}'", .{
                 self.typeName(success),
                 self.typeName(handler_ty),
@@ -5692,4 +5715,69 @@ test "a tagged union is laid out as the tag plus a union of payloads" {
     try testing.expectEqual(@as(i128, 0), shape.enum_type.variants[0].value);
     try testing.expectEqual(@as(i128, 1), shape.enum_type.variants[1].value);
     try testing.expectEqual(@as(i128, 2), shape.enum_type.variants[2].value);
+}
+
+test "one outcome transport per structural (T, E) pair, not per type address" {
+    // The regression this pins: the transport was interned by `*Type`
+    // *address*, but `resolveType` allocates a fresh `*Type` for every mention
+    // of a pointer, slice or array spelling. Two signatures agreeing on `*u8`
+    // therefore interned two transports, a `try` returned one where its caller
+    // expected the other, and the emitted IR was invalid (`ret` naming
+    // `__kyn_outcome_1` in a function declared to return
+    // `__kyn_outcome_2`). The pair must intern by structural identity.
+    var ctx: SemTest = undefined;
+    try ctx.init(
+        \\enum E: u8 { a }
+        \\fn p() *u8 throws E { return null; }
+        \\fn q() *u8 throws E { return try p(); }
+        \\fn r() *u8 throws E { return try p(); }
+        \\fn main() i32 { return 0; }
+    );
+    defer ctx.deinit();
+    try ctx.run();
+    if (ctx.reporter.hasErrors()) {
+        for (ctx.reporter.list.items) |diag| std.debug.print("  {s}: {s}\n", .{ diag.code, diag.message });
+        return error.UnexpectedDiagnostic;
+    }
+
+    var outcomes: [3]?*Type = .{ null, null, null };
+    const names = [_][]const u8{ "p", "q", "r" };
+    for (ctx.program.?.decls) |decl| {
+        switch (decl.kind) {
+            .fn_decl => |fd| for (names, 0..) |name, i| {
+                if (std.mem.eql(u8, fd.name, name)) outcomes[i] = fd.outcome_ty;
+            },
+            else => {},
+        }
+    }
+    for (outcomes) |ty| try testing.expect(ty != null);
+    // One transport for all three: same success type, same error type.
+    try testing.expectEqual(outcomes[0].?, outcomes[1].?);
+    try testing.expectEqual(outcomes[0].?, outcomes[2].?);
+
+    // A different structural pair still gets its own transport, so the fix
+    // cannot be "one transport for everything".
+    var other: SemTest = undefined;
+    try other.init(
+        \\enum E: u8 { a }
+        \\fn p() *u8 throws E { return null; }
+        \\fn s() []u8 throws E { raise E.a; }
+        \\fn main() i32 { return 0; }
+    );
+    defer other.deinit();
+    try other.run();
+    if (other.reporter.hasErrors()) return error.UnexpectedDiagnostic;
+    var ptr_outcome: ?*Type = null;
+    var slice_outcome: ?*Type = null;
+    for (other.program.?.decls) |decl| {
+        switch (decl.kind) {
+            .fn_decl => |fd| {
+                if (std.mem.eql(u8, fd.name, "p")) ptr_outcome = fd.outcome_ty;
+                if (std.mem.eql(u8, fd.name, "s")) slice_outcome = fd.outcome_ty;
+            },
+            else => {},
+        }
+    }
+    try testing.expect(ptr_outcome != null and slice_outcome != null);
+    try testing.expect(ptr_outcome.? != slice_outcome.?);
 }

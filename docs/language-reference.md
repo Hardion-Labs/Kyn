@@ -299,6 +299,59 @@ fn log_message() {
   `E0414`.
 - `return;` is valid only in a `void` function.
 
+#### Fallible functions: `throws E`
+
+A function that can fail says so in its signature, after the success return
+type:
+
+```kyn
+enum FileError: u8 {
+    Missing,
+    Denied,
+}
+
+fn open_config() *u8 throws FileError {
+    let handle: *u8 = try_open();
+    if (handle == null) {
+        raise FileError.Missing;
+    }
+    return handle;
+}
+```
+
+- `E` must be an enum, plain or payload-carrying (`E0512`).
+- The success type may be any type the function could otherwise return,
+  including `void`. `fn f() throws E` is a fallible `void` function.
+- Function *types* carry the clause too, so an indirect call has the same
+  rules as a direct one: `fn(i32) i32 throws NetError`.
+- `throws` is rejected on `extern`, `export` and entry-point functions
+  (`E0513`): errors have no measured C ABI representation in this increment.
+- A call to a fallible function is *internal transport*, not a source value.
+  It must be consumed immediately by `try` or `catch`; any other use is
+  `E0521`. It cannot be stored in a local, a field, an array element or a
+  global.
+
+`raise expr;` leaves the current function with an error of exactly the
+declared type (`E0514` outside a fallible function, `E0515` for a value of the
+wrong type). It is not `panic`, and existing runtime traps — overflow, division
+by zero, bounds and null dereference — stay traps; they do **not** become
+catchable errors.
+
+`try expr` evaluates a call exactly once. On success it yields the declared
+success value; on failure it returns the same error out of the current
+function, which must itself declare `throws E` with exactly that error type
+(`E0516` outside a fallible function, `E0517` for a non-fallible operand,
+`E0518` for a different error type). There is no widening or error remapping.
+
+`expr catch name => handler` is the lowest-precedence expression and evaluates
+`expr` exactly once. On success it yields the success value and does not run
+the handler; on failure it binds the error payload to `name` and yields the
+handler's value. The handler is checked for *assignability* to the success type
+(`E0520`), so `f() catch e => null` is accepted when `f` returns a pointer and
+rejected when it returns an integer. `name` is scoped to the handler only.
+
+See [design-errors.md](design-errors.md) for the full rationale.
+
 ### 3.3 External and exported functions
 
 ```kyn
@@ -663,7 +716,10 @@ statement =
   | "if" "(" expr ")" block [ "else" ( if-statement | block ) ]
   | "while" "(" expr ")" block
   | "match" "(" expr ")" "{" match-arm { "," match-arm } "}"
-  | "for" ...                                 ; reserved, not implemented
+  | "for" "(" [ init ] ";" [ expr ] ";" [ expr ] ")" block
+  | "defer" block
+  | "errdefer" block
+  | "raise" expr ";"
   | "return" [ expr ] ";"
   | "break" ";"
   | "continue" ";"
@@ -774,6 +830,37 @@ fn write(fd: i32, buf: *const u8, len: usize) i32 {
 - There is no `defer`-ordering between a `defer` and a `break` that skips it: the
   defers of the blocks a jump leaves all run, innermost first.
 
+### 4.5 `errdefer`
+
+```kyn
+fn copy(dst: *u8, src: *const u8, len: usize) i32 throws CopyError {
+    let handle: i32 = try open(dst);
+    errdefer { close(handle); }
+    try fill(handle, src, len);
+    return 0;
+}
+```
+
+- `errdefer` is `defer` restricted to **error exits**: its body runs when an
+  error leaves the block that owns it — through `raise`, or through a `try`
+  that propagates a failure out of the function.
+- Every other way out of the block disarms it without running it: falling
+  through, `return` of a success value, `break` and `continue`.
+- An error consumed by a `catch` in the same function does **not** trigger
+  error cleanup: the error did not leave the function.
+- `defer` and `errdefer` share one LIFO registration order. On an error exit
+  both kinds run in reverse registration order; on any other exit only the
+  `defer` entries run, in the same order.
+- An `errdefer` in a block that finishes normally is disarmed there and cannot
+  run on a later error outside that block. In a loop body it is re-armed on
+  every iteration, exactly like `defer`.
+- A cleanup body may not leave control flow: `return`, `break`, `continue`,
+  `raise` and a propagating `try` are all rejected (`E0511`, `E0522`), because
+  the body runs while an unwind is already in progress. A cleanup may call a
+  fallible function only if it handles the outcome with `catch`.
+- The value being returned or raised is fully evaluated **before** cleanup
+  starts, so a cleanup that mutates a variable cannot change the outcome.
+
 ## 5. Expressions
 
 ### 5.1 Precedence and associativity
@@ -782,6 +869,7 @@ From lowest to highest:
 
 | Level | Operators                         | Associativity |
 | ----- | --------------------------------- | ------------- |
+| 0     | `catch` (with `name =>`)          | right         |
 | 1     | `=` `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` | right |
 | 2     | `\|\|`                            | left          |
 | 3     | `&&`                              | left          |
@@ -911,6 +999,14 @@ let sum: i32 = add(1, 2);
   direct `{ i32, f64 }` structs via INTEGER `i32` plus SSE `double`, and larger
   aggregates passed via `byval`; fixed arrays and other unsupported small
   layouts are rejected with `E0473`.
+
+#### Consuming a fallible call
+
+`try` binds tighter than every binary operator and looser than a postfix
+expression, so `try f(a) + 1` propagates only the call. `catch` is the lowest
+precedence level of the whole expression grammar and is right-associative:
+`a() catch e => b() catch e2 => c` parses as
+`a() catch e => (b() catch e2 => c)`.
 
 ### 5.7 Casts
 
@@ -1082,10 +1178,9 @@ The following are rejected or simply not part of v0.1:
 
 - isolated module namespaces, package registries and module re-exports (basic relative-path and qualified-alias imports are implemented);
 - `switch`, `do`, `goto`, labels;
-- `throws`, `raise`, `try`, `catch`, and `errdefer` are not implemented; the
-  selected error semantics are recorded in
-  [the error-handling design](design-errors.md). Exceptions, closures and
-  lambdas are also not implemented;
+- exceptions, stack unwinding, panic recovery and closures/lambdas;
+- `throws` at a C boundary: `extern`/`export` functions and the entry point
+  cannot declare an error type;
 - const-polymorphic slice constructors and additional slice ergonomics;
 - generics, traits, interfaces, operator overloading;
 - variadic Kyn functions without a C caller (a variadic declaration must be
@@ -1094,7 +1189,6 @@ The following are rejected or simply not part of v0.1:
   [the ABI guide](abi.md#variadic-declarations);
 - arrays as value parameters/returns; aggregates containing floating-point
   fields across `extern`/`export` boundaries;
-- unions, packed structs, bitfields, alignment/attribute syntax;
 - implicit numeric conversions and implicit pointer mutability conversion;
 - runtime alignment and full initialization checks;
 - a preprocessor or macros;

@@ -135,10 +135,19 @@ is selected. Milestones below are directions, not release promises.
 
 ## Next direction
 
-- **Current selected increment: explicit errors and error-only cleanup.** The
-  architecture and target semantics are specified in
-  [design-errors.md](design-errors.md), but no error syntax or compiler support
-  has shipped. The implementation must be validated before this status changes.
+- **Explicit errors and error-only cleanup are implemented.** `throws E`,
+  `raise`, `try`, `catch` and `errdefer` are implemented end to end and covered
+  by positive and negative fixtures, per [design-errors.md](design-errors.md)
+  and continuity §64/§66. The two defects found after the first pass — the
+  outcome transport interning by type address, and `catch` handlers being
+  checked for exact equality — are fixed and pinned. The one part of that
+  design still open is a measured C representation for a fallible signature
+  (§8), which is why `extern`/`export` still reject `throws` (`E0513`).
+- **The queue lives in
+  [development/IMPLEMENTATION_ORDER.md](development/IMPLEMENTATION_ORDER.md)**,
+  and the per-area state with its evidence in
+  [development/IMPLEMENTATION_STATUS.md](development/IMPLEMENTATION_STATUS.md).
+  Neither replaces [continuity.md](continuity.md); both point into it.
 - **Tagged unions are implemented.** A variant may carry a payload (`Circle(f64)`),
   which makes the value `{ tag, payload }` — measured against clang at 16/8 for
   `Circle(f64) | Rect(i32)` with the payload at offset 8. `match` binds the payload

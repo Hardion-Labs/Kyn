@@ -3666,3 +3666,73 @@ validated `main` commit using the existing release checklist.
   PR #75 was retargeted to `review` to follow this integration path; it remains a
   draft and unmerged because the error-handling feature is not implemented yet.
   No release tag or artifact was created.
+
+## §66 — error-transport identity and `catch` handler typing (post-PR #76 fixes)
+
+PR #76 implemented explicit errors end to end and passed every gate it had. Two
+defects survived those gates because the fixture set pinned only `i32` and
+`void` success types, and both were found by executing a success-type matrix by
+hand rather than by re-reading the record.
+
+- **Defect 1 — the outcome transport was interned by type *address*.**
+  `Sema.outcomeType` caches one `Ok(T)`/`Err(E)` transport per structural
+  `(T, E)` pair, and its key compared both `*Type`s by pointer. That is only
+  sound for types that are canonical, and primitives, aggregates and enums are:
+  a declaration has exactly one `StructInfo`. A pointer, slice or array type is
+  **not** canonical — `resolveType` calls `types.makePointer`/`makeSlice`/
+  `makeArray` on every mention of the spelling — so `*u8` in a return type and
+  `*u8` in a parameter are distinct addresses that denote one type. Two
+  signatures agreeing on `*u8` therefore interned two transports, `__kyn_outcome_1`
+  and `__kyn_outcome_2`, and the emitter produced a function declared to return
+  the second while returning a value of the first. LLVM rejected the module:
+  `'%t14' defined with type '%struct.__kyn_outcome_1' but expected
+  '%struct.__kyn_outcome_2'`. The same split made a direct `catch` load the
+  payload through the wrong transport's union.
+  Fixed by interning structurally: the key's equality is `Type.eql` and its
+  hash is the new `types.structuralHash`, which agrees with `Type.eql` exactly
+  (address for `StructInfo`/`EnumInfo`, recursion for pointer/slice/array/`fn`).
+  The regression matrix (`*u8`, `[]u8`, `[N]u8` as success types, forwarding
+  through a second `throws` function, direct and forwarded `catch`) is pinned by
+  `cases/errors_pointer_success.kyn`.
+- **A silent defect underneath it, worth recording separately.** The original
+  `OutcomeKey` declared `hash` and `eql` methods taking `*std.hash.MapHasher`,
+  but the table was a `std.AutoHashMap`. `AutoHashMap` does not consult methods
+  declared on the key at all — it uses `std.meta.eql`, which compares `*Type`
+  fields by address — and `std.hash.MapHasher` does not exist in this std
+  version, so the methods were never even analyzed. They read like an
+  intentional structural comparison while doing nothing. The fix replaces them
+  with a real `Context` type (`std.HashMap` with an explicit `OutcomeKeyContext`),
+  which is the only way `std` lets a key carry its own equality.
+- **Defect 2 — a `catch` handler was checked for exact type equality.**
+  `checkCatch` compared the handler's type with `Type.eql`, so
+  `p() catch e => null` was `E0520` even when `p` returns a pointer, and every
+  unconstrained literal in a handler was rejected where the same literal is
+  accepted as an initializer. The handler produces the success value, so it is
+  now checked with `isAssignable`, which is the same rule an initializer and a
+  `return` follow. An incompatible handler is still `E0520`, and its diagnostic
+  still names the exact type found (`cases/errors_catch_handler_pointer.kyn` is
+  the negative case: `null` for an `i32` success stays an error).
+- **Gate:** `zig fmt --check` clean, `zig build test` **152/152** (was 150: two
+  new unit tests — `types` pins the hash/`eql` contract for freshly allocated
+  pointer/slice/array types and for the `throws` effect, `sema` pins that one
+  structural pair interns one transport and a different pair does not), the
+  integration suite **276/0** in Debug and ReleaseSafe (was 274/0: one positive
+  and one negative fixture added), the diagnostic-documentation check
+  (**163** codes), the documentation-link check (24 files) and version metadata
+  all pass. No new diagnostic codes were needed.
+- **Documentation reconciled in the same pass.** The reference still listed
+  `throws`/`raise`/`try`/`catch`/`errdefer` as unimplemented in §7, still said
+  `for` was "reserved, not implemented" in §4, and still listed unions, packed
+  structs, bitfields and `align(N)` as unsupported — all four were stale.
+  `grammar.ebnf`, which calls itself authoritative, had no production for
+  `throws`, `raise`, `errdefer`, `try`, `catch` or function types. Both are
+  corrected, `errdefer` gained its own reference section (§4.5), `try`/`catch`
+  precedence is stated in §5.6, `design-errors.md` and the README status row
+  are updated, and the two stale "not implemented" claims in
+  `memory-model.md` and `diagnostics.md` are fixed.
+- **Next task:** the design's §7 matrix is now genuinely covered for success
+  types, but the callee-side ABI question it defers in §8 — giving a fallible
+  signature a measured C representation so `extern`/`export` can be fallible —
+  is still open, and so is `align(N)`-style aggregate work only if a new design
+  asks for it. The next increment should be selected from the roadmap's open
+  items rather than assumed from this note.

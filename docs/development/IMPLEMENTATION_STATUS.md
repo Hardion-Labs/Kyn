@@ -1,0 +1,89 @@
+# Implementation status
+
+Reconciled against the source tree, the test suites and `git log` on
+2026-12-11 (branch `arena/0376a18d-kyn`, base `e6a5787`).
+
+Legend: `[DONE]` implemented and validated · `[PARTIAL]` incomplete ·
+`[MISSING]` absent · `[BLOCKED]` depends on something absent ·
+`[NEEDS_VALIDATION]` implemented without sufficient coverage.
+
+This file is a claim about the code. Where it disagrees with the code, the code
+wins; reconcile immediately. The long-form engineering record stays in
+[../continuity.md](../continuity.md); this is the summary index.
+
+## 1. Compiler and language
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| Source manager, lexer, tokens, diagnostics with stable codes | `[DONE]` | `compiler/source.zig`, `lexer.zig`, `diagnostics.zig`; 163 documented codes checked in CI |
+| Recursive-descent parser, AST, spans, recovery | `[DONE]` | `parser.zig`, `ast.zig`; parser unit tests |
+| Name resolution, modules, relative imports, aliases, `private` | `[DONE]` | `sema.zig`; `modules/`, `module_*` fixtures |
+| Type system: primitives, widths `uN`/`iN`, pointers, slices, arrays | `[DONE]` | `types.zig`; `structs`, `arrays`, `const_slices` fixtures |
+| Aggregates: structs, unions, tagged unions, `packed`, `align(N)`, bitfields, anonymous members | `[DONE]` | §55–§58 in continuity; `anon_members`, `align_layout`, `bitfield_*`, `cabi_tagged_union` |
+| Control flow: `if`, `while`, `for`, `match`, `break`, `continue` | `[DONE]` | `for_stmt`/`match_stmt` lowering; `defer`, `match` fixtures |
+| `defer` | `[DONE]` | §63; per-block LIFO, `E0511` |
+| Explicit errors: `throws E`, `raise`, `try`, `catch`, `errdefer` | `[DONE]` | §64 + §66; `errors_*` positive and `errors/` negative fixtures |
+| Static analyzer (flow, definite assignment, terminators) | `[DONE]` | `analyzer.zig`; `E0501`–`E0506`, `W0501`, `W0502` |
+| Typed CFG IR | `[DONE]` | `ir.zig`; every block terminates |
+| LLVM textual backend | `[DONE]` | `backend/llvm.zig`; IR/obj emitted, executed by the suite |
+| C ABI boundary classification (System V, x86_64 Linux, leaf model) | `[DONE]` | §32–§58; ~60 `cabi_*` fixtures |
+| Variadics: `extern` out, `export` in with `va_arg()` | `[DONE]` | §40, §52; `cabi_variadic*` |
+| First-class function values and indirect calls | `[DONE]` | §41; `errors_fn_ptr`, `cabi_function_pointer*` |
+| Explicit code-generation targets (`--target`) | `[DONE]` | §39; `target.zig`; non-SysV targets reject aggregates (`E0473`) |
+| Fallible signatures at a C boundary | `[MISSING]` | §8 of `design-errors.md`; rejected by `E0513` |
+| Closures, lambdas | `[MISSING]` | needs an allocation/ownership story |
+| Generics, traits, operator overloading | `[MISSING]` | out of scope for v0.1 |
+| `switch`, `do`, `goto`, labels | `[MISSING]` | deliberately absent; `E0221` |
+
+## 2. Tooling
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| `kync` driver: `check`, `emit-llvm`, `emit-obj`, `build`, `run` | `[DONE]` | `compiler/main.zig`, `driver.zig` |
+| `kyn-build` project builder, incremental stamps, header/import hashing | `[DONE]` | `build-system/main.zig`; `kyn+c+zig`, cache fixtures |
+| Release packaging (tar/zip, Linux and Windows installers) | `[DONE]` | `packaging/`; §38, §42 |
+| Release-readiness gate | `[DONE]` | `tools/release-check.sh` |
+| Robustness/fuzz corpus | `[DONE]` | `tests/integration/robustness.py` (902 inputs) |
+| ELF/symbol/map analysis, size analyzer, benchmark tool | `[MISSING]` | no `tools/` implementation beyond `release-check.sh` |
+| GDB/OpenOCD integration, flashing | `[MISSING]` | not started |
+| Project generator | `[MISSING]` | not started |
+| Argument parser as a shared library | `[PARTIAL]` | CLI parsing is hand-rolled inside `compiler/main.zig` and `build-system/main.zig`, not reusable |
+
+## 3. Standard library and runtime
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| `std/` | `[MISSING]` | only a README describing intent |
+| `runtime/` | `[MISSING]` | only a README describing intent; the language has no hidden runtime |
+
+## 4. Firmware, drivers, HAL/BSP, SDK, RTOS
+
+| Area | Status |
+| --- | --- |
+| Firmware (startup code, vector table, reset handler, memory init) | `[MISSING]` |
+| MMIO / register access | `[MISSING]` |
+| Drivers (GPIO, UART, SPI, I2C, PWM) | `[MISSING]` |
+| HAL / BSP | `[MISSING]` |
+| Device definitions, memory maps, linker-script generator | `[MISSING]` |
+| Bare-metal / freestanding targets | `[BLOCKED]` — needs a target matrix, `std` and a linking story |
+| RTOS integration | `[BLOCKED]` — needs bare-metal first |
+| Debugging integration for embedded | `[MISSING]` |
+
+None of the firmware, driver, SDK or RTOS areas claimed in the project brief has
+any implementation yet. They are recorded here so that an increment cannot
+silently claim one. The only machine-code target exercised today is
+`x86_64-linux-gnu` behind the host toolchain.
+
+## 5. Validation coverage
+
+| Gate | Current |
+| --- | --- |
+| `zig fmt --check build.zig compiler build-system` | clean |
+| `zig build test` | 152/152 |
+| `bash tests/integration/run.sh --no-build` | 276/0 (Debug and ReleaseSafe) |
+| Diagnostic-documentation check | 163 codes |
+| Documentation-link check | 24 Markdown files |
+| Version metadata | `0.1.0-alpha.5` consistent |
+| Robustness corpus | 902 inputs, deterministic |
+| Cross-compilation | only `x86_64-linux-gnu`; nothing else is exercised |
+| Hardware | none available in this environment; every such test is unrun |

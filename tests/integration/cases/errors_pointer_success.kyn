@@ -1,0 +1,77 @@
+// A pointer success type is a structural type: `*u8` written in one signature
+// and `*u8` written in another are different `*Type` allocations that denote
+// the same type, so their `Ok`/`Err` outcome transports must be the same
+// transport. Before this was pinned, a `try` returned one named outcome struct
+// where the caller's signature expected another and the emitted IR was invalid.
+//
+// Slices and fixed arrays are allocated per spelling for the same reason, so
+// the same rule covers their transports.
+enum NetError: u8 {
+    refused,
+}
+
+var backing: u8 = 21;
+var buffer: [2]u8 = [4, 6];
+
+fn lookup(flag: i32) *u8 throws NetError {
+    if (flag == 1) {
+        raise NetError.refused;
+    }
+    return &backing;
+}
+
+// The forwarding function's own `*u8` is a second allocation of the same type.
+fn forward(flag: i32) *u8 throws NetError {
+    return try lookup(flag);
+}
+
+fn slice_of(flag: i32) []u8 throws NetError {
+    if (flag == 1) {
+        raise NetError.refused;
+    }
+    return &buffer as []u8;
+}
+
+fn forward_slice(flag: i32) []u8 throws NetError {
+    return try slice_of(flag);
+}
+
+fn array_of(flag: i32) [2]u8 throws NetError {
+    if (flag == 1) {
+        raise NetError.refused;
+    }
+    return [7, 9];
+}
+
+fn forward_array(flag: i32) [2]u8 throws NetError {
+    return try array_of(flag);
+}
+
+fn main() i32 {
+    var total: i32 = 0;
+
+    // A success pointer survives two signatures' worth of transport intact.
+    let ok: *u8 = forward(0) catch e => null;
+    if (ok == null) {
+        return 1;
+    }
+    total += *ok as i32;
+
+    // `null` is a valid handler value for a pointer success type: it is what a
+    // failed lookup would return, and it is assignable to `*u8` without an
+    // explicit cast, exactly as in an initializer.
+    let failed: *u8 = forward(1) catch e => null;
+    if (failed != null) {
+        return 2;
+    }
+
+    let slice: []u8 = forward_slice(0) catch e => &buffer as []u8;
+    total += slice[1] as i32;
+
+    let array: [2]u8 = forward_array(0) catch e => [0, 0];
+    total += array[0] as i32;
+    total += array[1] as i32;
+
+    // 21 + 6 + 7 + 9
+    return total;
+}

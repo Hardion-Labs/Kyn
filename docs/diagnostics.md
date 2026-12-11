@@ -214,6 +214,7 @@ Warnings:
 | `E0606` | internal: expected an aggregate initializer |
 | `E0607` | internal: a synthesized outcome transport could not be laid out or is missing |
 
-`E0604` is a user-facing limitation: function pointers and indirect calls are
-not implemented. The other backend codes should be unreachable for a program
-that passed sema and the analyzer; seeing one indicates a compiler bug.
+`E0604` and `E0607` are user-facing only in the sense that they are reported as
+`internal` rather than as source errors; reaching either indicates a compiler
+bug for a program that passed sema and the analyzer. The same holds for the
+other backend codes.
