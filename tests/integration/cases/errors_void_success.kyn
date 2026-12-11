@@ -1,0 +1,25 @@
+// A `void` success return: `try` yields nothing, the handler is a `void`
+// expression, and falling off the end of the body is a successful outcome.
+enum NetError { refused }
+
+var handled: i32 = 0;
+
+fn work(flag: i32) throws NetError {
+    if (flag == 1) {
+        raise NetError.refused;
+    }
+}
+
+fn call() throws NetError {
+    try work(0);
+    try work(1);
+}
+
+fn on_error(e: NetError) {
+    handled = 17;
+}
+
+fn main() i32 {
+    call() catch e => on_error(e);
+    return handled;
+}

@@ -3561,13 +3561,12 @@ planned control-flow row.
   architecture/design phase is recorded in [design-errors.md](design-errors.md)
   as §64 below; it is not implemented yet.
 
-## §64 — explicit errors and error-only cleanup (design phase; implementation pending)
+## §64 — explicit errors and error-only cleanup (implemented)
 
 The §63 handoff named two possible next increments. The user selected explicit
 errors and error-only cleanup. Before implementation, the compiler architecture
 was checked and the proposed semantics were written in
-[`design-errors.md`](design-errors.md). This section records the actual stage;
-it does **not** claim that the feature exists.
+[`design-errors.md`](design-errors.md). This section records the actual stage.
 
 - **Selected surface:** fallible signatures use `fn f(...) T throws E` (including
   function types), where `E` is an enum. `raise e;` returns an error,
@@ -3577,6 +3576,39 @@ it does **not** claim that the feature exists.
   run on every exit. The detailed rules, including LIFO cleanup ordering,
   handled-error behavior, ABI limits, and regression matrix, are in the design
   document.
+- **Implemented (branch `arena/3306194b-kyn`, commit `165021d` + work in
+  progress):** the full design is implemented and validated. Tokens
+  (`errdefer`, `raise`, `throws`, `try`, `catch`), AST nodes (`Stmt.raise_stmt`,
+  `Stmt.errdefer_stmt`, `Expr.try_expr`, `Expr.catch_expr`, `FnDecl.throws_expr`
+  with resolved `throws_ty`/`outcome_ty`, `FnType.throws`), and parser support
+  for all new syntax are in place, with parser unit tests. `sema` resolves
+  `throws E` on declarations and function types (rejecting non-enum `E` with
+  `E0512` and `throws` on `extern`/`export`/entry-point functions with `E0513`),
+  interns one synthesized `Ok(T)`/`Err(E)` outcome transport per structural
+  `(T, E)` pair through the ordinary aggregate layout machinery, checks `raise`
+  (`E0514`/`E0515`), `try` (`E0516`–`E0518`), `catch` (`E0519`/`E0520`),
+  unhandled fallible calls (`E0521`), and cleanup-body control-flow exits
+  (`E0511` extended to `errdefer`, `E0522` for `raise`/propagating `try` inside
+  a cleanup). The `analyzer` models the new statements and expressions, with
+  `raise` as a terminator and `catch` handler state scoped to the handler. The
+  LLVM backend lowers the outcome transport (tagged struct with a payload
+  union), the `Ok`-wrapped value and `Err`-wrapped `raise`/error returns,
+  `try`/`catch` as tag-branched blocks with the catch binding as a local, and
+  exit-reason-aware cleanup: `runDeferScope`/`unwindDefersTo` take an
+  `error_exit` flag, so `errdefer` bodies run only on error exits and are
+  disarmed on normal fall-through, sharing one LIFO registration order with
+  `defer`. Falling off the end of a `throws` function is a successful `Ok`
+  outcome. All new diagnostic codes (`E0512`–`E0522`, `E0607`) are documented in
+  `docs/diagnostics.md`.
+- **Validation:** `zig build`, `zig build test` (150 unit tests, including the
+  new parser tests), and the integration gate pass. The integration suite grew
+  from 247 to **274/0**: 10 positive fixtures (`errors_*.kyn` in `cases/`
+  covering `try` success/propagation, `raise`, `catch`, `errdefer` on error and
+  normal exits, `defer` in a throwing function, `void` success, payload-carrying
+  error enums, function-pointer calls, nested and loop-body cleanup ordering,
+  and `try` inside a catch handler) and 15 negative fixtures in `errors/`
+  covering every new diagnostic code. The diagnostic-documentation check passes
+  for all codes, and `git diff --check` is clean.
 - **Architecture confirmed in source:** `compiler/parser.zig` is recursive
   descent; `compiler/ast.zig` already carries `FnDecl` / `FnType` signatures,
   statement variants, and a `DeferStmt`; `compiler/types.zig` has structural
@@ -3601,22 +3633,16 @@ it does **not** claim that the feature exists.
   Local remote-tracking refs only had `origin/main`, so the GitHub API branch
   listing was used to verify the other remote branches. This turn changes only
   the design, continuity, and documentation references/status noted here.
-- **Validation:** the base compiler was validated without repository changes.
-  Zig `0.17.0.post0` was installed into `/tmp` from the `ziglang` PyPI package;
-  its bundled `zig cc` was exposed through a temporary `/tmp` `clang` wrapper
-  because the host has no system Clang. `zig build`, `zig build test` (default),
-  and `zig build test -Doptimize=ReleaseSafe` passed; `zig fmt --check build.zig
-  compiler build-system` passed; the complete integration gate passed **247/0**
-  in the default and ReleaseSafe configurations (including the 902-case
-  robustness corpus and C/Zig interop); documentation links passed across 24
-  Markdown files; diagnostic documentation covered all 151 existing codes; and
-  `git diff --check` passed. The generated Zig/build caches are ignored by Git.
-  No compiler code or feature tests have been changed, and no implementation is
-  claimed—the design is a first incremental deliverable, not the completed task.
-- **Next step:** implement the parser/AST signature and statement changes, with
-  parser/unit tests first, then sema/type changes, CFG lowering, cleanup
-  integration, executable regressions, and full docs. Do not start another
-  feature before this design is implemented and validated.
+- **Toolchain note:** the Zig toolchain and the `clang` wrapper live under
+  `/tmp` (a `ziglang` PyPI venv and a `zig cc` shim), because the host has no
+  system Clang and `/tmp` is not part of the repository. They must be recreated
+  after a sandbox reset: `python3 -m venv /tmp/zigenv &&
+  /tmp/zigenv/bin/pip install ziglang`, plus a `/tmp/clang` shim running
+  `zig cc`, and `PATH=/tmp:/tmp/zigenv/lib/python3.11/site-packages/ziglang:$PATH`.
+- **Next step:** this increment is implemented and validated on
+  `arena/3306194b-kyn`; it is to be reviewed and merged into `review` (§65)
+  before any promotion to `main` or release. Do not start another feature
+  before this design is merged and its gates re-run on the merged result.
 
 ## §65 — development promotion flow (`review` → `main` → release)
 

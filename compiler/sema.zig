@@ -36,6 +36,47 @@ const NameResolution = union(enum) {
     ambiguous,
 };
 
+/// The key of the synthesized outcome transport: the structural `(T, E)` pair
+/// of a fallible signature. Types are compared by pointer because every type
+/// that can reach here is canonical -- aggregates are one `StructInfo` per
+/// declaration and the success/error types of one signature are single
+/// allocations -- so a pointer pair identifies the pair structurally.
+const OutcomeKey = struct {
+    ok: *Type,
+    err: *Type,
+
+    pub fn hash(self: OutcomeKey, hasher: *std.hash.MapHasher) void {
+        hasher.update(@as(u64, @intFromPtr(self.ok)));
+        hasher.update(@as(u64, @intFromPtr(self.err)));
+    }
+
+    pub fn eql(self: OutcomeKey, other: OutcomeKey) bool {
+        return self.ok == other.ok and self.err == other.err;
+    }
+};
+
+/// How a fallible call's outcome is being consumed. `try` and `catch` are the
+/// only two legal consumers; the field is saved and restored while an operand
+/// expression is checked so `checkCall` knows whether the call it just checked
+/// is wrapped.
+const FallibleWrap = enum {
+    none,
+    try_op,
+    catch_op,
+};
+
+/// Which cleanup kind the current `defer_depth` level is, so a diagnostic can
+/// name the body that is being rejected.
+const CleanupKind = enum {
+    defer_cleanup,
+    errdefer_cleanup,
+};
+
+/// Tag values of the synthesized outcome transport. `Ok` is 0 and `Err` is
+/// 1, the same convention a tagged union's variants follow.
+pub const outcome_ok_tag: i128 = 0;
+pub const outcome_err_tag: i128 = 1;
+
 pub const Sema = struct {
     allocator: std.mem.Allocator,
     reporter: *diagnostics.Reporter,
@@ -50,9 +91,19 @@ pub const Sema = struct {
     scope: ?*Scope = null,
     next_symbol_id: u32 = 1,
     loop_depth: u32 = 0,
-    /// Nonzero while checking a `defer` body, which may not leave the block it
-    /// belongs to. Recorded so the diagnostic can name the real reason.
+    /// Nonzero while checking a `defer`/`errdefer` body, which may not leave the
+    /// block it belongs to. Recorded so the diagnostic can name the real reason.
     defer_depth: u32 = 0,
+    /// The cleanup kind the current `defer_depth` level is, for diagnostics.
+    cleanup_kind: ?CleanupKind = null,
+    /// How a fallible call's outcome is being consumed (see `FallibleWrap`).
+    fallible_wrap: FallibleWrap = .none,
+    /// Synthesized `Ok(T)`/`Err(E)` outcome transports, interned per structural
+    /// `(T, E)` pair so every fallible signature with the same success and
+    /// error types shares one representation.
+    outcome_types: std.AutoHashMap(OutcomeKey, *Type),
+    /// Discriminator for the llvm_name of a synthesized outcome transport.
+    outcome_serial: u32 = 0,
     current_fn: ?*ast.FnDecl = null,
     /// The target whose C ABI the boundary checks apply. Defaults to the host,
     /// which is the only target the System V classifier is defined for; the
@@ -73,6 +124,7 @@ pub const Sema = struct {
             .module_aliases = std.AutoHashMap(u32, std.StringHashMap(u32)).init(allocator),
             .module_open_imports = std.AutoHashMap(u32, std.ArrayList(u32)).init(allocator),
             .module_name_cache = std.AutoHashMap(u32, std.StringHashMap(NameResolution)).init(allocator),
+            .outcome_types = std.AutoHashMap(OutcomeKey, *Type).init(allocator),
         };
     }
 
@@ -702,6 +754,81 @@ pub const Sema = struct {
         return ty;
     }
 
+    /// The internal outcome transport of a fallible `(T, E)` pair: the
+    /// compiler-created `Ok(T)`/`Err(E)` value a fallible call returns and a
+    /// fallible body constructs. It is `{ tag: u8, payload: union { ok: T,
+    /// err: E } }`, laid out by the ordinary aggregate rules -- the same
+    /// machinery a tagged union uses -- and interned per structural pair so
+    /// every signature with the same `(T, E)` shares one representation.
+    ///
+    /// It is not a source type: nothing in the language can name, store or
+    /// pass it except through call and return flow, which is what the
+    /// `try`/`catch`/`raise` checks enforce. For `T = void` the `Ok` member
+    /// carries no payload and is not a member of the union at all.
+    pub fn outcomeType(self: *Sema, ret: *Type, err: *Type) Error!*Type {
+        const key: OutcomeKey = .{ .ok = ret, .err = err };
+        if (self.outcome_types.get(key)) |ty| return ty;
+
+        self.outcome_serial += 1;
+        const serial = self.outcome_serial;
+
+        // The payload union: every member starts at offset 0, so its size and
+        // alignment are the largest member's -- the ordinary union rule,
+        // reused rather than re-derived.
+        var members: std.ArrayList(types.Field) = .empty;
+        if (ret.* != .void) {
+            try members.append(self.allocator, .{ .name = "Ok", .ty = ret, .index = 0 });
+        }
+        try members.append(self.allocator, .{ .name = "Err", .ty = err, .index = @intCast(members.items.len) });
+
+        const payload_info = try self.allocator.create(types.StructInfo);
+        payload_info.* = .{
+            .name = "<outcome-payload>",
+            .llvm_name = try std.fmt.allocPrint(self.allocator, "__kyn_outcome_payload_{d}", .{serial}),
+            .owner_module_id = 0,
+            .is_public = false,
+            .is_union = true,
+            .fields = try members.toOwnedSlice(self.allocator),
+        };
+        placeFields(self.allocator, payload_info) catch |place_err| switch (place_err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // Both members have a known size by the time a signature is
+            // resolved: structs are complete, enums are integers or tagged
+            // structs, and `void` never reaches here. A failure is an internal
+            // invariant violation, not a source error.
+            error.UnknownLayout, error.UnrepresentableBitfield => {
+                try self.reporter.err("E0607", Span{ .start = 0, .end = 0 }, "internal: outcome transport layout could not be computed", .{});
+                return self.prims.invalid;
+            },
+        };
+        const payload_ty = try self.typeOfStructInfo(payload_info);
+
+        // The outcome itself: tag first, payload second, exactly the shape a
+        // tagged union's value has -- so the emitter, the layout and any
+        // consumer see one representation.
+        const outcome_info = try self.allocator.create(types.StructInfo);
+        outcome_info.* = .{
+            .name = "<outcome>",
+            .llvm_name = try std.fmt.allocPrint(self.allocator, "__kyn_outcome_{d}", .{serial}),
+            .owner_module_id = 0,
+            .is_public = false,
+            .fields = try self.allocator.dupe(types.Field, &.{
+                .{ .name = "tag", .ty = self.prims.u8, .index = 0 },
+                .{ .name = "payload", .ty = payload_ty, .index = 1 },
+            }),
+        };
+        placeFields(self.allocator, outcome_info) catch |place_err| switch (place_err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.UnknownLayout, error.UnrepresentableBitfield => {
+                try self.reporter.err("E0607", Span{ .start = 0, .end = 0 }, "internal: outcome transport layout could not be computed", .{});
+                return self.prims.invalid;
+            },
+        };
+        const outcome_ty = try self.typeOfStructInfo(outcome_info);
+        try self.outcome_types.put(key, outcome_ty);
+        return outcome_ty;
+    }
+
     fn resolveSignature(self: *Sema, fd: *ast.FnDecl) Error!void {
         // A variadic declaration is C-only and inbound-unspecified: C is what
         // supplies the trailing arguments, so the declaration must either be
@@ -753,7 +880,33 @@ pub const Sema = struct {
         if (is_c_boundary and ret.isAggregate() and self.boundaryClass(ret) == null) {
             try self.reporter.err("E0473", fd.span, "aggregate return type is not supported by the current C ABI target; return a pointer or use a supported aggregate layout", .{});
         }
+
+        // `throws E`: the error effect of the signature. The clause is checked
+        // before the type is built so a malformed one never reaches a caller.
+        var err_ty: ?*Type = null;
+        if (fd.throws_expr) |throws_expr| {
+            const resolved = try self.resolveType(throws_expr);
+            if (resolved.* != .enum_type) {
+                try self.reporter.err("E0512", throws_expr.span, "'throws' requires an enum error type, found '{s}'", .{
+                    self.typeName(resolved),
+                });
+            }
+            err_ty = resolved;
+        }
+        if (err_ty) |_| {
+            // Errors are explicit return values with no measured C representation
+            // in this increment, so a fallible signature may not cross a C
+            // boundary. The root `main` is the process entry point the C runtime
+            // calls, so it is a boundary too.
+            if (is_c_boundary or (fd.span.source_id == 0 and std.mem.eql(u8, fd.name, "main"))) {
+                try self.reporter.err("E0513", fd.throws_expr.?.span, "'throws' is not supported on 'extern', 'export' or entry-point functions: errors have no C ABI representation in this increment", .{});
+            }
+        }
+
         const fn_ty = try types.makeFn(self.allocator, params, ret);
+        fn_ty.fn_type.throws = err_ty;
+        fd.throws_ty = err_ty;
+        fd.outcome_ty = if (err_ty) |e| try self.outcomeType(ret, e) else null;
         fd.ty = fn_ty;
         if (fd.sym) |sym| {
             sym.ty = fn_ty;
@@ -1023,26 +1176,69 @@ pub const Sema = struct {
         try self.checkBlock(for_stmt.body);
     }
 
-    /// `defer { body }`.
+    /// `defer { body }` / `errdefer { body }`.
     ///
-    /// A deferred body runs while the enclosing block is being left, so it cannot
+    /// A cleanup body runs while the enclosing block is being left, so it cannot
     /// leave again: a `return` there would have to unwind the statement that is
     /// already unwinding, which the lowering cannot express and a reader cannot
     /// reason about. Both `return` and the loop jumps are therefore rejected,
     /// with `E0511` rather than the ordinary `E0415` -- the reason is not "outside
-    /// a loop" but "inside a defer".
-    fn checkDefer(self: *Sema, defer_stmt: *ast.Stmt.DeferStmt) Error!void {
-        const saved_depth = self.loop_depth;
+    /// a loop" but "inside the cleanup". A `raise` would start a second error
+    /// exit and an error-propagating `try` would do the same through the
+    /// propagation path, so both are rejected too. A cleanup may still call a
+    /// fallible function when it handles the outcome locally with `catch`.
+    fn checkCleanup(self: *Sema, stmt: *ast.Stmt.DeferStmt, kind: CleanupKind) Error!void {
+        const saved_loop = self.loop_depth;
         const saved_defer = self.defer_depth;
+        const saved_kind = self.cleanup_kind;
         // Zeroing the loop depth makes `break`/`continue` fail the ordinary loop
-        // rule; the defer depth makes `return` and the jumps report the defer.
+        // rule; the cleanup depth makes `return` and the jumps report the
+        // cleanup, and the kind names it in the diagnostic.
         self.loop_depth = 0;
         self.defer_depth += 1;
+        self.cleanup_kind = kind;
         defer {
-            self.loop_depth = saved_depth;
+            self.loop_depth = saved_loop;
             self.defer_depth = saved_defer;
+            self.cleanup_kind = saved_kind;
         }
-        try self.checkBlock(defer_stmt.body);
+        try self.checkBlock(stmt.body);
+    }
+
+    /// The cleanup kind named in an `E0511`-class diagnostic.
+    fn cleanupLabel(self: *const Sema) []const u8 {
+        return switch (self.cleanup_kind orelse .defer_cleanup) {
+            .defer_cleanup => "defer",
+            .errdefer_cleanup => "errdefer",
+        };
+    }
+
+    /// `raise expr;` -- exits the current function with an error of exactly the
+    /// type its `throws E` clause declares. It is not a panic and not an
+    /// implicit conversion from a success value.
+    fn checkRaise(self: *Sema, raise_stmt: *ast.Stmt.RaiseStmt) Error!void {
+        if (self.defer_depth > 0) {
+            try self.reporter.err("E0522", raise_stmt.span, "'raise' is not allowed inside '{s}': the body runs while the enclosing block is being left", .{
+                self.cleanupLabel(),
+            });
+            _ = try self.checkExpr(raise_stmt.expr, null);
+            return;
+        }
+        const fn_decl = self.currentFunction();
+        const err = if (fn_decl) |fd| fd.throws_ty else null;
+        if (err == null) {
+            try self.reporter.err("E0514", raise_stmt.span, "'raise' is only valid inside a function that declares 'throws E'", .{});
+            _ = try self.checkExpr(raise_stmt.expr, null);
+            return;
+        }
+        const err_ty: *Type = err.?;
+        const value_ty = try self.checkExpr(raise_stmt.expr, err_ty);
+        if (value_ty.* != .invalid and !Type.eql(value_ty, err_ty)) {
+            try self.reporter.err("E0515", raise_stmt.expr.span, "'raise' expects an error of type '{s}', found '{s}'", .{
+                self.typeName(err_ty),
+                self.typeName(value_ty),
+            });
+        }
     }
 
     fn checkBlock(self: *Sema, block: *ast.Block) Error!void {
@@ -1075,14 +1271,23 @@ pub const Sema = struct {
             .break_stmt, .continue_stmt => {
                 const rendered = if (stmt.kind == .break_stmt) "break" else "continue";
                 if (self.defer_depth > 0) {
-                    // The jump would leave the very block whose defer is running.
-                    try self.reporter.err("E0511", stmt.span, "'{s}' is not allowed inside 'defer': the body runs while the enclosing block is being left", .{rendered});
+                    // The jump would leave the very block whose cleanup is running.
+                    try self.reporter.err("E0511", stmt.span, "'{s}' is not allowed inside '{s}': the body runs while the enclosing block is being left", .{
+                        rendered,
+                        self.cleanupLabel(),
+                    });
                 } else if (self.loop_depth == 0) {
                     try self.reporter.err("E0415", stmt.span, "'{s}' is only valid inside a loop", .{rendered});
                 }
             },
             .defer_stmt => |defer_stmt| {
-                try self.checkDefer(defer_stmt);
+                try self.checkCleanup(defer_stmt, .defer_cleanup);
+            },
+            .errdefer_stmt => |errdefer_stmt| {
+                try self.checkCleanup(errdefer_stmt, .errdefer_cleanup);
+            },
+            .raise_stmt => |raise_stmt| {
+                try self.checkRaise(raise_stmt);
             },
             .empty => {},
         }
@@ -1090,7 +1295,9 @@ pub const Sema = struct {
 
     fn checkReturn(self: *Sema, span: Span, value: ?*ast.Expr) Error!void {
         if (self.defer_depth > 0) {
-            try self.reporter.err("E0511", span, "'return' is not allowed inside 'defer': the body runs while the enclosing block is being left", .{});
+            try self.reporter.err("E0511", span, "'return' is not allowed inside '{s}': the body runs while the enclosing block is being left", .{
+                self.cleanupLabel(),
+            });
             if (value) |expr| _ = try self.checkExpr(expr, null);
             return;
         }
@@ -1313,7 +1520,21 @@ pub const Sema = struct {
                     params[i] = try self.resolveType(param.ty_expr);
                 }
                 const ret = if (signature_expr.ret) |ret_expr| try self.resolveType(ret_expr) else self.prims.void;
+                // A function *type* carries the same `throws E` clause a
+                // declaration does, so an indirect call has the same checking
+                // rules as a direct one.
+                var throws: ?*Type = null;
+                if (signature_expr.throws) |throws_expr| {
+                    const resolved = try self.resolveType(throws_expr);
+                    if (resolved.* != .enum_type) {
+                        try self.reporter.err("E0512", throws_expr.span, "'throws' requires an enum error type, found '{s}'", .{
+                            self.typeName(resolved),
+                        });
+                    }
+                    throws = resolved;
+                }
                 const signature = try types.makeFn(self.allocator, params, ret);
+                signature.fn_type.throws = throws;
                 break :blk try types.makeFnPtr(self.allocator, signature);
             },
         };
@@ -1389,6 +1610,8 @@ pub const Sema = struct {
             .assign => |assign| try self.checkAssign(expr, assign),
             .call => |*call| try self.checkCall(expr, call),
             .va_arg => |*va_arg| try self.checkVaArg(expr, va_arg, expected),
+            .try_expr => |*try_expr| try self.checkTry(expr, try_expr),
+            .catch_expr => |*catch_expr| try self.checkCatch(expr, catch_expr),
             .cast => |cast| try self.checkCast(expr, cast),
             .slice => |slice| try self.checkSlice(expr, slice, expected),
             .field => |*field| try self.checkField(expr, field),
@@ -1926,7 +2149,139 @@ pub const Sema = struct {
             }
         }
         call.arg_types = arg_types;
+        call.ret_ty = fn_info.ret;
+        if (fn_info.throws) |err_ty| {
+            // A fallible call's outcome is internal transport, not a source
+            // value: the only two legal consumers are `try` and `catch`, and
+            // the wrap flag says whether the call is being consumed by one.
+            if (self.fallible_wrap == .none) {
+                try self.reporter.err("E0521", expr.span, "this call may fail with an error; handle it with 'try' or 'catch'", .{});
+                return fn_info.ret;
+            }
+            call.is_fallible = true;
+            call.throws_ty = err_ty;
+            const outcome = try self.outcomeType(fn_info.ret, err_ty);
+            expr.ty = outcome;
+            return outcome;
+        }
         return fn_info.ret;
+    }
+
+    /// `try expr` -- evaluates a fallible call exactly once. On success it
+    /// produces the declared success value; on failure it returns that same
+    /// error from the current function, which must declare `throws E` with
+    /// exactly the same error type: there is no widening, subtyping or
+    /// remapping.
+    fn checkTry(self: *Sema, expr: *ast.Expr, try_expr: *ast.Expr.Kind.TryExpr) Error!*Type {
+        const saved_wrap = self.fallible_wrap;
+        self.fallible_wrap = .try_op;
+        defer self.fallible_wrap = saved_wrap;
+        if (self.defer_depth > 0) {
+            // A propagating `try` exits the function the same way `raise` does,
+            // and from inside a cleanup body that would re-enter the unwind
+            // already in progress.
+            try self.reporter.err("E0522", expr.span, "'try' is not allowed inside '{s}': propagating an error would re-enter the cleanup already running", .{
+                self.cleanupLabel(),
+            });
+            const operand_ty = try self.checkExpr(try_expr.operand, null);
+            if (operand_ty.* == .invalid) {
+                expr.ty = self.prims.invalid;
+                return self.prims.invalid;
+            }
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        const operand_ty = try self.checkExpr(try_expr.operand, null);
+        if (operand_ty.* == .invalid) {
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        if (try_expr.operand.kind != .call) {
+            try self.reporter.err("E0517", try_expr.operand.span, "'try' expects a call to a function that declares 'throws E'", .{});
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        const call = try_expr.operand.kind.call;
+        if (!call.is_fallible) {
+            try self.reporter.err("E0517", try_expr.operand.span, "'try' expects a call to a function that declares 'throws E'", .{});
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        const fn_decl = self.currentFunction();
+        const caller_err = if (fn_decl) |fd| fd.throws_ty else null;
+        if (caller_err == null) {
+            try self.reporter.err("E0516", expr.span, "'try' is only valid inside a function that declares 'throws E'", .{});
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        if (!Type.eql(caller_err.?, call.throws_ty orelse self.prims.invalid)) {
+            try self.reporter.err("E0518", expr.span, "'try' propagates error type '{s}', but '{s}' declares 'throws {s}'", .{
+                self.typeName(call.throws_ty orelse self.prims.invalid),
+                fn_decl.?.name,
+                self.typeName(caller_err.?),
+            });
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        const success = call.ret_ty orelse self.prims.invalid;
+        expr.ty = success;
+        return success;
+    }
+
+    /// `expr catch name => handler` -- the lowest-precedence expression form.
+    /// On success it produces the operand's value and does not evaluate the
+    /// handler; on failure it binds the error payload to `name`, evaluates the
+    /// handler and produces the handler's value, which must have the operand's
+    /// success type. The name is scoped to the handler only.
+    fn checkCatch(self: *Sema, expr: *ast.Expr, catch_expr: *ast.Expr.Kind.CatchExpr) Error!*Type {
+        const saved_wrap = self.fallible_wrap;
+        self.fallible_wrap = .catch_op;
+        defer self.fallible_wrap = saved_wrap;
+        const operand_ty = try self.checkExpr(catch_expr.operand, null);
+        if (operand_ty.* == .invalid) {
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        if (catch_expr.operand.kind != .call) {
+            try self.reporter.err("E0519", catch_expr.operand.span, "'catch' expects a call to a function that declares 'throws E'", .{});
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        const call = catch_expr.operand.kind.call;
+        if (!call.is_fallible) {
+            try self.reporter.err("E0519", catch_expr.operand.span, "'catch' expects a call to a function that declares 'throws E'", .{});
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        const success = call.ret_ty orelse self.prims.invalid;
+
+        // The binding is visible only inside the handler, so it gets a scope
+        // around the handler rather than leaking past the expression.
+        try self.pushScope();
+        defer self.popScope();
+        if (catch_expr.name.len > 0) {
+            const sym = try self.allocator.create(Symbol);
+            sym.* = .{
+                .id = self.nextId(),
+                .name = catch_expr.name,
+                .ty = call.throws_ty orelse self.prims.invalid,
+                .kind = .local,
+                .owner_module_id = expr.span.source_id,
+            };
+            catch_expr.sym = sym;
+            try self.declareLocal(sym, expr.span);
+        }
+        const handler_ty = try self.checkExpr(catch_expr.handler, success);
+        if (handler_ty.* != .invalid and !Type.eql(handler_ty, success)) {
+            try self.reporter.err("E0520", catch_expr.handler.span, "'catch' handler must produce '{s}', found '{s}'", .{
+                self.typeName(success),
+                self.typeName(handler_ty),
+            });
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        expr.ty = success;
+        return success;
     }
 
     /// The type an argument to a variadic `extern` call travels as, following
@@ -2559,8 +2914,9 @@ pub const Sema = struct {
     // Diagnostics helpers
     // ------------------------------------------------------------------
 
-    /// Renders a signature as `fn(i32, i32) i32`, so a mismatch between two
-    /// function types names the difference instead of printing `fn` twice.
+    /// Renders a signature as `fn(i32, i32) i32` (or `fn(i32) i32 throws E`
+    /// for a fallible one), so a mismatch between two function types names the
+    /// difference instead of printing `fn` twice.
     fn fnTypeName(self: *const Sema, info: *types.FnInfo) []const u8 {
         var params: std.ArrayList(u8) = .empty;
         defer params.deinit(self.allocator);
@@ -2568,9 +2924,14 @@ pub const Sema = struct {
             if (i > 0) params.appendSlice(self.allocator, ", ") catch return "fn";
             params.appendSlice(self.allocator, self.typeName(param)) catch return "fn";
         }
-        return std.fmt.allocPrint(self.allocator, "fn({s}) {s}", .{
+        var suffix: []const u8 = "";
+        if (info.throws) |err| {
+            suffix = std.fmt.allocPrint(self.allocator, " throws {s}", .{self.typeName(err)}) catch "";
+        }
+        return std.fmt.allocPrint(self.allocator, "fn({s}) {s}{s}", .{
             params.items,
             self.typeName(info.ret),
+            suffix,
         }) catch "fn";
     }
 
@@ -3374,6 +3735,11 @@ pub fn blockAlwaysReturns(block: *ast.Block) bool {
 fn stmtAlwaysReturns(stmt: *ast.Stmt) bool {
     return switch (stmt.kind) {
         .return_stmt => true,
+        // A `raise` exits the function with an error, so a path that ends in
+        // one does not fall off the end without a result -- it has an error
+        // result. Counting it keeps `E0414` from firing on functions whose
+        // every path ends in `return` or `raise`.
+        .raise_stmt => true,
         .block => |block| blockAlwaysReturns(block),
         .if_stmt => |if_stmt| if (if_stmt.else_branch) |else_stmt|
             blockAlwaysReturns(if_stmt.then_branch) and stmtAlwaysReturns(else_stmt)

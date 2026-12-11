@@ -211,6 +211,11 @@ pub const EnumInfo = struct {
 pub const FnInfo = struct {
     params: []*Type,
     ret: *Type,
+    /// The enum a fallible signature may fail with, or null for an infallible
+    /// one. The error effect is part of the signature: a caller must propagate
+    /// (`try`) or handle (`catch`) it, and two function types compare equal only
+    /// when both their success types and their error types agree.
+    throws: ?*Type = null,
 };
 
 /// One slot of a two-register aggregate transport at the C ABI boundary.
@@ -435,11 +440,21 @@ pub const Type = union(enum) {
 
 /// Structural equality of two function signatures. Kept beside `Type.eql`
 /// because both `fn_type` and `fn_ptr` need it, and a signature must compare
-/// identically wherever it appears.
+/// identically wherever it appears. The error effect is part of the signature,
+/// so it is compared like every other part.
 pub fn fnInfoEql(a: *const FnInfo, b: *const FnInfo) bool {
     if (a == b) return true;
     if (a.params.len != b.params.len) return false;
     if (!Type.eql(a.ret, b.ret)) return false;
+    if (a.throws) |ae| {
+        if (b.throws) |be| {
+            if (!Type.eql(ae, be)) return false;
+        } else {
+            return false;
+        }
+    } else if (b.throws != null) {
+        return false;
+    }
     for (a.params, b.params) |ap, bp| {
         if (!Type.eql(ap, bp)) return false;
     }

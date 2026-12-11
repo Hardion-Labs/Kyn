@@ -169,7 +169,18 @@ unsupported construct or an internal compiler invariant violation.
 | `E0508` | a tagged union's payload has no known size or a layout the emitted type cannot mirror |
 | `E0509` | a variant construction passes the wrong number of arguments, or a payload of the wrong type |
 | `E0510` | a match arm binds a payload for a variant that carries none |
-| `E0511` | `return`, `break` or `continue` inside a `defer`: the body runs while the enclosing block is being left |
+| `E0511` | `return`, `break` or `continue` inside a `defer`/`errdefer`: the body runs while the enclosing block is being left |
+| `E0512` | `throws` is not followed by an enum error type |
+| `E0513` | `throws` on an `extern`, `export` or entry-point function: errors have no C ABI representation in this increment |
+| `E0514` | `raise` used inside a function that does not declare `throws E` |
+| `E0515` | `raise` argument is not exactly the function's declared error type |
+| `E0516` | `try` used inside a function that does not declare `throws E` |
+| `E0517` | `try` operand is not a call to a function that declares `throws E` |
+| `E0518` | `try` propagates an error type that does not match the caller's declared `throws E` |
+| `E0519` | `catch` operand is not a call to a function that declares `throws E` |
+| `E0520` | `catch` handler does not produce the call's success type |
+| `E0521` | a fallible call's outcome is used without `try` or `catch` |
+| `E0522` | `raise` or a propagating `try` inside a `defer`/`errdefer`: the body runs while the enclosing block is being left |
 
 ## Static analyzer (`E05xx`, `W05xx`)
 
@@ -201,6 +212,7 @@ Warnings:
 | `E0604` | callee has no function signature |
 | `E0605` | internal: unsupported cast from the semantic layer |
 | `E0606` | internal: expected an aggregate initializer |
+| `E0607` | internal: a synthesized outcome transport could not be laid out or is missing |
 
 `E0604` is a user-facing limitation: function pointers and indirect calls are
 not implemented. The other backend codes should be unreachable for a program

@@ -1,0 +1,14 @@
+// A fallible call's outcome must be consumed with `try` or `catch`.
+enum E { a }
+
+fn g() i32 throws E {
+    return 1;
+}
+
+fn f() i32 {
+    return g();
+}
+
+fn main() i32 {
+    return 0;
+}

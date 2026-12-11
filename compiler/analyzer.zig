@@ -97,6 +97,8 @@ pub const Analyzer = struct {
             .while_stmt => |while_stmt| try self.checkWhile(while_stmt),
             .for_stmt => |for_stmt| try self.checkFor(for_stmt),
             .defer_stmt => |defer_stmt| try self.checkBlock(defer_stmt.body),
+            .errdefer_stmt => |errdefer_stmt| try self.checkBlock(errdefer_stmt.body),
+            .raise_stmt => |raise_stmt| try self.checkExpr(raise_stmt.expr),
             .match_stmt => |match_stmt| {
                 // The scrutinee is evaluated once; each arm's block is a path of
                 // its own, so what is known after the match is only what holds on
@@ -223,6 +225,25 @@ pub const Analyzer = struct {
             .call => |call| {
                 try self.checkExpr(call.callee);
                 for (call.args) |arg| try self.checkExpr(arg);
+            },
+            .try_expr => |try_expr| {
+                // `try` is a conditional control-flow exit, not a terminator: the
+                // error path leaves the function, but the success path continues,
+                // so nothing after it is unreachable. The operand is a call, so
+                // checking it cannot change the state.
+                try self.checkExpr(try_expr.operand);
+            },
+            .catch_expr => |catch_expr| {
+                try self.checkExpr(catch_expr.operand);
+                // The handler runs only on the error path, so its assignments
+                // must not leak into the state after the expression, and the
+                // binding is written by the catch itself: it starts initialized
+                // for the handler only.
+                const snapshot = try self.cloneState();
+                if (catch_expr.sym) |sym| try self.state.put(sym.id, true);
+                try self.checkExpr(catch_expr.handler);
+                self.state.deinit();
+                self.state = snapshot;
             },
             .cast => |cast| {
                 try self.checkExpr(cast.operand);
@@ -422,7 +443,7 @@ fn isTrivial(stmt: *ast.Stmt) bool {
 
 fn stmtTerminates(stmt: *ast.Stmt) bool {
     return switch (stmt.kind) {
-        .return_stmt, .break_stmt, .continue_stmt => true,
+        .return_stmt, .break_stmt, .continue_stmt, .raise_stmt => true,
         .block => |block| block.stmts.len > 0 and stmtTerminates(block.stmts[block.stmts.len - 1]),
         .if_stmt => |if_stmt| if (if_stmt.else_branch) |else_stmt|
             sema_mod.blockAlwaysReturns(if_stmt.then_branch) and stmtTerminates(else_stmt)

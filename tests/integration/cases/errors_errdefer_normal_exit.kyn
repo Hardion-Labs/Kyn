@@ -1,0 +1,28 @@
+// An `errdefer` body is disarmed when the block finishes normally: the cleanup
+// counter stays zero and the success value flows through unchanged.
+enum NetError { refused }
+
+var cleanup_ran: i32 = 0;
+
+fn fetch(flag: i32) i32 throws NetError {
+    if (flag == 1) {
+        raise NetError.refused;
+    }
+    return 42;
+}
+
+fn call() i32 throws NetError {
+    errdefer {
+        cleanup_ran = 9;
+    }
+    return try fetch(0);
+}
+
+fn read_cleanup() i32 {
+    return cleanup_ran;
+}
+
+fn main() i32 {
+    const value = call() catch e => read_cleanup();
+    return value + 11;
+}

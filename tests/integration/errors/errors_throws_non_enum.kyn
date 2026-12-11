@@ -1,0 +1,10 @@
+// `throws` must name an enum error type.
+enum E { a }
+
+fn f() i32 throws i32 {
+    return 1;
+}
+
+fn main() i32 {
+    return 0;
+}

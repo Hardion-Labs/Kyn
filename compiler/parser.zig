@@ -252,6 +252,18 @@ pub const Parser = struct {
             ret_expr = try self.parseType();
         }
 
+        // `throws E` follows the return type. The clause is parsed here rather
+        // than inside `parseType` so a function *declaration* and a function
+        // *type* share one rule for where the clause sits.
+        var throws_expr: ?*ast.TypeExpr = null;
+        if (self.match(.kw_throws)) {
+            if (self.isTypeStart()) {
+                throws_expr = try self.parseType();
+            } else {
+                try self.reporter.err("E0221", self.peek().span, "expected an error enum type after 'throws'", .{});
+            }
+        }
+
         var body: ?*ast.Block = null;
         if (!is_extern) {
             // An `export fn` with a body may receive an unspecified trailing
@@ -274,6 +286,7 @@ pub const Parser = struct {
             .params = try params.toOwnedSlice(self.allocator),
             .is_variadic = is_variadic,
             .ret_expr = ret_expr,
+            .throws_expr = throws_expr,
             .body = body,
             .is_extern = is_extern,
             .is_export = is_export,
@@ -559,11 +572,22 @@ pub const Parser = struct {
             // declaration.
             var ret: ?*ast.TypeExpr = null;
             if (self.isTypeStart()) ret = try self.parseType();
+            // A function *type* carries the same optional `throws E` clause a
+            // declaration does, so an indirect call has the same checking rules
+            // as a direct one.
+            var throws: ?*ast.TypeExpr = null;
+            if (self.match(.kw_throws)) {
+                if (self.isTypeStart()) {
+                    throws = try self.parseType();
+                } else {
+                    try self.reporter.err("E0221", self.peek().span, "expected an error enum type after 'throws'", .{});
+                }
+            }
             const expr = try self.allocator.create(ast.TypeExpr);
-            const end = if (ret) |r| r.span else self.peek().span;
+            const end = if (throws) |t| t.span else if (ret) |r| r.span else self.peek().span;
             expr.* = .{
                 .span = Span.join(tok.span, end),
-                .kind = .{ .fn_type = .{ .params = try params.toOwnedSlice(self.allocator), .ret = ret } },
+                .kind = .{ .fn_type = .{ .params = try params.toOwnedSlice(self.allocator), .ret = ret, .throws = throws } },
             };
             return expr;
         }
@@ -670,6 +694,29 @@ pub const Parser = struct {
                 payload.* = .{ .span = Span.join(start, body.span), .body = body };
                 const stmt = try self.allocator.create(ast.Stmt);
                 stmt.* = .{ .span = payload.span, .kind = .{ .defer_stmt = payload } };
+                return stmt;
+            },
+            .kw_errdefer => {
+                // Same shape as `defer`: a block, no trailing `;`. The difference
+                // is when the body runs, which is a semantic rule.
+                const start = self.peek().span;
+                _ = self.advance();
+                const body = try self.parseBlock();
+                const payload = try self.allocator.create(ast.Stmt.DeferStmt);
+                payload.* = .{ .span = Span.join(start, body.span), .body = body };
+                const stmt = try self.allocator.create(ast.Stmt);
+                stmt.* = .{ .span = payload.span, .kind = .{ .errdefer_stmt = payload } };
+                return stmt;
+            },
+            .kw_raise => {
+                const start = self.peek().span;
+                _ = self.advance();
+                const value = (try self.parseExpr()) orelse try self.errorExpr(self.peek().span);
+                _ = try self.expect(.semicolon, "after 'raise'");
+                const payload = try self.allocator.create(ast.Stmt.RaiseStmt);
+                payload.* = .{ .span = Span.join(start, value.span), .expr = value };
+                const stmt = try self.allocator.create(ast.Stmt);
+                stmt.* = .{ .span = payload.span, .kind = .{ .raise_stmt = payload } };
                 return stmt;
             },
             .kw_while => return try self.parseWhile(),
@@ -929,7 +976,34 @@ pub const Parser = struct {
     // ------------------------------------------------------------------
 
     fn parseExpr(self: *Parser) Error!?*ast.Expr {
-        return self.parseAssign();
+        return self.parseCatch();
+    }
+
+    /// `expr catch name => handler` -- the lowest-precedence expression form,
+    /// right-associative: `a catch x => b catch y => c` parses as
+    /// `a catch x => (b catch y => c)`. The handler is parsed with the same
+    /// entry point, so a handler may itself use `try`, `catch` or any other
+    /// expression without a rule of its own.
+    fn parseCatch(self: *Parser) Error!?*ast.Expr {
+        var operand = (try self.parseAssign()) orelse return null;
+        while (self.check(.kw_catch)) {
+            const start = operand.span;
+            _ = self.advance();
+            if (!self.check(.identifier)) {
+                try self.reporter.err("E0221", self.peek().span, "expected a name after 'catch'", .{});
+                return operand;
+            }
+            const name_tok = self.advance();
+            if (!try self.expect(.fat_arrow, "after the catch name")) return operand;
+            const handler = (try self.parseCatch()) orelse try self.errorExpr(self.peek().span);
+            const node = try self.allocator.create(ast.Expr);
+            node.* = .{
+                .span = Span.join(start, handler.span),
+                .kind = .{ .catch_expr = .{ .operand = operand, .name = name_tok.lexeme, .handler = handler } },
+            };
+            operand = node;
+        }
+        return operand;
     }
 
     fn parseAssign(self: *Parser) Error!?*ast.Expr {
@@ -1057,6 +1131,19 @@ pub const Parser = struct {
 
     fn parseUnary(self: *Parser) Error!?*ast.Expr {
         const tok = self.peek();
+        // `try` is a prefix operator that binds tighter than every binary
+        // operator, so it is parsed here with the other unary forms. Whether
+        // its operand may be any expression is a semantic question.
+        if (tok.kind == .kw_try) {
+            _ = self.advance();
+            const operand = (try self.parseUnary()) orelse try self.errorExpr(tok.span);
+            const node = try self.allocator.create(ast.Expr);
+            node.* = .{
+                .span = Span.join(tok.span, operand.span),
+                .kind = .{ .try_expr = .{ .operand = operand } },
+            };
+            return node;
+        }
         const op: ?ast.UnaryOp = switch (tok.kind) {
             .minus => .negate,
             .bang => .logical_not,
@@ -1992,4 +2079,114 @@ test "parse a defer whose body is a block" {
     try testing.expectEqual(@as(usize, 1), stmts[1].kind.defer_stmt.body.stmts.len);
     // No trailing `;`, like `if` and `while`.
     try testing.expect(stmts[2].kind == .return_stmt);
+}
+
+test "parse a throws clause on a function declaration" {
+    var ctx: TestContext = undefined;
+    try ctx.init(
+        \\fn open() *u8 throws FileError {
+        \\    return null;
+        \\}
+    );
+    defer ctx.deinit();
+    const program = try parseTest(ctx.src.text, &ctx);
+    try testing.expect(!ctx.reporter.hasErrors());
+    const fd = program.decls[0].kind.fn_decl;
+    try testing.expect(fd.throws_expr != null);
+    try testing.expectEqualStrings("FileError", fd.throws_expr.?.kind.name);
+}
+
+test "parse a throws clause on a function type" {
+    var ctx: TestContext = undefined;
+    try ctx.init(
+        \\fn main() i32 {
+        \\    let f: fn(i32) i32 throws FileError = open;
+        \\    return 0;
+        \\}
+    );
+    defer ctx.deinit();
+    const program = try parseTest(ctx.src.text, &ctx);
+    try testing.expect(!ctx.reporter.hasErrors());
+    const f_ty = program.decls[0].kind.fn_decl.body.?.stmts[0].kind.var_decl.ty_expr.?;
+    const sig = f_ty.kind.fn_type;
+    try testing.expect(sig.throws != null);
+    try testing.expectEqualStrings("FileError", sig.throws.?.kind.name);
+}
+
+test "parse raise, errdefer and their statement kinds" {
+    var ctx: TestContext = undefined;
+    try ctx.init(
+        \\fn f() i32 throws E {
+        \\    raise E.Bad;
+        \\    errdefer { }
+        \\    return 0;
+        \\}
+    );
+    defer ctx.deinit();
+    const program = try parseTest(ctx.src.text, &ctx);
+    try testing.expect(!ctx.reporter.hasErrors());
+    const stmts = program.decls[0].kind.fn_decl.body.?.stmts;
+    try testing.expectEqual(@as(usize, 3), stmts.len);
+    try testing.expectEqual(std.meta.Tag(ast.Stmt.Kind).raise_stmt, std.meta.activeTag(stmts[0].kind));
+    try testing.expectEqual(std.meta.Tag(ast.Stmt.Kind).errdefer_stmt, std.meta.activeTag(stmts[1].kind));
+    try testing.expectEqual(std.meta.Tag(ast.Stmt.Kind).return_stmt, std.meta.activeTag(stmts[2].kind));
+    // The raise's expression is the enum variant access.
+    try testing.expectEqual(std.meta.Tag(ast.Expr.Kind).field, std.meta.activeTag(stmts[0].kind.raise_stmt.expr.kind));
+}
+
+test "parse try and catch expressions" {
+    var ctx: TestContext = undefined;
+    try ctx.init(
+        \\fn main() i32 throws E {
+        \\    let a: i32 = try open();
+        \\    let b: i32 = open() catch err => fallback();
+        \\    let c: i32 = open() catch err => fallback() catch other => 0;
+        \\    return a + b + c;
+        \\}
+    );
+    defer ctx.deinit();
+    const program = try parseTest(ctx.src.text, &ctx);
+    try testing.expect(!ctx.reporter.hasErrors());
+    const stmts = program.decls[0].kind.fn_decl.body.?.stmts;
+
+    // `try` wraps the call directly.
+    const try_expr = stmts[0].kind.var_decl.init.?;
+    try testing.expectEqual(std.meta.Tag(ast.Expr.Kind).try_expr, std.meta.activeTag(try_expr.kind));
+    try testing.expectEqual(std.meta.Tag(ast.Expr.Kind).call, std.meta.activeTag(try_expr.kind.try_expr.operand.kind));
+
+    // A single catch binds the error name.
+    const catch1 = stmts[1].kind.var_decl.init.?;
+    try testing.expectEqual(std.meta.Tag(ast.Expr.Kind).catch_expr, std.meta.activeTag(catch1.kind));
+    try testing.expectEqualStrings("err", catch1.kind.catch_expr.name);
+
+    // Catch is right-associative: the second catch wraps the handler.
+    const catch2 = stmts[2].kind.var_decl.init.?;
+    try testing.expectEqual(std.meta.Tag(ast.Expr.Kind).catch_expr, std.meta.activeTag(catch2.kind));
+    try testing.expectEqualStrings("err", catch2.kind.catch_expr.name);
+    const handler = catch2.kind.catch_expr.handler;
+    try testing.expectEqual(std.meta.Tag(ast.Expr.Kind).catch_expr, std.meta.activeTag(handler.kind));
+    try testing.expectEqualStrings("other", handler.kind.catch_expr.name);
+}
+
+test "try binds tighter than binary operators" {
+    var ctx: TestContext = undefined;
+    try ctx.init("fn main() i32 throws E { return try f() + 1; }");
+    defer ctx.deinit();
+    const program = try parseTest(ctx.src.text, &ctx);
+    try testing.expect(!ctx.reporter.hasErrors());
+    const expr = program.decls[0].kind.fn_decl.body.?.stmts[0].kind.return_stmt.value.?;
+    try testing.expectEqual(ast.BinaryOp.add, expr.kind.binary.op);
+    try testing.expectEqual(std.meta.Tag(ast.Expr.Kind).try_expr, std.meta.activeTag(expr.kind.binary.lhs.kind));
+}
+
+test "catch is the lowest-precedence expression form" {
+    var ctx: TestContext = undefined;
+    try ctx.init("fn main() i32 { return f() + 1 catch err => 0; }");
+    defer ctx.deinit();
+    const program = try parseTest(ctx.src.text, &ctx);
+    try testing.expect(!ctx.reporter.hasErrors());
+    const expr = program.decls[0].kind.fn_decl.body.?.stmts[0].kind.return_stmt.value.?;
+    // The whole `f() + 1` is the operand the catch attaches to.
+    try testing.expectEqual(std.meta.Tag(ast.Expr.Kind).catch_expr, std.meta.activeTag(expr.kind));
+    try testing.expectEqual(ast.BinaryOp.add, expr.kind.catch_expr.operand.kind.binary.op);
 }
