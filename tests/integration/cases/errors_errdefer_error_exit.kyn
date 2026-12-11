@@ -1,0 +1,27 @@
+// An `errdefer` body runs when the block is left by an error exit, before the
+// error reaches the `catch` that handles it.
+enum NetError { refused }
+
+var cleanup_ran: i32 = 0;
+
+fn fetch(flag: i32) i32 throws NetError {
+    if (flag == 1) {
+        raise NetError.refused;
+    }
+    return 42;
+}
+
+fn call() i32 throws NetError {
+    errdefer {
+        cleanup_ran = 9;
+    }
+    return try fetch(1);
+}
+
+fn read_cleanup() i32 {
+    return cleanup_ran;
+}
+
+fn main() i32 {
+    return call() catch e => read_cleanup();
+}

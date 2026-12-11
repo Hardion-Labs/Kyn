@@ -211,6 +211,11 @@ pub const EnumInfo = struct {
 pub const FnInfo = struct {
     params: []*Type,
     ret: *Type,
+    /// The enum a fallible signature may fail with, or null for an infallible
+    /// one. The error effect is part of the signature: a caller must propagate
+    /// (`try`) or handle (`catch`) it, and two function types compare equal only
+    /// when both their success types and their error types agree.
+    throws: ?*Type = null,
 };
 
 /// One slot of a two-register aggregate transport at the C ABI boundary.
@@ -433,13 +438,113 @@ pub const Type = union(enum) {
     }
 };
 
+/// A structural hash of `ty`, defined to agree with `Type.eql`: two types that
+/// compare equal hash equally, so a hash map keyed by this value cannot report
+/// two equal types as distinct entries.
+///
+/// `Type.eql` is structural for primitives, pointers, arrays, slices and
+/// function signatures, but compares `StructInfo`/`EnumInfo` by identity --
+/// which is correct, because one aggregate declaration has one `StructInfo`.
+/// A pointer, array or slice type, however, is a *fresh* allocation every time
+/// `resolveType` resolves its spelling, so two mentions of `*u8` are different
+/// pointers that compare equal. Anything keying a table by `*Type` identity is
+/// therefore wrong, and anything keying it by this hash is not.
+pub fn structuralHash(ty: *const Type) u64 {
+    var hasher = std.hash.Wyhash.init(0);
+    structuralHashInto(&hasher, ty);
+    return hasher.final();
+}
+
+fn structuralHashInto(hasher: *std.hash.Wyhash, ty: *const Type) void {
+    const tag: u8 = @backingInt(std.meta.activeTag(ty.*));
+    hasher.update(&.{tag});
+    switch (ty.*) {
+        .invalid, .void, .bool, .char, .comptime_int, .comptime_float, .null_type => {},
+        .abi_vec2_f32,
+        .abi_v2f32_f32,
+        .abi_v2f32_v2f32,
+        .abi_pair_f64,
+        .abi_v2f32_i32,
+        .abi_v2f32_i64,
+        .abi_i64_v2f32,
+        .abi_f64_v2f32,
+        .abi_v2f32_f64,
+        => {},
+        .abi_pair => |pair| {
+            hashEnum(hasher, pair.first);
+            hashEnum(hasher, pair.second);
+        },
+        .int => |info| {
+            hashInt(hasher, info.bits);
+            hashBool(hasher, info.signed);
+        },
+        .float => |bits| hashInt(hasher, bits),
+        .pointer => |info| {
+            hashBool(hasher, info.is_const);
+            structuralHashInto(hasher, info.elem);
+        },
+        .array => |info| {
+            hashInt(hasher, @intCast(info.len));
+            structuralHashInto(hasher, info.elem);
+        },
+        .slice => |info| {
+            hashBool(hasher, info.is_const);
+            structuralHashInto(hasher, info.elem);
+        },
+        // A declaration-named aggregate or enum is one object, so its address
+        // *is* its identity -- exactly what `Type.eql` compares. Hashing the
+        // `StructInfo` contents instead would disagree with `eql` for two
+        // distinct declarations with identical fields.
+        .struct_type => |info| hashInt(hasher, @intFromPtr(info)),
+        .enum_type => |info| hashInt(hasher, @intFromPtr(info)),
+        .fn_ptr => |info| fnInfoHashInto(hasher, info),
+        .fn_type => |info| fnInfoHashInto(hasher, info),
+    }
+}
+
+fn fnInfoHashInto(hasher: *std.hash.Wyhash, info: *const FnInfo) void {
+    hashInt(hasher, @intCast(info.params.len));
+    structuralHashInto(hasher, info.ret);
+    if (info.throws) |err_ty| {
+        hashBool(hasher, true);
+        structuralHashInto(hasher, err_ty);
+    } else {
+        hashBool(hasher, false);
+    }
+    for (info.params) |param| structuralHashInto(hasher, param);
+}
+
+fn hashInt(hasher: *std.hash.Wyhash, value: u64) void {
+    hasher.update(std.mem.asBytes(&value));
+}
+
+fn hashBool(hasher: *std.hash.Wyhash, value: bool) void {
+    const byte: u8 = if (value) 1 else 0;
+    hasher.update(&.{byte});
+}
+
+fn hashEnum(hasher: *std.hash.Wyhash, value: anytype) void {
+    const bits: u16 = @intCast(@backingInt(value));
+    hasher.update(std.mem.asBytes(&bits));
+}
+
 /// Structural equality of two function signatures. Kept beside `Type.eql`
 /// because both `fn_type` and `fn_ptr` need it, and a signature must compare
-/// identically wherever it appears.
+/// identically wherever it appears. The error effect is part of the signature,
+/// so it is compared like every other part.
 pub fn fnInfoEql(a: *const FnInfo, b: *const FnInfo) bool {
     if (a == b) return true;
     if (a.params.len != b.params.len) return false;
     if (!Type.eql(a.ret, b.ret)) return false;
+    if (a.throws) |ae| {
+        if (b.throws) |be| {
+            if (!Type.eql(ae, be)) return false;
+        } else {
+            return false;
+        }
+    } else if (b.throws != null) {
+        return false;
+    }
     for (a.params, b.params) |ap, bp| {
         if (!Type.eql(ap, bp)) return false;
     }
@@ -643,4 +748,56 @@ test "128-bit integer bounds stay representable" {
     try std.testing.expect(p.u128.intInfo().fitsUnsigned(std.math.maxInt(u128)));
     try std.testing.expect(!p.u64.intInfo().fitsUnsigned(std.math.maxInt(u128)));
     try std.testing.expect(!p.i128.intInfo().fitsUnsigned(@as(u128, 1) << 127));
+}
+
+test "structuralHash agrees with Type.eql for freshly allocated types" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = try Primitives.init(a);
+
+    // The defect this pins: `resolveType` allocates a new `*Type` for every
+    // mention of a pointer, slice or array spelling, so two mentions of `*u8`
+    // are distinct addresses that must still be one structural type. A table
+    // keyed by address (the old `OutcomeKey`) saw two; a table keyed by this
+    // hash must see one.
+    const ptr_one = try makePointer(a, p.u8, false);
+    const ptr_two = try makePointer(a, p.u8, false);
+    try std.testing.expect(ptr_one != ptr_two);
+    try std.testing.expect(Type.eql(ptr_one, ptr_two));
+    try std.testing.expectEqual(structuralHash(ptr_one), structuralHash(ptr_two));
+
+    const slice_one = try makeSlice(a, p.u8, false);
+    const slice_two = try makeSlice(a, p.u8, false);
+    try std.testing.expect(Type.eql(slice_one, slice_two));
+    try std.testing.expectEqual(structuralHash(slice_one), structuralHash(slice_two));
+
+    const array_one = try makeArray(a, p.u8, 4);
+    const array_two = try makeArray(a, p.u8, 4);
+    try std.testing.expect(Type.eql(array_one, array_two));
+    try std.testing.expectEqual(structuralHash(array_one), structuralHash(array_two));
+
+    // Mutability and element type are part of a pointer's identity, so they
+    // must be part of its hash: two types that compare unequal may not collide
+    // into the same key through a weaker hash.
+    const const_ptr = try makePointer(a, p.u8, true);
+    try std.testing.expect(!Type.eql(ptr_one, const_ptr));
+    try std.testing.expect(structuralHash(ptr_one) != structuralHash(const_ptr));
+
+    const ptr_to_i32 = try makePointer(a, p.i32, false);
+    try std.testing.expect(!Type.eql(ptr_one, ptr_to_i32));
+    try std.testing.expect(structuralHash(ptr_one) != structuralHash(ptr_to_i32));
+
+    const other_len = try makeArray(a, p.u8, 8);
+    try std.testing.expect(!Type.eql(array_one, other_len));
+    try std.testing.expect(structuralHash(array_one) != structuralHash(other_len));
+
+    // A `throw`-effect is part of a function signature, so a fallible and an
+    // infallible signature with the same parameters and return value differ.
+    const params = try a.dupe(*Type, &.{p.i32});
+    const plain = try makeFn(a, params, p.i32);
+    const failing = try makeFn(a, params, p.i32);
+    failing.fn_type.throws = p.i32;
+    try std.testing.expect(!fnInfoEql(plain.fn_type, failing.fn_type));
+    try std.testing.expect(structuralHash(plain) != structuralHash(failing));
 }

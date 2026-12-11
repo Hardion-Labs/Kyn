@@ -3561,13 +3561,12 @@ planned control-flow row.
   architecture/design phase is recorded in [design-errors.md](design-errors.md)
   as §64 below; it is not implemented yet.
 
-## §64 — explicit errors and error-only cleanup (design phase; implementation pending)
+## §64 — explicit errors and error-only cleanup (implemented)
 
 The §63 handoff named two possible next increments. The user selected explicit
 errors and error-only cleanup. Before implementation, the compiler architecture
 was checked and the proposed semantics were written in
-[`design-errors.md`](design-errors.md). This section records the actual stage;
-it does **not** claim that the feature exists.
+[`design-errors.md`](design-errors.md). This section records the actual stage.
 
 - **Selected surface:** fallible signatures use `fn f(...) T throws E` (including
   function types), where `E` is an enum. `raise e;` returns an error,
@@ -3577,6 +3576,39 @@ it does **not** claim that the feature exists.
   run on every exit. The detailed rules, including LIFO cleanup ordering,
   handled-error behavior, ABI limits, and regression matrix, are in the design
   document.
+- **Implemented (branch `arena/3306194b-kyn`, commit `165021d` + work in
+  progress):** the full design is implemented and validated. Tokens
+  (`errdefer`, `raise`, `throws`, `try`, `catch`), AST nodes (`Stmt.raise_stmt`,
+  `Stmt.errdefer_stmt`, `Expr.try_expr`, `Expr.catch_expr`, `FnDecl.throws_expr`
+  with resolved `throws_ty`/`outcome_ty`, `FnType.throws`), and parser support
+  for all new syntax are in place, with parser unit tests. `sema` resolves
+  `throws E` on declarations and function types (rejecting non-enum `E` with
+  `E0512` and `throws` on `extern`/`export`/entry-point functions with `E0513`),
+  interns one synthesized `Ok(T)`/`Err(E)` outcome transport per structural
+  `(T, E)` pair through the ordinary aggregate layout machinery, checks `raise`
+  (`E0514`/`E0515`), `try` (`E0516`–`E0518`), `catch` (`E0519`/`E0520`),
+  unhandled fallible calls (`E0521`), and cleanup-body control-flow exits
+  (`E0511` extended to `errdefer`, `E0522` for `raise`/propagating `try` inside
+  a cleanup). The `analyzer` models the new statements and expressions, with
+  `raise` as a terminator and `catch` handler state scoped to the handler. The
+  LLVM backend lowers the outcome transport (tagged struct with a payload
+  union), the `Ok`-wrapped value and `Err`-wrapped `raise`/error returns,
+  `try`/`catch` as tag-branched blocks with the catch binding as a local, and
+  exit-reason-aware cleanup: `runDeferScope`/`unwindDefersTo` take an
+  `error_exit` flag, so `errdefer` bodies run only on error exits and are
+  disarmed on normal fall-through, sharing one LIFO registration order with
+  `defer`. Falling off the end of a `throws` function is a successful `Ok`
+  outcome. All new diagnostic codes (`E0512`–`E0522`, `E0607`) are documented in
+  `docs/diagnostics.md`.
+- **Validation:** `zig build`, `zig build test` (150 unit tests, including the
+  new parser tests), and the integration gate pass. The integration suite grew
+  from 247 to **274/0**: 10 positive fixtures (`errors_*.kyn` in `cases/`
+  covering `try` success/propagation, `raise`, `catch`, `errdefer` on error and
+  normal exits, `defer` in a throwing function, `void` success, payload-carrying
+  error enums, function-pointer calls, nested and loop-body cleanup ordering,
+  and `try` inside a catch handler) and 15 negative fixtures in `errors/`
+  covering every new diagnostic code. The diagnostic-documentation check passes
+  for all codes, and `git diff --check` is clean.
 - **Architecture confirmed in source:** `compiler/parser.zig` is recursive
   descent; `compiler/ast.zig` already carries `FnDecl` / `FnType` signatures,
   statement variants, and a `DeferStmt`; `compiler/types.zig` has structural
@@ -3601,22 +3633,16 @@ it does **not** claim that the feature exists.
   Local remote-tracking refs only had `origin/main`, so the GitHub API branch
   listing was used to verify the other remote branches. This turn changes only
   the design, continuity, and documentation references/status noted here.
-- **Validation:** the base compiler was validated without repository changes.
-  Zig `0.17.0.post0` was installed into `/tmp` from the `ziglang` PyPI package;
-  its bundled `zig cc` was exposed through a temporary `/tmp` `clang` wrapper
-  because the host has no system Clang. `zig build`, `zig build test` (default),
-  and `zig build test -Doptimize=ReleaseSafe` passed; `zig fmt --check build.zig
-  compiler build-system` passed; the complete integration gate passed **247/0**
-  in the default and ReleaseSafe configurations (including the 902-case
-  robustness corpus and C/Zig interop); documentation links passed across 24
-  Markdown files; diagnostic documentation covered all 151 existing codes; and
-  `git diff --check` passed. The generated Zig/build caches are ignored by Git.
-  No compiler code or feature tests have been changed, and no implementation is
-  claimed—the design is a first incremental deliverable, not the completed task.
-- **Next step:** implement the parser/AST signature and statement changes, with
-  parser/unit tests first, then sema/type changes, CFG lowering, cleanup
-  integration, executable regressions, and full docs. Do not start another
-  feature before this design is implemented and validated.
+- **Toolchain note:** the Zig toolchain and the `clang` wrapper live under
+  `/tmp` (a `ziglang` PyPI venv and a `zig cc` shim), because the host has no
+  system Clang and `/tmp` is not part of the repository. They must be recreated
+  after a sandbox reset: `python3 -m venv /tmp/zigenv &&
+  /tmp/zigenv/bin/pip install ziglang`, plus a `/tmp/clang` shim running
+  `zig cc`, and `PATH=/tmp:/tmp/zigenv/lib/python3.11/site-packages/ziglang:$PATH`.
+- **Next step:** this increment is implemented and validated on
+  `arena/3306194b-kyn`; it is to be reviewed and merged into `review` (§65)
+  before any promotion to `main` or release. Do not start another feature
+  before this design is merged and its gates re-run on the merged result.
 
 ## §65 — development promotion flow (`review` → `main` → release)
 
@@ -3640,3 +3666,73 @@ validated `main` commit using the existing release checklist.
   PR #75 was retargeted to `review` to follow this integration path; it remains a
   draft and unmerged because the error-handling feature is not implemented yet.
   No release tag or artifact was created.
+
+## §66 — error-transport identity and `catch` handler typing (post-PR #76 fixes)
+
+PR #76 implemented explicit errors end to end and passed every gate it had. Two
+defects survived those gates because the fixture set pinned only `i32` and
+`void` success types, and both were found by executing a success-type matrix by
+hand rather than by re-reading the record.
+
+- **Defect 1 — the outcome transport was interned by type *address*.**
+  `Sema.outcomeType` caches one `Ok(T)`/`Err(E)` transport per structural
+  `(T, E)` pair, and its key compared both `*Type`s by pointer. That is only
+  sound for types that are canonical, and primitives, aggregates and enums are:
+  a declaration has exactly one `StructInfo`. A pointer, slice or array type is
+  **not** canonical — `resolveType` calls `types.makePointer`/`makeSlice`/
+  `makeArray` on every mention of the spelling — so `*u8` in a return type and
+  `*u8` in a parameter are distinct addresses that denote one type. Two
+  signatures agreeing on `*u8` therefore interned two transports, `__kyn_outcome_1`
+  and `__kyn_outcome_2`, and the emitter produced a function declared to return
+  the second while returning a value of the first. LLVM rejected the module:
+  `'%t14' defined with type '%struct.__kyn_outcome_1' but expected
+  '%struct.__kyn_outcome_2'`. The same split made a direct `catch` load the
+  payload through the wrong transport's union.
+  Fixed by interning structurally: the key's equality is `Type.eql` and its
+  hash is the new `types.structuralHash`, which agrees with `Type.eql` exactly
+  (address for `StructInfo`/`EnumInfo`, recursion for pointer/slice/array/`fn`).
+  The regression matrix (`*u8`, `[]u8`, `[N]u8` as success types, forwarding
+  through a second `throws` function, direct and forwarded `catch`) is pinned by
+  `cases/errors_pointer_success.kyn`.
+- **A silent defect underneath it, worth recording separately.** The original
+  `OutcomeKey` declared `hash` and `eql` methods taking `*std.hash.MapHasher`,
+  but the table was a `std.AutoHashMap`. `AutoHashMap` does not consult methods
+  declared on the key at all — it uses `std.meta.eql`, which compares `*Type`
+  fields by address — and `std.hash.MapHasher` does not exist in this std
+  version, so the methods were never even analyzed. They read like an
+  intentional structural comparison while doing nothing. The fix replaces them
+  with a real `Context` type (`std.HashMap` with an explicit `OutcomeKeyContext`),
+  which is the only way `std` lets a key carry its own equality.
+- **Defect 2 — a `catch` handler was checked for exact type equality.**
+  `checkCatch` compared the handler's type with `Type.eql`, so
+  `p() catch e => null` was `E0520` even when `p` returns a pointer, and every
+  unconstrained literal in a handler was rejected where the same literal is
+  accepted as an initializer. The handler produces the success value, so it is
+  now checked with `isAssignable`, which is the same rule an initializer and a
+  `return` follow. An incompatible handler is still `E0520`, and its diagnostic
+  still names the exact type found (`cases/errors_catch_handler_pointer.kyn` is
+  the negative case: `null` for an `i32` success stays an error).
+- **Gate:** `zig fmt --check` clean, `zig build test` **152/152** (was 150: two
+  new unit tests — `types` pins the hash/`eql` contract for freshly allocated
+  pointer/slice/array types and for the `throws` effect, `sema` pins that one
+  structural pair interns one transport and a different pair does not), the
+  integration suite **276/0** in Debug and ReleaseSafe (was 274/0: one positive
+  and one negative fixture added), the diagnostic-documentation check
+  (**163** codes), the documentation-link check (24 files) and version metadata
+  all pass. No new diagnostic codes were needed.
+- **Documentation reconciled in the same pass.** The reference still listed
+  `throws`/`raise`/`try`/`catch`/`errdefer` as unimplemented in §7, still said
+  `for` was "reserved, not implemented" in §4, and still listed unions, packed
+  structs, bitfields and `align(N)` as unsupported — all four were stale.
+  `grammar.ebnf`, which calls itself authoritative, had no production for
+  `throws`, `raise`, `errdefer`, `try`, `catch` or function types. Both are
+  corrected, `errdefer` gained its own reference section (§4.5), `try`/`catch`
+  precedence is stated in §5.6, `design-errors.md` and the README status row
+  are updated, and the two stale "not implemented" claims in
+  `memory-model.md` and `diagnostics.md` are fixed.
+- **Next task:** the design's §7 matrix is now genuinely covered for success
+  types, but the callee-side ABI question it defers in §8 — giving a fallible
+  signature a measured C representation so `extern`/`export` can be fallible —
+  is still open, and so is `align(N)`-style aggregate work only if a new design
+  asks for it. The next increment should be selected from the roadmap's open
+  items rather than assumed from this note.

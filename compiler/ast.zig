@@ -68,6 +68,16 @@ pub const FnDecl = struct {
     /// rather than in the function type.
     is_variadic: bool = false,
     ret_expr: ?*TypeExpr,
+    /// `throws E` after the return type: the enum the function may fail with.
+    /// Resolved by `sema` to `throws_ty`; the physical return is the internal
+    /// outcome transport, not this clause.
+    throws_expr: ?*TypeExpr = null,
+    /// The resolved error enum of the `throws E` clause, filled by `sema`.
+    throws_ty: ?*Type = null,
+    /// The internal outcome transport (`Ok(T)`/`Err(E)`) this function's
+    /// success and error values travel in. Compiler-created, not a source type;
+    /// filled by `sema` for fallible functions only.
+    outcome_ty: ?*Type = null,
     body: ?*Block,
     is_extern: bool,
     is_export: bool,
@@ -157,6 +167,8 @@ pub const TypeExpr = struct {
             params: []ParamType,
             /// Null for a `void` return.
             ret: ?*TypeExpr,
+            /// `throws E` after the return type, or null.
+            throws: ?*TypeExpr = null,
         };
 
         pub const Pointer = struct {
@@ -198,6 +210,13 @@ pub const Stmt = struct {
         match_stmt: *MatchStmt,
         for_stmt: *ForStmt,
         defer_stmt: *DeferStmt,
+        /// `errdefer { body }` -- the same registration as `defer`, but the body
+        /// runs only when an error leaves the owning block while propagating out
+        /// of the function; a normal exit disarms it.
+        errdefer_stmt: *DeferStmt,
+        /// `raise expr;` -- exits the current function with an error of exactly
+        /// the type the signature declares in its `throws E` clause.
+        raise_stmt: *RaiseStmt,
         empty: void,
     };
 
@@ -210,6 +229,14 @@ pub const Stmt = struct {
     pub const DeferStmt = struct {
         span: Span,
         body: *Block,
+    };
+
+    /// `raise expression;`. The expression is checked against the function's
+    /// declared error type; the lowering returns it as the function's error
+    /// outcome, after error cleanup has run.
+    pub const RaiseStmt = struct {
+        span: Span,
+        expr: *Expr,
     };
 
     /// `for (init; cond; step) { body }`. Every clause is optional.
@@ -342,6 +369,15 @@ pub const Expr = struct {
         /// `va_arg()` — a builtin expression, not a call: there is no callee
         /// symbol, and its type is decided by the expected type.
         va_arg: VaArg,
+        /// `try expr` -- evaluates a fallible call exactly once; on failure it
+        /// returns that same error from the current function. Binds tighter than
+        /// every binary operator.
+        try_expr: TryExpr,
+        /// `expr catch name => handler` -- the lowest-precedence expression form,
+        /// right-associative. On success it produces the operand's value; on
+        /// failure it binds the error payload to `name`, evaluates `handler` and
+        /// produces the handler's value. The name is scoped to the handler only.
+        catch_expr: CatchExpr,
 
         pub const IntLit = struct {
             value: u128,
@@ -380,6 +416,15 @@ pub const Expr = struct {
         pub const Call = struct {
             callee: *Expr,
             args: []*Expr,
+            /// Filled by the checker when the callee's signature declares
+            /// `throws E`: the call's type is then the internal outcome
+            /// transport, and the call may only be consumed by `try` or
+            /// `catch`.
+            is_fallible: bool = false,
+            /// The error enum of a fallible call, filled by the checker.
+            throws_ty: ?*Type = null,
+            /// The declared success type of the call, filled by the checker.
+            ret_ty: ?*Type = null,
             /// Filled by the analyzer when the callee is a variadic `extern`
             /// function, so the back end knows the tail arguments carry their
             /// promoted types rather than declared parameter types.
@@ -406,6 +451,20 @@ pub const Expr = struct {
             /// Filled by the checker: the type the caller passed, which is what
             /// the retrieval instruction names.
             ty: ?*Type = null,
+        };
+
+        pub const TryExpr = struct {
+            operand: *Expr,
+        };
+
+        pub const CatchExpr = struct {
+            operand: *Expr,
+            /// The name the error payload is bound to inside the handler.
+            name: []const u8,
+            handler: *Expr,
+            /// The binding's symbol, filled by the checker; visible only inside
+            /// the handler, like a match arm's payload binding.
+            sym: ?*symbol.Symbol = null,
         };
 
         pub const Field = struct {

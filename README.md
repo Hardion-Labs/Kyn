@@ -215,8 +215,8 @@ Kyn v0.1 deliberately implements a small, verified core. The following are **ava
 | ❌ Generics or traits | Planned |
 | ✅ `match` over integers, `bool`, enums and tagged unions, with an exhaustive arm list | Implemented |
 | ✅ `defer` | Body runs on every way out of its block, in reverse order; `return`/`break`/`continue` inside one is `E0511` |
-| ❌ Explicit error propagation / `errdefer` | Designed, not implemented; see [design](docs/design-errors.md) |
-| ❌ Closures or exceptions | Planned |
+| ✅ Explicit error propagation (`throws`/`raise`/`try`/`catch`) and `errdefer` | Error type in the signature, `try`/`catch` mandatory per call, cleanup on error exits only; no C ABI representation yet |
+| ❌ Closures or exceptions | Planned; errors are explicit return values, not exceptions |
 | ✅ `for` loops | C-style `for (init; cond; step)`, every clause optional, init scoped to the loop |
 | ✅ Variadic `extern` and `export` functions | C default promotions out; context-typed `va_arg()` in |
 | ✅ Unions and packed structs | Overlapping members, no tag; `packed` removes padding and forces the memory class at the C ABI |
@@ -285,6 +285,10 @@ See [Diagnostic codes](docs/diagnostics.md) for the stable codes.
 | [🔎 Diagnostics](docs/diagnostics.md) | Stable diagnostic codes |
 | [🚦 Release Checklist](docs/release-checklist.md) | Release readiness gate |
 | [🧭 Continuity Record](docs/continuity.md) | Validated technical state, contracts & next step |
+| [📋 Implementation Status](docs/development/IMPLEMENTATION_STATUS.md) | What exists today, per area, with evidence |
+| [🧾 Implementation Log](docs/development/IMPLEMENTATION_LOG.md) | What each cycle changed and what was actually run |
+| [📐 Implementation Order](docs/development/IMPLEMENTATION_ORDER.md) | Prioritised queue and blocked items |
+| [⚖️ Architecture Decisions](docs/development/ARCHITECTURE_DECISIONS.md) | Decisions future cycles must not reverse |
 | [🗺️ Roadmap](docs/roadmap.md) | Planned milestones |
 
 ---

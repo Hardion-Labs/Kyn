@@ -1,0 +1,28 @@
+// Nested cleanups unwind innermost-first on an error exit: the inner
+// `errdefer` runs before the outer one, so the outer value wins.
+enum NetError { refused }
+
+var order: i32 = 0;
+
+fn fetch(flag: i32) i32 throws NetError {
+    if (flag == 1) {
+        raise NetError.refused;
+    }
+    return 42;
+}
+
+fn call() i32 throws NetError {
+    errdefer {
+        order = 31;
+    }
+    {
+        errdefer {
+            order = 31 * 10;
+        }
+        return try fetch(1);
+    }
+}
+
+fn main() i32 {
+    return call() catch e => order;
+}

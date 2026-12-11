@@ -1,0 +1,59 @@
+# Implementation log
+
+One entry per completed increment. Newest last. Each entry records what was
+done, what was actually executed, and where it landed — never a claim that was
+not run.
+
+---
+
+## 2026-12-11 — error-transport identity and `catch` handler typing
+
+- **Area:** Compiler / semantic analysis and backend.
+- **Item:** Fix two defects that survived PR #76 (explicit errors), found by
+  executing a success-type matrix instead of re-reading the record.
+- **Defects:**
+  1. The synthesized `Ok(T)`/`Err(E)` outcome transport was interned by `*Type`
+     **address**. Pointer, slice and array types are re-allocated per mention of
+     their spelling, so two signatures agreeing on `*u8` interned two transports
+     (`__kyn_outcome_1`, `__kyn_outcome_2`) and the emitter produced invalid IR.
+     The original key's `hash`/`eql` methods were also dead code: the table was a
+     `std.AutoHashMap`, which compares with `std.meta.eql` and never calls them,
+     and `std.hash.MapHasher` does not exist in this std.
+  2. A `catch` handler was checked with exact type equality, rejecting `null` for
+     pointer success types (`f() catch e => null`) and unconstrained literals.
+- **Fix:** structural interning (`types.structuralHash` + `Type.eql` behind a real
+  `OutcomeKeyContext`); handler checked with `isAssignable`.
+- **Files changed:**
+  - `compiler/types.zig` — `structuralHash` and its recursive helper.
+  - `compiler/sema.zig` — `OutcomeKey`/`OutcomeKeyContext`, table type, `checkCatch`.
+  - `tests/integration/cases/errors_pointer_success.{kyn,exit}` — new positive.
+  - `tests/integration/errors/errors_catch_handler_pointer.{kyn,code}` — new negative.
+  - `docs/continuity.md` (§66), `docs/design-errors.md`,
+    `docs/language-reference.md`, `docs/grammar.ebnf`, `docs/memory-model.md`,
+    `docs/diagnostics.md`, `README.md`.
+- **Tests executed:**
+  - `zig fmt --check build.zig compiler build-system` → clean.
+  - `zig build test` → **152/152**.
+  - `bash tests/integration/run.sh --no-build` → **276/0** (Debug).
+  - `zig build -Doptimize=ReleaseSafe` + the same suite → **276/0**.
+  - `check_diagnostic_docs.py` (163 codes), `check_docs_links.py` (24 files),
+    `check_versions.py`, `git diff --check` → all pass.
+- **Limitations:** fallible signatures still cannot cross the C ABI (`E0513`);
+  no cross-target or hardware validation was performed (none available).
+- **Commit / integration:** see the report for this cycle.
+
+---
+
+## 2026-12-11 — baseline inspection before this cycle
+
+- Read `docs/continuity.md` §1–§65, `docs/roadmap.md`, the README limitation
+  table, `grammar.ebnf`, `language-reference.md`, `diagnostics.md` and the
+  merge state of the remote branches. `origin/review` was at `165021d`; PR #76
+  (explicit errors) was open against it, green and mergeable.
+- Rebuilt the toolchain, re-ran `zig build test` (150/150) and the integration
+  suite (274/0) on `e6a5787` to confirm the recorded baseline before changing
+  anything. Both matched the record.
+- Found that `IMPLEMENTATION_STATUS.md`, `IMPLEMENTATION_LOG.md`,
+  `IMPLEMENTATION_ORDER.md` and `ARCHITECTURE_DECISIONS.md` did not exist; the
+  project used `docs/continuity.md` as its single record. They are added here as
+  an index into that record rather than a second source of truth.

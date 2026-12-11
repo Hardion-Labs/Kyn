@@ -1,0 +1,11 @@
+// `raise` requires exactly the declared error type: no widening, no remapping.
+enum E { a }
+enum F { b }
+
+fn f() i32 throws E {
+    raise F.b;
+}
+
+fn main() i32 {
+    return 0;
+}

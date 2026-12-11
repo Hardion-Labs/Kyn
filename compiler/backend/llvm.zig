@@ -30,8 +30,8 @@ const FnCtx = struct {
     current: u32 = 0,
     break_stack: std.ArrayList(u32) = .empty,
     continue_stack: std.ArrayList(u32) = .empty,
-    /// One entry per block being lowered, holding the `defer` bodies registered in
-    /// it, innermost last. Leaving the block runs them in reverse order.
+    /// One entry per block being lowered, holding the cleanup bodies registered
+    /// in it, innermost last. Leaving the block runs them in reverse order.
     defer_scopes: std.ArrayList(*DeferScope) = .empty,
     /// How deep `defer_scopes` was at each enclosing loop, parallel to
     /// `break_stack`/`continue_stack`. `break`/`continue` unwind back to that depth
@@ -40,9 +40,17 @@ const FnCtx = struct {
     loop_defer_depth: std.ArrayList(usize) = .empty,
 };
 
-/// The `defer` bodies registered in one block, in source order.
+/// One cleanup registration in a block. `defer` and `errdefer` share one
+/// registration order; the flag is what decides whether the body runs when the
+/// block is left normally.
+const CleanupEntry = struct {
+    body: *ast.Block,
+    is_errdefer: bool,
+};
+
+/// The cleanup bodies registered in one block, in source order.
 const DeferScope = struct {
-    bodies: std.ArrayList(*ast.Block) = .empty,
+    entries: std.ArrayList(CleanupEntry) = .empty,
 };
 
 /// The boundary class of an aggregate, as decided by the semantic analyzer.
@@ -113,6 +121,12 @@ pub const Lowering = struct {
     fn collectTypes(self: *Lowering, program: *ast.Program) Error!void {
         for (program.decls) |decl| {
             switch (decl.kind) {
+                // A function that declares `throws` returns the synthesized
+                // outcome transport, which sema created rather than a program
+                // declaration: register it (and the payload union it holds) the
+                // same way any other struct is, so the emitted type is defined
+                // before it is referenced.
+                .fn_decl => |fd| if (fd.outcome_ty) |ot| try self.collectStructType(ot),
                 .struct_decl => |sd| if (sd.ty) |ty| try self.collectStructType(ty),
                 .enum_decl => |ed| if (ed.ty) |ty| {
                     const info = ty.enum_type;
@@ -193,7 +207,11 @@ pub const Lowering = struct {
             function.* = .{
                 .name = fn_sym.link_name,
                 .params = params,
-                .ret = info.ret,
+                // A function that declares `throws` leaves and returns the
+                // synthesized outcome transport, so its emitted signature
+                // returns that rather than the declared success type. Callers
+                // see the same type, which is what `expr.ty` carries.
+                .ret = if (fd.outcome_ty) |ot| ot else info.ret,
                 .linkage = linkage,
             };
             try self.module.functions.append(self.allocator, function);
@@ -796,7 +814,14 @@ pub const Lowering = struct {
         try self.lowerBlock(body);
 
         if (!self.isTerminated()) {
-            if (function.ret.* == .void) {
+            // Falling off the end of a throwing function is a successful
+            // outcome: an `Ok` with no payload (the success type is `void`
+            // whenever the body can reach here without a value).
+            const outcome = self.currentOutcomeType();
+            if (outcome) |ot| {
+                const transport = try self.buildOutcome(sema_mod.outcome_ok_tag, ot, .none);
+                try self.emitOutcomeReturn(transport, ot);
+            } else if (function.ret.* == .void) {
                 try self.emit(.{ .ret = .{ .value = null } });
             } else {
                 try self.emit(.{ .unreachable_ = {} });
@@ -889,37 +914,249 @@ pub const Lowering = struct {
             try self.lowerStmt(stmt);
         }
         // A block whose last statement jumped has already run its scopes and left
-        // nothing to do; running them twice would double the side effects.
-        if (!self.isTerminated()) try self.runDeferScope(scope);
+        // nothing to do; running them twice would double the side effects. A
+        // fall through is a *normal* exit: `errdefer` bodies are disarmed there
+        // and only `defer` bodies run.
+        if (!self.isTerminated()) try self.runDeferScope(scope, false);
 
         _ = self.ctx.?.defer_scopes.pop();
     }
 
-    /// Runs one scope's `defer` bodies in reverse source order. A body that itself
-    /// terminates cannot: sema rejects `return`/`break`/`continue` inside one.
-    fn runDeferScope(self: *Lowering, scope: *DeferScope) Error!void {
-        var index = scope.bodies.items.len;
+    /// Runs one scope's cleanup bodies in reverse source order. A body that itself
+    /// terminates cannot: sema rejects `return`/`break`/`continue`/`raise` and
+    /// propagating `try` inside one.
+    ///
+    /// `error_exit` is the reason the scope is being left. On an error exit both
+    /// kinds run; on a normal exit only `defer` bodies run and every `errdefer`
+    /// is disarmed without running.
+    fn runDeferScope(self: *Lowering, scope: *DeferScope, error_exit: bool) Error!void {
+        var index = scope.entries.items.len;
         while (index > 0) {
             index -= 1;
-            try self.lowerBlock(scope.bodies.items[index]);
+            const entry = scope.entries.items[index];
+            if (error_exit or !entry.is_errdefer) {
+                try self.lowerBlock(entry.body);
+            }
         }
     }
 
     /// Runs the scopes opened since depth `from`, innermost first. This is what a
-    /// `return`, `break` or `continue` does for the blocks it leaves.
+    /// `return`, `break`, `continue`, `raise` or a propagating `try` does for the
+    /// blocks it leaves; `error_exit` says whether the exit is an error.
     ///
     /// The scopes are **not** cleared. A jump statement always emits a terminator,
     /// so `lowerBlock` sees the block as terminated and skips its own
     /// `runDeferScope` -- that is what keeps the bodies from running twice. Clearing
     /// here would be wrong for a loop body, which is lowered once and runs many
     /// times: the second iteration would find nothing registered.
-    fn unwindDefersTo(self: *Lowering, from: usize) Error!void {
+    fn unwindDefersTo(self: *Lowering, from: usize, error_exit: bool) Error!void {
         const scopes = self.ctx.?.defer_scopes.items;
         var index = scopes.len;
         while (index > from) {
             index -= 1;
-            try self.runDeferScope(scopes[index]);
+            try self.runDeferScope(scopes[index], error_exit);
         }
+    }
+
+    /// Registers a `defer`/`errdefer` body with the innermost block's scope.
+    fn registerCleanup(self: *Lowering, body: *ast.Block, is_errdefer: bool) Error!void {
+        const scopes = self.ctx.?.defer_scopes.items;
+        if (scopes.len > 0) {
+            const scope = scopes[scopes.len - 1];
+            try scope.entries.append(self.allocator, .{ .body = body, .is_errdefer = is_errdefer });
+        }
+    }
+
+    /// The outcome transport type of the function currently being lowered.
+    fn currentOutcomeType(self: *const Lowering) ?*types.Type {
+        return if (self.current_fd) |fd| fd.outcome_ty else null;
+    }
+
+    /// Builds a synthesized outcome transport value: a `tag` plus a `payload`
+    /// copy of `payload`. This is the value a fallible call returns, what `try`
+    /// and `catch` see, and what `raise` and an error `return` leave the
+    /// function with.
+    fn buildOutcome(self: *Lowering, tag: i128, ty: *types.Type, payload: ir.Value) Error!ir.Value {
+        const outcome_info = ty.struct_type;
+        const temp = self.module.ephemeral();
+        try self.addLocal(temp, "outcome", ty, null);
+
+        const tag_field = try self.aggregateFieldPointer(.{ .local = temp }, outcome_info, 0);
+        try self.emitValueStore(.{
+            .ptr = tag_field,
+            .value = .{ .int = tag },
+            .ty = try self.simpleType(.{ .int = .{ .bits = 8, .signed = false } }),
+        });
+        const payload_field = try self.aggregateFieldPointer(.{ .local = temp }, outcome_info, 1);
+        // A `void` success has no `Ok` member, so there is no payload to store
+        // and the transport is just the tag (the union bytes are dead when the
+        // tag says `Ok`). Otherwise the payload is stored through the member
+        // type -- the union's member sits at offset 0, so storing the member's
+        // type through the union pointer is the same storage the load below
+        // reads back.
+        if (payload != .none) {
+            const member = outcomePayloadMember(outcome_info.fields[1].ty.struct_type, tag) orelse return error.OutOfMemory;
+            try self.emitValueStore(.{
+                .ptr = payload_field,
+                .value = payload,
+                .ty = member.ty,
+            });
+        }
+        return .{ .local = temp };
+    }
+
+    /// Copies an outcome transport value into a fresh local, so the field
+    /// accesses below always have an address to work with: a fallible call
+    /// result arrives as a register.
+    fn materializeOutcome(self: *Lowering, value: ir.Value, ty: *types.Type) Error!ir.Value {
+        const temp = self.module.ephemeral();
+        try self.addLocal(temp, "outcome", ty, null);
+        try self.emitValueStore(.{ .ptr = .{ .local = temp }, .value = value, .ty = ty });
+        return .{ .local = temp };
+    }
+
+    /// Leaves the current function with an outcome transport: the transport is
+    /// loaded into a register first, because a `ret` names a value and the
+    /// transport's storage is a local.
+    fn emitOutcomeReturn(self: *Lowering, value: ir.Value, ty: *types.Type) Error!void {
+        const result = try self.reg(ty);
+        try self.emit(.{ .load = .{ .dst = result, .ptr = value, .ty = ty } });
+        try self.emit(.{ .ret = .{ .value = .{ .reg = result } } });
+    }
+
+    /// An `i1` that is true when the outcome is an `Err`: the tag field,
+    /// compared against the `Err` discriminant.
+    fn outcomeIsErr(self: *Lowering, slot: ir.Value, outcome_info: *types.StructInfo) Error!ir.Value {
+        const tag_ty = outcome_info.fields[0].ty;
+        const tag_ptr = try self.aggregateFieldPointer(slot, outcome_info, 0);
+        const tag = try self.reg(tag_ty);
+        try self.emit(.{ .load = .{ .dst = tag, .ptr = tag_ptr, .ty = tag_ty } });
+        const cond = try self.reg(try self.simpleType(.bool));
+        try self.emit(.{ .icmp = .{
+            .dst = cond,
+            .op = .eq,
+            .ty = tag_ty,
+            .lhs = .{ .reg = tag },
+            .rhs = .{ .int = sema_mod.outcome_err_tag },
+        } });
+        return .{ .reg = cond };
+    }
+
+    /// The payload union member that carries `tag`: the `Ok` member of a
+    /// success outcome, the `Err` member of a failure. A `void` success has no
+    /// `Ok` member at all.
+    fn outcomePayloadMember(union_info: *types.StructInfo, tag: i128) ?types.Field {
+        if (tag == sema_mod.outcome_ok_tag) {
+            for (union_info.fields) |field| {
+                if (std.mem.eql(u8, field.name, "Ok")) return field;
+            }
+        } else {
+            for (union_info.fields) |field| {
+                if (std.mem.eql(u8, field.name, "Err")) return field;
+            }
+        }
+        return null;
+    }
+
+    /// Reads the payload of an outcome transport whose tag is `tag`. The union
+    /// member sits at offset 0, so the payload is loaded straight out of the
+    /// transport's payload field.
+    fn loadOutcomePayload(self: *Lowering, slot: ir.Value, outcome_info: *types.StructInfo, tag: i128) Error!ir.Value {
+        const member = outcomePayloadMember(outcome_info.fields[1].ty.struct_type, tag) orelse return .none;
+        const payload_ptr = try self.aggregateFieldPointer(slot, outcome_info, 1);
+        const dst = try self.reg(member.ty);
+        try self.emit(.{ .load = .{ .dst = dst, .ptr = payload_ptr, .ty = member.ty } });
+        return .{ .reg = dst };
+    }
+
+    /// `try expr`: on success the outcome's `Ok` payload becomes the value and
+    /// the continuation resumes; on failure the function leaves with the same
+    /// failed outcome, unwinding every open cleanup scope as an error exit.
+    fn lowerTry(self: *Lowering, expr: *ast.Expr, try_expr: ast.Expr.Kind.TryExpr) Error!ir.Value {
+        // `expr.ty` is the success type; the outcome transport is the operand
+        // call's type, which sema set to the synthesized `Ok(T)`/`Err(E)`.
+        const outcome_ty = try_expr.operand.ty orelse return .none;
+        const outcome_info = outcome_ty.struct_type;
+        const outcome = try self.materializeOutcome(try self.lowerExpr(try_expr.operand), outcome_ty);
+        const is_err = try self.outcomeIsErr(outcome, outcome_info);
+
+        const err_block = try self.newBlock();
+        const ok_block = try self.newBlock();
+        const merge_block = try self.newBlock();
+        try self.emit(.{ .cbr = .{ .cond = is_err, .then_block = err_block, .else_block = ok_block } });
+
+        // Error path: leave the function with the same failed outcome. This is
+        // an error exit, so both `defer` and `errdefer` bodies run.
+        try self.switchBlock(err_block);
+        try self.unwindDefersTo(0, true);
+        try self.emitOutcomeReturn(outcome, outcome_ty);
+
+        try self.switchBlock(ok_block);
+        const success_ty = expr.ty.?;
+        const result = if (success_ty.* == .void) 0 else self.module.ephemeral();
+        if (success_ty.* != .void) {
+            try self.addLocal(result, "tmp.try", success_ty, null);
+            try self.emitValueStore(.{ .ptr = .{ .local = result }, .value = try self.loadOutcomePayload(outcome, outcome_info, sema_mod.outcome_ok_tag), .ty = success_ty });
+        }
+        try self.emit(.{ .br = .{ .target = merge_block } });
+        try self.switchBlock(merge_block);
+        // The result is loaded into a register: a `.local` names the storage,
+        // and what the enclosing expression needs is the value.
+        if (success_ty.* == .void) return .none;
+        const loaded = try self.reg(success_ty);
+        try self.emit(.{ .load = .{ .dst = loaded, .ptr = .{ .local = result }, .ty = success_ty } });
+        return .{ .reg = loaded };
+    }
+
+    /// `expr catch name => handler`: on failure the error payload is bound to
+    /// the name and the handler runs, producing the result; on success the
+    /// `Ok` payload is the result and the handler never runs. Both paths
+    /// converge into the merge block, which is where the enclosing statement
+    /// loop continues.
+    fn lowerCatch(self: *Lowering, expr: *ast.Expr, catch_expr: ast.Expr.Kind.CatchExpr) Error!ir.Value {
+        // As in `lowerTry`: the outcome is the operand call's type and
+        // `expr.ty` is the success type both paths produce.
+        const outcome_ty = catch_expr.operand.ty orelse return .none;
+        const outcome_info = outcome_ty.struct_type;
+        const outcome = try self.materializeOutcome(try self.lowerExpr(catch_expr.operand), outcome_ty);
+        const is_err = try self.outcomeIsErr(outcome, outcome_info);
+
+        const err_block = try self.newBlock();
+        const ok_block = try self.newBlock();
+        const merge_block = try self.newBlock();
+        try self.emit(.{ .cbr = .{ .cond = is_err, .then_block = err_block, .else_block = ok_block } });
+
+        try self.switchBlock(err_block);
+        // The error payload becomes the catch binding, exactly like a match
+        // arm's binding: a local holding a copy, so the handler reads it like
+        // any other variable. The local is registered with the symbol's own
+        // id, which is what `lowerIdent` loads from.
+        if (catch_expr.sym) |sym| {
+            const err_ty = sym.ty;
+            try self.addLocal(sym.id, sym.name, err_ty, null);
+            const payload = try self.loadOutcomePayload(outcome, outcome_info, sema_mod.outcome_err_tag);
+            try self.emitValueStore(.{ .ptr = .{ .local = sym.id }, .value = payload, .ty = err_ty });
+        }
+        const success_ty = expr.ty.?;
+        const result = self.module.ephemeral();
+        if (success_ty.* != .void) try self.addLocal(result, "tmp.catch", success_ty, null);
+        const handler = try self.lowerExpr(catch_expr.handler);
+        if (success_ty.* != .void) {
+            try self.emitValueStore(.{ .ptr = .{ .local = result }, .value = handler, .ty = success_ty });
+        }
+        try self.emit(.{ .br = .{ .target = merge_block } });
+
+        try self.switchBlock(ok_block);
+        if (success_ty.* != .void) {
+            try self.emitValueStore(.{ .ptr = .{ .local = result }, .value = try self.loadOutcomePayload(outcome, outcome_info, sema_mod.outcome_ok_tag), .ty = success_ty });
+        }
+        try self.emit(.{ .br = .{ .target = merge_block } });
+
+        try self.switchBlock(merge_block);
+        if (success_ty.* == .void) return .none;
+        const loaded = try self.reg(success_ty);
+        try self.emit(.{ .load = .{ .dst = loaded, .ptr = .{ .local = result }, .ty = success_ty } });
+        return .{ .reg = loaded };
     }
 
     fn lowerStmt(self: *Lowering, stmt: *ast.Stmt) Error!void {
@@ -942,7 +1179,15 @@ pub const Lowering = struct {
                         break :blk self.aggregateBoundaryParam(ret_ty);
                     } else no_boundary;
                     const sse_abi_return = ret_class.isPair() or ret_class.eql(.sse_float) or ret_class.eql(.sse_double) or ret_class.eql(.sse_f32x2);
-                    const value: ir.Value = if (sse_abi_return) .none else try self.lowerExpr(expr);
+                    // A function that declares `throws` returns the synthesized
+                    // outcome transport, so a value return carries it in an `Ok`
+                    // wrapper. Boundary functions never declare `throws`, so this
+                    // only ever applies to the ordinary Kyn-to-Kyn path.
+                    const value: ir.Value = if (sse_abi_return) .none else blk: {
+                        const raw = try self.lowerExpr(expr);
+                        if (self.currentOutcomeType()) |ot| break :blk try self.buildOutcome(sema_mod.outcome_ok_tag, ot, raw);
+                        break :blk raw;
+                    };
                     const hidden_sret = boundary and ret_class.eql(.memory);
                     if (hidden_sret) {
                         try self.emitValueStore(.{
@@ -950,7 +1195,7 @@ pub const Lowering = struct {
                             .value = value,
                             .ty = expr.ty.?,
                         });
-                        try self.unwindDefersTo(0);
+                        try self.unwindDefersTo(0, false);
                         try self.emit(.{ .ret = .{ .value = null } });
                     } else {
                         if (sse_abi_return) {
@@ -962,7 +1207,7 @@ pub const Lowering = struct {
                                 .ptr = aggregate_ptr,
                                 .ty = abi_ty,
                             } });
-                            try self.unwindDefersTo(0);
+                            try self.unwindDefersTo(0, false);
                             try self.emit(.{ .ret = .{ .value = .{ .reg = field_value } } });
                         } else if (ret_class.eql(.small_1) or ret_class.eql(.small_2)) {
                             const storage_ty = if (ret_class.eql(.small_1))
@@ -988,16 +1233,30 @@ pub const Lowering = struct {
                                 .ptr = .{ .local = temp },
                                 .ty = storage_ty,
                             } });
-                            try self.unwindDefersTo(0);
+                            try self.unwindDefersTo(0, false);
                             try self.emit(.{ .ret = .{ .value = .{ .reg = loaded } } });
                         } else {
-                            try self.unwindDefersTo(0);
-                            try self.emit(.{ .ret = .{ .value = value } });
+                            try self.unwindDefersTo(0, false);
+                            // With an outcome transport the `ret` names the
+                            // transport, which the value already is.
+                            if (self.currentOutcomeType()) |ot| {
+                                try self.emitOutcomeReturn(value, ot);
+                            } else {
+                                try self.emit(.{ .ret = .{ .value = value } });
+                            }
                         }
                     }
                 } else {
-                    try self.unwindDefersTo(0);
-                    try self.emit(.{ .ret = .{ .value = null } });
+                    try self.unwindDefersTo(0, false);
+                    // A bare `return` in a throwing function still leaves the
+                    // outcome transport: an `Ok` with no payload.
+                    const outcome = self.currentOutcomeType();
+                    if (outcome) |ot| {
+                        const transport = try self.buildOutcome(sema_mod.outcome_ok_tag, ot, .none);
+                        try self.emitOutcomeReturn(transport, ot);
+                    } else {
+                        try self.emit(.{ .ret = .{ .value = null } });
+                    }
                 }
             },
             .break_stmt => {
@@ -1006,13 +1265,13 @@ pub const Lowering = struct {
                 // enclosing scopes are not being left.
                 const target = self.ctx.?.break_stack.items[self.ctx.?.break_stack.items.len - 1];
                 const depth = self.ctx.?.loop_defer_depth.items[self.ctx.?.loop_defer_depth.items.len - 1];
-                try self.unwindDefersTo(depth);
+                try self.unwindDefersTo(depth, false);
                 try self.emit(.{ .br = .{ .target = target } });
             },
             .continue_stmt => {
                 const target = self.ctx.?.continue_stack.items[self.ctx.?.continue_stack.items.len - 1];
                 const depth = self.ctx.?.loop_defer_depth.items[self.ctx.?.loop_defer_depth.items.len - 1];
-                try self.unwindDefersTo(depth);
+                try self.unwindDefersTo(depth, false);
                 try self.emit(.{ .br = .{ .target = target } });
             },
             .defer_stmt => |defer_stmt| {
@@ -1020,8 +1279,30 @@ pub const Lowering = struct {
                 // left, which `lowerBlock` and the jump statements arrange. A
                 // `defer` inside a block that never runs registers nothing, because
                 // the whole block was not lowered.
-                const scopes = self.ctx.?.defer_scopes.items;
-                if (scopes.len > 0) try scopes[scopes.len - 1].bodies.append(self.allocator, defer_stmt.body);
+                try self.registerCleanup(defer_stmt.body, false);
+            },
+            .errdefer_stmt => |errdefer_stmt| {
+                // Registration only, as `defer`; the body runs only when the
+                // enclosing block is left by an error exit, and is disarmed on a
+                // normal fall through.
+                try self.registerCleanup(errdefer_stmt.body, true);
+            },
+            .raise_stmt => |raise_stmt| {
+                // The error exit: pack the error payload into the function's
+                // outcome transport and leave with it. The scopes this exit
+                // leaves are left by *this* statement, so both `defer` and
+                // `errdefer` bodies run -- the `errdefer` rule fires exactly on
+                // this path. `lowerBlock` skips its own unwind because the `ret`
+                // has already terminated the block.
+                const err_value = try self.lowerExpr(raise_stmt.expr);
+                const transport = try self.buildOutcome(sema_mod.outcome_err_tag, self.currentOutcomeType() orelse {
+                    // sema rejected the program; the transport should still exist
+                    // for every function that can raise, so this is unreachable.
+                    try self.reporter.err("E0607", @import("../source.zig").Span{ .start = 0, .end = 0 }, "internal: outcome transport missing for 'raise'", .{});
+                    return error.OutOfMemory;
+                }, err_value);
+                try self.unwindDefersTo(0, true);
+                try self.emitOutcomeReturn(transport, self.currentOutcomeType().?);
             },
             .empty => {},
         }
@@ -1265,6 +1546,8 @@ pub const Lowering = struct {
             else
                 try self.lowerCall(expr, call),
             .va_arg => |va_arg| try self.lowerVaArg(expr, va_arg),
+            .try_expr => |try_expr| try self.lowerTry(expr, try_expr),
+            .catch_expr => |catch_expr| try self.lowerCatch(expr, catch_expr),
             .cast => |cast| try self.lowerCast(expr, cast),
             .field => |field| blk: {
                 if (field.is_enum_variant) break :blk .{ .int = field.variant_value };
@@ -1606,7 +1889,7 @@ pub const Lowering = struct {
     /// pointer, so the value is converted to `ptr` and the call names its own
     /// signature: an indirect call has no declaration to read the parameter and
     /// return types from.
-    fn lowerIndirectCall(self: *Lowering, call: ast.Expr.Kind.Call) Error!ir.Value {
+    fn lowerIndirectCall(self: *Lowering, expr: *ast.Expr, call: ast.Expr.Kind.Call) Error!ir.Value {
         const signature = call.callee.ty orelse return .none;
         const info = switch (signature.*) {
             .fn_ptr => |fn_info| fn_info,
@@ -1630,7 +1913,10 @@ pub const Lowering = struct {
             args[i] = try self.lowerArgument(arg, expressed, ty);
             arg_types[i] = ty;
         }
-        const ret = info.ret;
+        // A fallible signature's physical return is the synthesized outcome
+        // transport, which is what `expr.ty` carries; an infallible one returns
+        // the declared success type directly.
+        const ret = if (info.throws != null) expr.ty.? else info.ret;
         var dst: ?u32 = null;
         if (ret.* != .void) dst = try self.reg(ret);
         try self.emit(.{ .call = .{
@@ -1667,7 +1953,7 @@ pub const Lowering = struct {
         // which means a call through a local, a field or a parameter is indirect
         // and needs no separate flag to say so.
         if (callee_sym == null or callee_sym.?.kind != .function) {
-            return self.lowerIndirectCall(call);
+            return self.lowerIndirectCall(expr, call);
         }
         const name = callee_sym.?.link_name;
         const call_result = expr.ty orelse return .none;

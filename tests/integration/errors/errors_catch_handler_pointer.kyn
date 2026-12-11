@@ -1,0 +1,16 @@
+// A handler value is checked for assignability to the success type, not for
+// exact equality, so `null` is accepted for a pointer success -- but only for
+// a pointer. A non-pointer success type still rejects it (E0520).
+enum E { a }
+
+fn g() i32 throws E {
+    return 1;
+}
+
+fn f() *u8 {
+    return g() catch e => null;
+}
+
+fn main() i32 {
+    return 0;
+}

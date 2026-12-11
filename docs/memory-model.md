@@ -169,11 +169,17 @@ Enums use their declared integer backing type as their representation.
 - `defer { ... }` runs its body when the owning lexical block exits, in reverse
   registration order. It applies to normal fallthrough, `return`, `break` and
   `continue`; it is explicit cleanup, not a destructor or ownership system.
-- Error-only cleanup (`errdefer`) and a fallible-call/error-propagation model are
-  **not implemented**. Their proposed semantics are in
-  [`design-errors.md`](design-errors.md). Until that increment is implemented,
-  callers must explicitly check any status/result values returned by their own
-  APIs and release resources on each path.
+- `errdefer { ... }` shares that registration order with `defer` but runs only
+  when an error leaves the owning block (`raise`, or a `try` that propagates out
+  of the function). Falling through, a success `return`, `break`, `continue` and
+  an error consumed by a local `catch` all disarm it without running it.
+- A fallible function's declared error (`fn f() T throws E`, `raise`, `try`,
+  `catch`) is ordinary typed data: the compiler synthesizes an `Ok(T)`/`Err(E)`
+  aggregate transported by the normal return path. There is no unwinder, no
+  hidden global error slot, and no allocation. See
+  [`design-errors.md`](design-errors.md) for the semantics.
+- Runtime traps — overflow, division by zero, bounds and null dereference — stay
+  traps. They are not errors and cannot be caught.
 
 ## 5. Concurrency and atomics
 
