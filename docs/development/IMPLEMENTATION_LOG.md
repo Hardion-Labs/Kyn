@@ -40,7 +40,12 @@ not run.
     `check_versions.py`, `git diff --check` → all pass.
 - **Limitations:** fallible signatures still cannot cross the C ABI (`E0513`);
   no cross-target or hardware validation was performed (none available).
-- **Commit / integration:** see the report for this cycle.
+- **Git:** commit `418cace` on `arena/0376a18d-kyn`, pushed; PR **#77** →
+  `review`, CI green (run `48703736206`, 4m03s) → merged as **`867a4a2`**.
+  Re-validated in a fresh clone of `review` at `867a4a2`: `zig fmt` clean,
+  unit 152/152, integration **276/0** in Debug and ReleaseSafe,
+  diagnostic-docs 163 codes, 28 documentation links, versions
+  `0.1.0-alpha.5`. Nothing was promoted to `main` and no release was cut.
 
 ---
 
