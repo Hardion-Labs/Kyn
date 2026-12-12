@@ -15,9 +15,9 @@ to more than one area. Correctness and diagnostics outrank features.
    comparison before any compiler code, exactly as the ABI increments did.
 3. **A reusable CLI argument parser — done** (§67, `compiler/cli.zig`, shared
    by both tools, 13 unit tests + 9 integration checks).
-4. **ELF symbol/map inspection** — read `emit-obj` output and report section
-   sizes and symbol sizes. Pure file parsing, no code generation, and it is the
-   foundation for the binary-size analyzer.
+4. **ELF symbol/map inspection — done** (§68, `tools/elf.zig` + `kyn-elf`, 11
+   unit tests + 10 integration checks, and a size summary that accounts for
+   every byte of the file).
 
 ## Next
 

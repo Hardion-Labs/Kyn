@@ -12,6 +12,7 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 KYNC=${KYNC:-"$ROOT/zig-out/bin/kync"}
 KYNBUILD=${KYNBUILD:-"$ROOT/zig-out/bin/kyn-build"}
+KYNELF=${KYNELF:-"$ROOT/zig-out/bin/kyn-elf"}
 PROFILE=${PROFILE:-safe}
 BUILD=1
 
@@ -22,6 +23,7 @@ Usage: tests/integration/run.sh [options]
 Options:
   --kync <path>      Compiler under test (default: zig-out/bin/kync)
   --kyn-build <path> Build tool under test (default: zig-out/bin/kyn-build)
+  --kyn-elf <path>   ELF inspection tool under test (default: zig-out/bin/kyn-elf)
   --profile <name>   Profile used for positive cases (default: safe)
   --no-build         Do not build the toolchain when binaries are missing
   -h, --help         Show this help
@@ -210,6 +212,115 @@ if "${PYTHON:-python3}" "$ROOT/tests/integration/check_versions.py" --kync "$KYN
     ok "version metadata consistent"
 else
     bad "version metadata consistent" "$(cat "$TMP/tool-metadata.log")"
+fi
+
+echo "elf inspection"
+
+# `kyn-elf` reads what `emit-obj` produced, so these checks run against a real
+# object file rather than a fixture: the numbers must agree with the file.
+elf_obj="$TMP/inspect.o"
+if "$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" -o "$elf_obj" >/dev/null 2>&1; then
+    elf_out=$("$KYNELF" "$elf_obj" 2>"$TMP/elf.err") || true
+    # Column positions are formatting, not the contract: identify rows by their
+    # fields so a layout change does not read as a parsing failure.
+    has_text=$(printf '%s\n' "$elf_out" | awk '$1 == 1 && $2 == ".text" && $3 == "PROGBITS"' | wc -l)
+    has_symtab=$(printf '%s\n' "$elf_out" | awk '$2 == ".symtab" && $3 == "SYMTAB"' | wc -l)
+    if printf '%s' "$elf_out" | grep -q "Type: REL" \
+        && printf '%s' "$elf_out" | grep -q "Machine: x86_64 (62)" \
+        && [ "$has_text" -eq 1 ] && [ "$has_symtab" -eq 1 ]; then
+        ok "elf header and sections"
+    else
+        bad "elf header and sections" "$elf_out$(cat "$TMP/elf.err")"
+    fi
+
+    # The entry point symbol the linker will look for must be reported as a
+    # GLOBAL FUNC in .text with a non-zero size -- that is the fact a size
+    # report is built on.
+    if "$KYNELF" symbols "$elf_obj" | grep -qE "main +FUNC +GLOBAL +\.text +0 +[1-9][0-9]*"; then
+        ok "elf symbols"
+    else
+        bad "elf symbols" "$("$KYNELF" symbols "$elf_obj")"
+    fi
+
+    # The summary must balance: section contents plus the section header table
+    # plus the 64-byte ELF header is exactly the file. If this fails, either a
+    # section was double counted or NOBITS was counted as file bytes.
+    elf_summary=$("$KYNELF" "$elf_obj" 2>/dev/null | sed -n '/\[Summary\]/,$p')
+    contents=$(printf '%s\n' "$elf_summary" | awk '/section contents/ {print $NF}')
+    headers=$(printf '%s\n' "$elf_summary" | awk '/section headers/ {print $NF}')
+    elfhdr=$(printf '%s\n' "$elf_summary" | awk '/elf header/ {print $NF}')
+    gaps=$(printf '%s\n' "$elf_summary" | awk '/alignment and gaps/ {print $NF}')
+    filebytes=$(printf '%s\n' "$elf_summary" | awk '/file bytes/ {print $NF}')
+    if [ -n "$contents" ] && [ -n "$headers" ] && [ -n "$elfhdr" ] && [ -n "$gaps" ] && [ -n "$filebytes" ] \
+        && [ $((contents + headers + elfhdr + gaps)) -eq "$filebytes" ]; then
+        ok "elf summary accounts for every byte"
+    else
+        bad "elf summary accounts for every byte" "contents=$contents headers=$headers elf=$elfhdr gaps=$gaps file=$filebytes"
+    fi
+
+    # The classified symbol sizes must be plausible against the section they
+    # live in: code cannot exceed .text, or the size model is broken.
+    code=$(printf '%s\n' "$elf_summary" | awk '/code .symbols typed FUNC/ {print $NF}')
+    text_size=$(printf '%s\n' "$elf_out" | awk '$2 == ".text" {print $NF}')
+    if [ -n "$code" ] && [ -n "$text_size" ] && [ "$code" -le "$text_size" ]; then
+        ok "elf code total fits its section"
+    else
+        bad "elf code total fits its section" "code=$code text=$text_size"
+    fi
+
+    # The command word is position-independent: this was a real defect on the
+    # first cut, where `-w symbols obj` failed as "one file is expected".
+    if diff -q <("$KYNELF" -w symbols "$elf_obj") <("$KYNELF" symbols -w "$elf_obj") >/dev/null 2>&1 \
+        && "$KYNELF" "$elf_obj" symbols | grep -q "^\[Symbols\]"; then
+        ok "elf command word is position-independent"
+    else
+        bad "elf command word is position-independent" "$("$KYNELF" -w symbols "$elf_obj" 2>&1 | head -3)"
+    fi
+
+    elf_status=0
+    "$KYNELF" header sections "$elf_obj" >/dev/null 2>"$TMP/elf-twocmd.err" || elf_status=$?
+    if [ "$elf_status" -eq 2 ] && grep -q "more than one command" "$TMP/elf-twocmd.err"; then
+        ok "elf rejects two command words"
+    else
+        bad "elf rejects two command words: expected exit 2" "$(cat "$TMP/elf-twocmd.err")"
+    fi
+
+    # A header-only view must not print a section table.
+    if "$KYNELF" header "$elf_obj" | grep -q "^Type: REL" \
+        && ! "$KYNELF" header "$elf_obj" | grep -q "\[Sections\]"; then
+        ok "elf header command is scoped"
+    else
+        bad "elf header command is scoped" "$("$KYNELF" header "$elf_obj")"
+    fi
+else
+    bad "elf inspection" "could not produce an object file to inspect"
+fi
+
+# A usage failure and an unreadable file are different failures with different
+# exit codes, and both must say which file was meant.
+elf_status=0
+"$KYNELF" --nope "$elf_obj" >/dev/null 2>"$TMP/elf-usage.err" || elf_status=$?
+if [ "$elf_status" -eq 2 ] && grep -q "unknown option '--nope'" "$TMP/elf-usage.err"; then
+    ok "elf usage failure"
+else
+    bad "elf usage failure: expected exit 2" "$(cat "$TMP/elf-usage.err")"
+fi
+
+printf 'not an elf file' >"$TMP/notelf.bin"
+elf_status=0
+"$KYNELF" "$TMP/notelf.bin" >/dev/null 2>"$TMP/elf-bad.err" || elf_status=$?
+if [ "$elf_status" -eq 1 ] && grep -q "does not start with the ELF magic" "$TMP/elf-bad.err"; then
+    ok "elf rejects a non-ELF file"
+else
+    bad "elf rejects a non-ELF file: expected exit 1" "$(cat "$TMP/elf-bad.err")"
+fi
+
+elf_status=0
+"$KYNELF" "$TMP/does-not-exist.o" >/dev/null 2>"$TMP/elf-missing.err" || elf_status=$?
+if [ "$elf_status" -eq 1 ] && grep -q "FileNotFound" "$TMP/elf-missing.err"; then
+    ok "elf reports an unreadable file"
+else
+    bad "elf reports an unreadable file: expected exit 1" "$(cat "$TMP/elf-missing.err")"
 fi
 
 echo "command line"

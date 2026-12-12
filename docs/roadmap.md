@@ -143,6 +143,11 @@ is selected. Milestones below are directions, not release promises.
   checked for exact equality — are fixed and pinned. The one part of that
   design still open is a measured C representation for a fallible signature
   (§8), which is why `extern`/`export` still reject `throws` (`E0513`).
+- **`kyn-elf` inspects what the toolchain produces** (§68). It reads an ELF64
+  object or executable and reports the header, every section, every symbol and a
+  size summary in which every byte of the file is accounted for — no `readelf`
+  or `objdump` needed. The reader is a library (`tools/elf.zig`), so the binary
+  size analyzer can be built on the same model.
 - **`kync` and `kyn-build` share one option parser** (`compiler/cli.zig`, §67).
   A usage failure names the offending argument instead of a raw Zig error name,
   and both tools now accept and reject arguments identically. Those messages are

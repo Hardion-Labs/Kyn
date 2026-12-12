@@ -151,7 +151,7 @@ if git clone --quiet --no-local --single-branch --branch main "$ROOT" "$TMP/repo
 
     cd "$TMP/repo"
 
-    if zig fmt --check build.zig compiler build-system >/dev/null 2>&1; then
+    if zig fmt --check build.zig compiler build-system tools >/dev/null 2>&1; then
         ok "zig fmt accepts the tree"
     else
         bad "zig fmt accepts the tree"

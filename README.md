@@ -179,6 +179,37 @@ kyn: unknown profile 'turbo'; expected debug, safe, release or fast
 For `kync run`, everything after `--` is the program's own argument vector and
 is passed through untouched.
 
+### `kyn-elf` — Object Inspector
+
+Reads an ELF64 object or executable and reports what is in it. No external tool
+(`readelf`, `objdump`) is needed, and it is the base a size report is built on.
+
+```bash
+kyn-elf build/hello.o            # header, sections, symbols and a size summary
+kyn-elf sections build/hello.o   # one view only
+kyn-elf symbols build/hello.o    # the symbol table
+kyn-elf -w symbols build/hello.o # do not truncate long names
+```
+
+```
+[Summary]
+  file bytes                       1040
+  elf header                         64
+  section contents                  389
+  section headers                   576
+  alignment and gaps                 11
+  code (symbols typed FUNC)          17
+  data (symbols typed OBJECT)        16
+  uninitialized (NOBITS)              0
+```
+
+Every byte of the file is accounted for: the ELF header, the section contents,
+the section header table, and the alignment padding that is left. `NOBITS`
+(`.bss`) has a size but occupies no file bytes, so it is reported on its own
+line instead of being folded into the contents total. Exit status is `0` on
+success, `1` for an unreadable or malformed file, and `2` for a usage error.
+See [docs/tools/elf.md](docs/tools/elf.md).
+
 ### `kyn-build` — Project System
 
 Supports mixed Kyn + C + Zig projects with content-addressed incremental builds.
@@ -297,6 +328,7 @@ See [Diagnostic codes](docs/diagnostics.md) for the stable codes.
 | [📥 Callee Variadics](docs/design-callee-variadics.md) | Design of receiving a C variable argument list |
 | [🧩 Aggregate Extensions](docs/design-unions-bitfields-packed.md) | Design of unions, bitfields, packed structs and `align(N)` |
 | [🔎 Diagnostics](docs/diagnostics.md) | Stable diagnostic codes |
+| [🔬 ELF Inspector](docs/tools/elf.md) | `kyn-elf`: what an object contains and what each part costs |
 | [🚦 Release Checklist](docs/release-checklist.md) | Release readiness gate |
 | [🧭 Continuity Record](docs/continuity.md) | Validated technical state, contracts & next step |
 | [📋 Implementation Status](docs/development/IMPLEMENTATION_STATUS.md) | What exists today, per area, with evidence |
@@ -343,7 +375,7 @@ tools/release-check.sh 0.1.0-alpha.5 "$(git rev-parse HEAD)"
 compiler/            Lexer, parser, AST, sema, analyzer, IR, LLVM backend
 build-system/        kyn-build implementation
 tests/integration/   End-to-end positive, negative, robustness and interop tests
-tools/               Release-readiness tooling
+tools/               kyn-elf (ELF inspection) and release-readiness tooling
 examples/            hello.kyn, pointers.kyn and a hybrid Kyn + C + Zig project
 docs/                Language, safety, ABI, architecture and release docs
 runtime/             Planned optional runtime support

@@ -6,6 +6,44 @@ not run.
 
 ---
 
+## 2026-12-11 — `kyn-elf`, the first inspection tool
+
+- **Area:** CLI and tooling.
+- **Item:** ELF symbol/section inspection (queue item 4).
+- **Problem:** the toolchain produced objects and executables that nothing in
+  the repository could describe. The only ELF reading was one `od` call for
+  `e_machine` in the integration suite.
+- **What changed:** new library `tools/elf.zig` (header, sections, symbols,
+  totals, 11 unit tests over a real ELF64 fixture) and new executable
+  `kyn-elf` (`tools/main.zig`) with `all`/`header`/`sections`/`symbols` views; a
+  size summary whose parts add up to the file.
+- **Files changed:**
+  - `tools/elf.zig`, `tools/main.zig`, `tools/tests.zig` — new.
+  - `build.zig` — `kyn-elf` artifact, tool test step, one shared `kyn_cli`
+    module.
+  - `tests/integration/run.sh` — new `elf inspection` section, 10 checks.
+  - `docs/tools/elf.md` — new; `README.md`, `docs/continuity.md` §68,
+    `docs/roadmap.md`, status/order records.
+- **Defects found and fixed during the cycle (both real, both caught by running
+  it):** the size summary did not account for alignment padding and was 11 bytes
+  short of the file; the command word was only accepted in `argv[1]`, so
+  `kyn-elf -w symbols obj` failed as "one file is expected".
+- **Tests executed:**
+  - `zig fmt --check build.zig compiler build-system tools` → clean.
+    (`tools` was added to the CI formatting step and to `release-check.sh` in
+    this cycle; without that, the new directory's formatting was unguarded.)
+  - `zig build test` → **176/176** (was 165).
+  - `bash tests/integration/run.sh --no-build` → **295/0** (was 285/0), Debug
+    and ReleaseSafe.
+  - `check_diagnostic_docs.py` (163), `check_docs_links.py` (29),
+    `check_versions.py`, `git diff --check` → pass.
+  - Manual: real object and real dynamically-linked executable, every command
+    and every failure path.
+- **Limitations:** ELF64 little-endian only; no program headers, dynamic
+  section, relocations or DWARF; `.dynsym` is listed but not decoded.
+
+---
+
 ## 2026-12-11 — shared command-line option parser
 
 - **Area:** CLI and tooling.
