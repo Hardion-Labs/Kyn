@@ -82,7 +82,7 @@ silently claim one. The only machine-code target exercised today is
 | --- | --- |
 | `zig fmt --check build.zig compiler build-system tools` | clean |
 | `zig build test` | 176/176 (compiler + tool tests) |
-| `bash tests/integration/run.sh --no-build` | 295/0 (Debug and ReleaseSafe) |
+| `bash tests/integration/run.sh --no-build` | 296/0 (Debug and ReleaseSafe) |
 | Diagnostic-documentation check | 163 codes |
 | Documentation-link check | 24 Markdown files |
 | Version metadata | `0.1.0-alpha.5` consistent |

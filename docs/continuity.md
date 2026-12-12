@@ -3820,6 +3820,17 @@ one `od` call in the integration suite reading `e_machine` at offset 18.
   test step, and one `kyn_cli` module is shared by `tools/main.zig` and the tool
   tests so `compiler/cli.zig` exists once and no tool reaches into `compiler/`
   by a relative path.
+- **The integration check was environment-coupled, and CI proved it.** My first
+  version asserted `.text` at section index 1, which held locally (9 sections)
+  and failed on the CI runner (8 sections, `.strtab` first, `.text` second,
+  because the system clang there lays the object out differently). Section order
+  and count are properties of the assembler, not of this tool, so that check was
+  testing the wrong thing. Rows are now identified by name and type, the
+  environment-independent invariant "the table prints exactly as many rows as the
+  header declares" was added, and both were verified against a hand-written
+  CI-shaped output before pushing. This is the mirror of the log's older
+  "generated values must be derived" rule: an *assertion* about a generated file
+  must not encode this machine's layout either.
 - **Gate:** `zig fmt --check` clean, `zig build test` **176/176** (was 165: 11
   new `elf.zig` tests), integration **295/0** in Debug and ReleaseSafe (was 285:
   a new `elf inspection` section with 10 checks), diagnostic-docs 163 codes, 29

@@ -139,12 +139,20 @@ pinned because they are where a reader usually crashes: a name offset past the
 end of the string table reads as empty, and a file with `e_shoff == 0` parses to
 an empty view instead of failing.
 
-**Integration (`tests/integration/run.sh`, section `elf inspection`, 10 checks).**
+**Integration (`tests/integration/run.sh`, section `elf inspection`, 11 checks).**
 Runs against a real object produced by `kync emit-obj` in the same run:
 header and sections, the symbol table, the byte-balance invariant, the code
-total fitting inside `.text`, the position-independence of the command word,
-the two-command rejection, the scoping of `header`, a usage failure (exit 2), a
-non-ELF file (exit 1) and a missing file (exit 1).
+total fitting inside `.text`, every declared section being printed, the
+position-independence of the command word, the two-command rejection, the
+scoping of `header`, a usage failure (exit 2), a non-ELF file (exit 1) and a
+missing file (exit 1).
+
+These checks identify rows by name and type, never by section index or column
+position. An earlier version asserted `.text` at index 1; it passed locally and
+failed in CI, where the system clang emits 8 sections in a different order.
+Section layout is the assembler's business, so the checks assert the tool's
+invariants instead — including that the table prints exactly as many rows as
+the header declares.
 
 ## 7. Limitations
 

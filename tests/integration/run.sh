@@ -221,9 +221,12 @@ echo "elf inspection"
 elf_obj="$TMP/inspect.o"
 if "$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" -o "$elf_obj" >/dev/null 2>&1; then
     elf_out=$("$KYNELF" "$elf_obj" 2>"$TMP/elf.err") || true
-    # Column positions are formatting, not the contract: identify rows by their
-    # fields so a layout change does not read as a parsing failure.
-    has_text=$(printf '%s\n' "$elf_out" | awk '$1 == 1 && $2 == ".text" && $3 == "PROGBITS"' | wc -l)
+    # Identify rows by name and type, never by index or column position. This
+    # check first asserted `.text` at index 1 and failed in CI: there the system
+    # clang emits 8 sections with `.strtab` first and `.text` second, while the
+    # local toolchain emits 9. Section order and count are properties of the
+    # assembler, not of this tool, so asserting them tests the wrong thing.
+    has_text=$(printf '%s\n' "$elf_out" | awk '$2 == ".text" && $3 == "PROGBITS"' | wc -l)
     has_symtab=$(printf '%s\n' "$elf_out" | awk '$2 == ".symtab" && $3 == "SYMTAB"' | wc -l)
     if printf '%s' "$elf_out" | grep -q "Type: REL" \
         && printf '%s' "$elf_out" | grep -q "Machine: x86_64 (62)" \
@@ -266,6 +269,17 @@ if "$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" -o "$elf_obj" >/de
         ok "elf code total fits its section"
     else
         bad "elf code total fits its section" "code=$code text=$text_size"
+    fi
+
+    # The header says how many sections there are; the table must print exactly
+    # that many rows. This holds for any assembler, so it checks the tool rather
+    # than the environment.
+    declared=$(printf '%s\n' "$elf_out" | awk '/^Sections:/ {print $2}')
+    printed=$(printf '%s\n' "$elf_out" | awk '/^\[Sections\]/{f=1;next} /^\[/{f=0} f && NF>=3 && $1 ~ /^[0-9]+$/ {n++} END{print n+0}')
+    if [ -n "$declared" ] && [ "$declared" -eq "$printed" ]; then
+        ok "elf prints every declared section"
+    else
+        bad "elf prints every declared section" "declared=$declared printed=$printed"
     fi
 
     # The command word is position-independent: this was a real defect on the

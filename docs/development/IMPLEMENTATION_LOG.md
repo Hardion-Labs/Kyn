@@ -21,19 +21,23 @@ not run.
   - `tools/elf.zig`, `tools/main.zig`, `tools/tests.zig` — new.
   - `build.zig` — `kyn-elf` artifact, tool test step, one shared `kyn_cli`
     module.
-  - `tests/integration/run.sh` — new `elf inspection` section, 10 checks.
+  - `tests/integration/run.sh` — new `elf inspection` section, 11 checks.
   - `docs/tools/elf.md` — new; `README.md`, `docs/continuity.md` §68,
     `docs/roadmap.md`, status/order records.
-- **Defects found and fixed during the cycle (both real, both caught by running
+- **Defects found and fixed during the cycle (all real, all caught by running
   it):** the size summary did not account for alignment padding and was 11 bytes
   short of the file; the command word was only accepted in `argv[1]`, so
-  `kyn-elf -w symbols obj` failed as "one file is expected".
+  `kyn-elf -w symbols obj` failed as "one file is expected"; and the integration
+  check asserted `.text` at a fixed section index, which passed locally (9
+  sections) and failed on CI (8 sections, different order) — section layout
+  belongs to the assembler, so rows are now matched by name and the
+  header-declared count is asserted instead.
 - **Tests executed:**
   - `zig fmt --check build.zig compiler build-system tools` → clean.
     (`tools` was added to the CI formatting step and to `release-check.sh` in
     this cycle; without that, the new directory's formatting was unguarded.)
   - `zig build test` → **176/176** (was 165).
-  - `bash tests/integration/run.sh --no-build` → **295/0** (was 285/0), Debug
+  - `bash tests/integration/run.sh --no-build` → **296/0** (was 285/0), Debug
     and ReleaseSafe.
   - `check_diagnostic_docs.py` (163), `check_docs_links.py` (29),
     `check_versions.py`, `git diff --check` → pass.
