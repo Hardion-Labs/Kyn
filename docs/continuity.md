@@ -3928,3 +3928,24 @@ the same help text as `build`. There was no way to create a project at all.
   table — instead of what belongs to the linker.
 - **Next task:** the binary size analyzer (queue item 5) is still the next
   item; `kyn inspect` now gives it a natural home.
+
+### §69.1 — integration of PR #83 into `review`
+
+- PR #83 merged into `review` as **`0255b13`**; commits `671bcbb` (the feature)
+  and `534b8c2` (the CI fix). `main` untouched (`9238764`).
+- CI failed on the first run for a real reason, and it was the *third* variant of
+  the same mistake class in two cycles: the `kyn inspect` check required
+  `Type: EXEC`, and on the runner a system clang links PIE, producing `DYN`.
+  Proven rather than assumed — linking the same object with `-pie` flips `EXEC`
+  to `DYN` — so the check now asserts the report's structure (artifact named, a
+  type, a machine, a section table) instead of the linker's choice.
+- Re-validated in a fresh clone of `review` (`/tmp/rc5`): fmt clean,
+  `zig build test` **188/188**, integration **310/0** in Debug and ReleaseSafe,
+  163 diagnostic codes, 30 documentation links, versions `0.1.0-alpha.5`, and the
+  whole user flow with `zig-out/bin` on `PATH` and no override variables:
+  `kyn new hello && cd hello && kyn build && kyn run && kyn verify &&
+  kyn inspect && kyn clean`.
+- The rule from §68.1 now has a second form: **an assertion about a produced
+  binary must not encode the local toolchain's layout *or its linking style*.**
+  Both times the failing check had passed locally, and both times the fix was to
+  assert the tool's own guarantee instead of the environment's output.
