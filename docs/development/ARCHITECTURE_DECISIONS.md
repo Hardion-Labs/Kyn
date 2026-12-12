@@ -69,3 +69,19 @@ Increments are developed on a session branch, validated, then integrated into
 PR, then released from that exact `main` commit through
 [../release-checklist.md](../release-checklist.md). Never release from `review`,
 never `push --force`, never discard unrelated working-tree changes.
+
+## AD-8 — One CLI parser, declared as a table
+
+`kync` and `kyn-build` share `compiler/cli.zig` rather than each owning a loop.
+A tool declares its accepted options as a `Spec` table and reads results by id;
+the parser owns the scanning rules.
+
+Options that neither tool writes are **rejected on purpose** and pinned by tests:
+joined `--name=value`, joined `-ovalue`, and clustered `-vv`. Each would be a
+second spelling to test for no benefit. Adding one is a deliberate change with
+its own fixtures, not an accident of a shared parser.
+
+Consequence: a new option is one table entry plus a mapping line, and the two
+tools cannot drift apart in what they accept or in how they report a failure. A
+usage failure always names the offending argument; a raw Zig error name is never
+user-facing output.

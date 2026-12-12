@@ -3736,3 +3736,47 @@ hand rather than by re-reading the record.
   is still open, and so is `align(N)`-style aggregate work only if a new design
   asks for it. The next increment should be selected from the roadmap's open
   items rather than assumed from this note.
+
+## §67 — one option parser for both command-line tools
+
+`kync` and `kyn-build` each carried a hand-written argument loop. They had
+already drifted, and both reported failures badly: `kync` printed a raw Zig
+error name (`kyn: MissingOutputPath`, `kyn: UnknownOption`) and `kyn-build`
+printed the usage text without saying what was wrong. Neither had a test.
+
+- **What exists now:** `compiler/cli.zig`, a declarative parser with no
+  dependencies beyond `std`. A caller declares a `Spec` table
+  (`long`/`short`/`arity`/`id`) and reads results by id through
+  `Parsed.has`/`Parsed.value`. `parseWith` takes the `Trailing` policy, so `--`
+  is either a terminator that rejects a tail or one that captures it verbatim.
+  A failure is a `Failure` value carrying a `kind`, the offending argument and,
+  for a missing value, the spec it belongs to; `Failure.message` renders it.
+- **Deliberately out of scope:** joined `--name=value`/`-ovalue`, clustered
+  short flags, and repeated-option accumulation. No caller writes any of them,
+  and each would be another spelling to test; the last-value-wins rule for a
+  repeated option is what both tools already did. All three are pinned by tests
+  that assert the rejection, so adding one later is a deliberate change.
+- **Behaviour preserved and improved:** the command word is still optional in
+  `kync` (`kync file.kyn` means `kync build file.kyn`), `-h`/`--help` and
+  `--version` still short-circuit, and every usage failure still exits 2. What
+  changed is the message: `kyn: option '--profile' needs a value`,
+  `kyn: unknown profile 'turbo'; expected debug, safe, release or fast`,
+  `kyn: no source file given`, `kyn-build: unexpected argument 'stray'; use
+  --file <path> to name the build file`.
+- **Two of my own errors, recorded again.** (a) I placed a `//!` doc comment
+  after code in `compiler/modules.zig`, which is a syntax error. (b) The `--`
+  tail fixture passed two arguments to `argv.kyn`, which requires exactly three
+  and exits `argc + strlen(argv[1]) + strlen(argv[3])`; I predicted 12 from
+  memory and got 100 from `argc != 4`. Same class as §60 and §63: the expected
+  value is computed from the code, not guessed. The fixture now passes three
+  option-shaped arguments, so a tail that were re-parsed would fail loudly.
+- **Gate:** `zig fmt --check` clean, `zig build test` **165/165** (was 152:
+  thirteen new `cli.zig` tests), integration **285/0** in Debug and ReleaseSafe
+  (was 276/0: a new `command line` section with nine checks covering both tools
+  and the `--` pass-through), diagnostic-docs 163 codes, 28 documentation links,
+  versions `0.1.0-alpha.5`.
+- **Next task:** the queue's next unblocked item is ELF symbol/section
+  inspection (`docs/development/IMPLEMENTATION_ORDER.md`, item 4), which is the
+  foundation for the binary-size analyzer. The C representation for fallible
+  signatures (item 2) still needs a measured Clang comparison first and is the
+  larger of the two.

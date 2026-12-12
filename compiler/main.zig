@@ -6,6 +6,7 @@ const diagnostics = @import("diagnostics.zig");
 const driver = @import("driver.zig");
 const target_mod = @import("target.zig");
 const ast = @import("ast.zig");
+const cli = @import("cli.zig");
 
 const version = "0.1.0-alpha.5";
 
@@ -21,6 +22,9 @@ const ParseResult = union(enum) {
     options: Options,
     help,
     version,
+    /// A usage failure, already rendered for the user: the message names the
+    /// offending argument, which is what a raw `@errorName` could not do.
+    failure: []const u8,
 };
 
 const usage_text =
@@ -90,9 +94,16 @@ pub fn main(init: std.process.Init) !u8 {
             try out.flush();
             return 0;
         },
+        .failure => |message| {
+            // The message names the offending argument; the usage text follows so
+            // the user can see what was expected without a second invocation.
+            try out.print("kyn: {s}\n\n{s}", .{ message, usage_text });
+            try out.flush();
+            return 2;
+        },
     };
     if (opts.file == null) {
-        try out.writeAll(usage_text);
+        try out.print("kyn: no source file given\n\n{s}", .{usage_text});
         try out.flush();
         return 2;
     }
@@ -199,60 +210,77 @@ pub fn main(init: std.process.Init) !u8 {
     }
 }
 
+/// Which option a `cli.Spec.id` refers to.
+const Opt = enum(u16) {
+    output,
+    profile,
+    cc,
+    target,
+    keep_ir,
+    help,
+    version,
+};
+
+const option_specs = [_]cli.Spec{
+    .{ .short = "o", .arity = .value, .id = @backingInt(Opt.output) },
+    .{ .long = "profile", .arity = .value, .id = @backingInt(Opt.profile) },
+    .{ .long = "cc", .arity = .value, .id = @backingInt(Opt.cc) },
+    .{ .long = "target", .arity = .value, .id = @backingInt(Opt.target) },
+    .{ .long = "keep-ir", .arity = .flag, .id = @backingInt(Opt.keep_ir) },
+    .{ .short = "h", .long = "help", .arity = .flag, .id = @backingInt(Opt.help) },
+    .{ .long = "version", .arity = .flag, .id = @backingInt(Opt.version) },
+};
+
 fn parseArgs(arena: std.mem.Allocator, args: []const []const u8) !?ParseResult {
-    _ = arena;
-    var options: Options = .{};
-    var index: usize = 1;
-    if (index >= args.len) return null;
-
-    if (std.mem.eql(u8, args[index], "-h") or std.mem.eql(u8, args[index], "--help")) return .{ .help = {} };
-    if (std.mem.eql(u8, args[index], "--version")) return .{ .version = {} };
-
-    if (commandByName(args[index])) |command| {
-        options.command = command;
-        index += 1;
+    // The command word is the first argument only when it names a command, so
+    // `kync file.kyn` still means `kync build file.kyn`.
+    var command: Command = .build;
+    var rest_start: usize = 1;
+    if (args.len > 1) {
+        if (commandByName(args[1])) |parsed_command| {
+            command = parsed_command;
+            rest_start = 2;
+        }
     }
 
-    while (index < args.len) : (index += 1) {
-        const arg = args[index];
-        if (std.mem.eql(u8, arg, "--")) {
-            options.program_args = args[index + 1 ..];
-            break;
-        }
-        if (std.mem.eql(u8, arg, "-o")) {
-            index += 1;
-            if (index >= args.len) return error.MissingOutputPath;
-            options.output = args[index];
-            continue;
-        }
-        if (std.mem.eql(u8, arg, "--profile")) {
-            index += 1;
-            if (index >= args.len) return error.MissingProfile;
-            options.profile = driver.Profile.parse(args[index]) orelse return error.InvalidProfile;
-            continue;
-        }
-        if (std.mem.eql(u8, arg, "--cc")) {
-            index += 1;
-            if (index >= args.len) return error.MissingCompiler;
-            options.cc = args[index];
-            continue;
-        }
-        if (std.mem.eql(u8, arg, "--target")) {
-            index += 1;
-            if (index >= args.len) return error.MissingTarget;
-            options.target = args[index];
-            continue;
-        }
-        if (std.mem.eql(u8, arg, "--keep-ir")) {
-            options.keep_ir = true;
-            continue;
-        }
-        if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) return .{ .help = {} };
-        if (std.mem.eql(u8, arg, "--version")) return .{ .version = {} };
-        if (std.mem.startsWith(u8, arg, "-")) return error.UnknownOption;
-        if (options.file != null) return error.MultipleInputFiles;
-        options.file = arg;
+    // The parser is given an argv-shaped slice: a synthetic program name at
+    // index 0 followed by this tool's own arguments. The tail after `--` is the
+    // *program's* argument vector and must not be consumed here, which is what
+    // `Trailing.capture` means.
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.append(arena, args[0]);
+    try argv.appendSlice(arena, args[rest_start..]);
+
+    const parsed = switch (try cli.parseWith(arena, argv.items, &option_specs, .capture)) {
+        .parsed => |p| p,
+        .failure => |failure| {
+            var message: [256]u8 = undefined;
+            return .{ .failure = try arena.dupe(u8, failure.message(&message)) };
+        },
+    };
+
+    if (parsed.has(@backingInt(Opt.help))) return .{ .help = {} };
+    if (parsed.has(@backingInt(Opt.version))) return .{ .version = {} };
+
+    var options: Options = .{ .command = command };
+    if (parsed.value(@backingInt(Opt.output))) |value| options.output = value;
+    if (parsed.value(@backingInt(Opt.cc))) |value| options.cc = value;
+    if (parsed.value(@backingInt(Opt.target))) |value| options.target = value;
+    options.keep_ir = parsed.has(@backingInt(Opt.keep_ir));
+    if (parsed.value(@backingInt(Opt.profile))) |value| {
+        options.profile = driver.Profile.parse(value) orelse {
+            var message: [256]u8 = undefined;
+            return .{ .failure = try arena.dupe(u8, std.fmt.bufPrint(&message, "unknown profile '{s}'; expected debug, safe, release or fast", .{value}) catch "unknown profile") };
+        };
     }
+
+    if (parsed.positionals.len > 1) {
+        var message: [256]u8 = undefined;
+        return .{ .failure = try arena.dupe(u8, std.fmt.bufPrint(&message, "unexpected argument '{s}'; one source file is expected", .{parsed.positionals[1]}) catch "unexpected argument") };
+    }
+    if (parsed.positionals.len == 1) options.file = parsed.positionals[0];
+
+    options.program_args = parsed.trailing;
     return .{ .options = options };
 }
 

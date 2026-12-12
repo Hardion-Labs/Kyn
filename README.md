@@ -165,6 +165,20 @@ kync run <file.kyn>            # Build and execute
 analysis before emitting LLVM IR. Clang is used to assemble and link that IR;
 Kyn semantics are implemented in this repository, not by Clang.
 
+Both tools share one option parser (`compiler/cli.zig`), so they accept and
+reject arguments the same way, and a usage failure always names the offending
+argument before printing the usage text:
+
+```
+$ kync build main.kyn --profile
+kyn: option '--profile' needs a value
+$ kync build main.kyn --profile turbo
+kyn: unknown profile 'turbo'; expected debug, safe, release or fast
+```
+
+For `kync run`, everything after `--` is the program's own argument vector and
+is passed through untouched.
+
 ### `kyn-build` — Project System
 
 Supports mixed Kyn + C + Zig projects with content-addressed incremental builds.

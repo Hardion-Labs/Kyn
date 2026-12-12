@@ -6,6 +6,40 @@ not run.
 
 ---
 
+## 2026-12-11 — shared command-line option parser
+
+- **Area:** CLI and tooling.
+- **Item:** one declarative argument parser for `kync` and `kyn-build`
+  (`IMPLEMENTATION_ORDER.md` item 3).
+- **Problem:** two hand-written loops that had drifted, neither tested, both
+  reporting failures badly — `kync` printed raw Zig error names, `kyn-build`
+  printed the usage text without naming the problem.
+- **What changed:** `compiler/cli.zig` (new) with `Spec`/`Arity`/`Trailing`/
+  `Failure`/`Parsed`/`parse`/`parseWith`; exported through
+  `compiler/modules.zig`; both `parseArgs` rewritten on top of it; usage
+  failures now name the offending argument.
+- **Files changed:**
+  - `compiler/cli.zig` — new, 13 unit tests.
+  - `compiler/modules.zig`, `compiler/tests.zig` — register the module.
+  - `compiler/main.zig`, `build-system/main.zig` — migrated.
+  - `tests/integration/run.sh` — new `command line` section, 9 checks.
+  - `README.md`, `docs/build-system.md`, `docs/continuity.md` §67,
+    `docs/roadmap.md`, status/order/decision records.
+- **Tests executed:**
+  - `zig fmt --check build.zig compiler build-system` → clean.
+  - `zig build test` → **165/165** (was 152).
+  - `bash tests/integration/run.sh --no-build` → **285/0** (was 276/0), Debug
+    and ReleaseSafe.
+  - `check_diagnostic_docs.py` (163), `check_docs_links.py` (28),
+    `check_versions.py`, `git diff --check` → pass.
+  - Manual: every usage path of both tools, plus `kync run file -- -hx "" --irr`
+    reaching the program and exiting 12.
+- **Limitations:** joined `--name=value`, clustered short flags and repeated
+  option accumulation are rejected by design; subcommand routing is still done
+  by `kync` itself. No cross-platform terminal testing beyond Linux.
+
+---
+
 ## 2026-12-11 — error-transport identity and `catch` handler typing
 
 - **Area:** Compiler / semantic analysis and backend.

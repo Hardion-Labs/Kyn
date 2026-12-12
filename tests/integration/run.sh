@@ -212,6 +212,60 @@ else
     bad "version metadata consistent" "$(cat "$TMP/tool-metadata.log")"
 fi
 
+echo "command line"
+
+# A usage failure must name the argument that caused it. Before the shared
+# `compiler/cli.zig`, `kync` printed a raw Zig error name (`kyn:
+# MissingOutputPath`) and `kyn-build` printed the usage text without saying what
+# was wrong. Both tool shapes are pinned here, exit status included, because the
+# message is the only thing the user has to go on.
+cli_case() {
+    local label=$1 expected_status=$2 needle=$3
+    shift 3
+    local status=0
+    "$@" >"$TMP/cli.out" 2>"$TMP/cli.err" || status=$?
+    if [ "$status" -ne "$expected_status" ]; then
+        bad "cli $label: expected exit $expected_status, got $status" "$(cat "$TMP/cli.err")"
+        return
+    fi
+    if ! grep -qF "$needle" "$TMP/cli.out" "$TMP/cli.err"; then
+        bad "cli $label: output does not mention '$needle'" "$(cat "$TMP/cli.out")$(cat "$TMP/cli.err")"
+        return
+    fi
+    ok "cli $label"
+}
+
+cli_case "kync unknown option" 2 "unknown option '--nope'" \
+    "$KYNC" --nope "$ROOT/tests/integration/cases/hello.kyn"
+cli_case "kync option without a value" 2 "option '--profile' needs a value" \
+    "$KYNC" build "$ROOT/tests/integration/cases/hello.kyn" --profile
+cli_case "kync unknown profile" 2 "unknown profile 'turbo'" \
+    "$KYNC" check "$ROOT/tests/integration/cases/hello.kyn" --profile turbo
+cli_case "kync second source file" 2 "unexpected argument" \
+    "$KYNC" check "$ROOT/tests/integration/cases/hello.kyn" "$ROOT/tests/integration/cases/arrays.kyn"
+cli_case "kync no source file" 2 "no source file given" "$KYNC" build
+cli_case "kyn-build unknown option" 2 "unknown option '--nope'" "$KYNBUILD" --nope
+cli_case "kyn-build option without a value" 2 "option '--file' needs a value" "$KYNBUILD" --file
+cli_case "kyn-build stray positional" 2 "unexpected argument 'stray'" "$KYNBUILD" stray
+
+# The tail after `--` belongs to the program being run, so it must reach it
+# verbatim and must not be re-read as an option of `kync` itself.
+# `argv.kyn` requires exactly three arguments of lengths 3, 0 and 5 and exits
+# with `argc + strlen(argv[1]) + strlen(argv[3])` = 4 + 3 + 5 = 12. The three
+# below are spelled like options, so a tail that were re-parsed by `kync` would
+# fail as "unknown option" instead of reaching the program.
+cli_tail=("-hx" "" "--irr")
+if (cd "$TMP/work" && "$KYNC" run "$ROOT/tests/integration/cases/argv.kyn" -- "${cli_tail[@]}" >"$TMP/cli-tail.out" 2>"$TMP/cli-tail.err"); then
+    bad "cli run passes '--' tail verbatim: expected exit 12, got 0" "$(cat "$TMP/cli-tail.err")"
+else
+    status=$?
+    if [ "$status" -eq 12 ]; then
+        ok "cli run passes '--' tail verbatim"
+    else
+        bad "cli run passes '--' tail verbatim: expected exit 12, got $status" "$(cat "$TMP/cli-tail.err")"
+    fi
+fi
+
 echo "robustness corpus"
 
 if "${PYTHON:-python3}" "$ROOT/tests/integration/robustness.py" --kync "$KYNC" >"$TMP/robustness.log" 2>&1; then
