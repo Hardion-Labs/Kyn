@@ -37,6 +37,12 @@ not run.
 - **Limitations:** joined `--name=value`, clustered short flags and repeated
   option accumulation are rejected by design; subcommand routing is still done
   by `kync` itself. No cross-platform terminal testing beyond Linux.
+- **Git:** commit `7542bf6` on `arena/0376a18d-kyn`, pushed; PR **#79** →
+  `review`, CI green (run `48963314977`, 1m54s) → merged as **`b8980ef`**.
+  Re-validated in a fresh clone of `review` at `b8980ef`: `zig fmt` clean,
+  unit 165/165, integration **285/0** in Debug and ReleaseSafe,
+  diagnostic-docs 163 codes, 28 documentation links, versions
+  `0.1.0-alpha.5`. Nothing was promoted to `main`; no release was cut.
 
 ---
 
