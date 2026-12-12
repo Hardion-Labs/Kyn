@@ -6,17 +6,15 @@ to more than one area. Correctness and diagnostics outrank features.
 
 ## Now
 
-1. **Validated error handling — landed.** `throws`/`raise`/`try`/`catch`/
-   `errdefer` with the transport-identity and handler-typing fixes from §66.
-   Awaiting review and merge to `review`.
+1. **Validated error handling — landed and merged** (PRs #77, #78 → `review`).
+   `throws`/`raise`/`try`/`catch`/`errdefer`, with the transport-identity and
+   handler-typing fixes from §66.
 2. **C representation for fallible signatures** — `design-errors.md` §8. It is
    the one part of that feature deliberately left out, and it gates `extern`/
    `export` interop for any API that can fail. It needs a measured Clang
    comparison before any compiler code, exactly as the ABI increments did.
-3. **A reusable CLI argument parser** (`tools/` or a `compiler/cli.zig`). Both
-   `kync` and `kyn-build` hand-roll theirs today; a shared one is small,
-   dependency-free and testable in isolation. Natural first item in the
-   "CLI and tools" area.
+3. **A reusable CLI argument parser — done** (§67, `compiler/cli.zig`, shared
+   by both tools, 13 unit tests + 9 integration checks).
 4. **ELF symbol/map inspection** — read `emit-obj` output and report section
    sizes and symbol sizes. Pure file parsing, no code generation, and it is the
    foundation for the binary-size analyzer.

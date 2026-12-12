@@ -143,6 +143,10 @@ is selected. Milestones below are directions, not release promises.
   checked for exact equality — are fixed and pinned. The one part of that
   design still open is a measured C representation for a fallible signature
   (§8), which is why `extern`/`export` still reject `throws` (`E0513`).
+- **`kync` and `kyn-build` share one option parser** (`compiler/cli.zig`, §67).
+  A usage failure names the offending argument instead of a raw Zig error name,
+  and both tools now accept and reject arguments identically. Those messages are
+  pinned by a `command line` section in the integration suite.
 - **The queue lives in
   [development/IMPLEMENTATION_ORDER.md](development/IMPLEMENTATION_ORDER.md)**,
   and the per-area state with its evidence in

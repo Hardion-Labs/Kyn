@@ -47,7 +47,7 @@ wins; reconcile immediately. The long-form engineering record stays in
 | ELF/symbol/map analysis, size analyzer, benchmark tool | `[MISSING]` | no `tools/` implementation beyond `release-check.sh` |
 | GDB/OpenOCD integration, flashing | `[MISSING]` | not started |
 | Project generator | `[MISSING]` | not started |
-| Argument parser as a shared library | `[PARTIAL]` | CLI parsing is hand-rolled inside `compiler/main.zig` and `build-system/main.zig`, not reusable |
+| Shared option parser | `[DONE]` | `compiler/cli.zig`, exported as `kyn_compiler_frontend.cli`; used by both tools; 13 unit tests and a `command line` integration section |
 
 ## 3. Standard library and runtime
 
@@ -79,8 +79,8 @@ silently claim one. The only machine-code target exercised today is
 | Gate | Current |
 | --- | --- |
 | `zig fmt --check build.zig compiler build-system` | clean |
-| `zig build test` | 152/152 |
-| `bash tests/integration/run.sh --no-build` | 276/0 (Debug and ReleaseSafe) |
+| `zig build test` | 165/165 |
+| `bash tests/integration/run.sh --no-build` | 285/0 (Debug and ReleaseSafe) |
 | Diagnostic-documentation check | 163 codes |
 | Documentation-link check | 24 Markdown files |
 | Version metadata | `0.1.0-alpha.5` consistent |

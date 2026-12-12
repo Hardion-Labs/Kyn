@@ -37,6 +37,31 @@ Paths in the build file are resolved relative to the directory containing the
 build file. Tool invocations run with the project directory as their working
 directory.
 
+### Option parsing
+
+`kyn-build` and `kync` share one option parser, `compiler/cli.zig`, exported to
+this tool through `compiler/modules.zig` as `kyn_compiler_frontend.cli`. A
+caller declares its accepted options as a `Spec` table and reads results by id;
+the parser itself owns the scanning rules, so the two tools cannot drift.
+
+The rules it implements:
+
+- a long option is `--name value`; a short one is `-x value`;
+- an option's value is the *next* argument, always — the joined `--name=value`
+  and `-ovalue` spellings are not accepted, because neither tool ever wrote
+  them and accepting them would double the spellings to test;
+- clustered short flags (`-vv`) are not accepted; a lone `-` is not an option;
+- a repeated option keeps its last value;
+- `--` ends option parsing. For `kync run` the tail is captured verbatim as the
+  program's argument vector; for `kync`'s other commands and for `kyn-build`
+  a tail is rejected as an unexpected argument;
+- every failure names the argument that caused it and the message is distinct
+  per kind: `unknown option '--nope'`, `option '--file' needs a value`,
+  `unexpected argument 'stray'`.
+
+Both tools print that message, then the usage text, and exit with status 2. The
+suite pins each tool's shape in its `command line` section.
+
 If `--kync` is omitted, `kyn-build` looks for a `kync` executable next to
 itself (the normal `zig-out/bin` layout) and otherwise falls back to `kync` on
 `PATH`.

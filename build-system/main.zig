@@ -22,6 +22,7 @@ const source_mod = compiler_frontend.source;
 const diagnostics_mod = compiler_frontend.diagnostics;
 const lexer_mod = compiler_frontend.lexer;
 const parser_mod = compiler_frontend.parser;
+const cli = compiler_frontend.cli;
 
 const version = "0.1.0-alpha.5";
 
@@ -68,6 +69,8 @@ const ParseResult = union(enum) {
     options: Options,
     help,
     version,
+    /// A usage failure, already rendered: it names the offending argument.
+    failure: []const u8,
 };
 
 const Options = struct {
@@ -91,8 +94,8 @@ pub fn main(init: std.process.Init) !u8 {
     var stdout_file: std.Io.File.Writer = .init(.stdout(), io, &stdout_buffer);
     const out = &stdout_file.interface;
 
-    const parsed = parseArgs(args) catch {
-        try out.writeAll(usage_text);
+    const parsed = parseArgs(arena, args) catch |err| {
+        try out.print("kyn-build: {s}\n\n{s}", .{ @errorName(err), usage_text });
         try out.flush();
         return 2;
     } orelse {
@@ -111,6 +114,11 @@ pub fn main(init: std.process.Init) !u8 {
             try out.print("kyn-build {s}\n", .{version});
             try out.flush();
             return 0;
+        },
+        .failure => |message| {
+            try out.print("kyn-build: {s}\n\n{s}", .{ message, usage_text });
+            try out.flush();
+            return 2;
         },
     };
 
@@ -728,46 +736,61 @@ const usage_text =
     \\
 ;
 
-fn parseArgs(args: []const []const u8) !?ParseResult {
-    var options = Options{};
-    var index: usize = 1;
-    while (index < args.len) : (index += 1) {
-        const arg = args[index];
-        if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) return .{ .help = {} };
-        if (std.mem.eql(u8, arg, "--version")) return .{ .version = {} };
-        if (std.mem.eql(u8, arg, "--file")) {
-            index += 1;
-            if (index >= args.len) return error.MissingValue;
-            options.file = args[index];
-        } else if (std.mem.eql(u8, arg, "--target")) {
-            index += 1;
-            if (index >= args.len) return error.MissingValue;
-            options.target = args[index];
-        } else if (std.mem.eql(u8, arg, "--profile")) {
-            index += 1;
-            if (index >= args.len) return error.MissingValue;
-            options.profile = args[index];
-        } else if (std.mem.eql(u8, arg, "--kync")) {
-            index += 1;
-            if (index >= args.len) return error.MissingValue;
-            options.kync = args[index];
-        } else if (std.mem.eql(u8, arg, "--cc")) {
-            index += 1;
-            if (index >= args.len) return error.MissingValue;
-            options.cc = args[index];
-        } else if (std.mem.eql(u8, arg, "--zig")) {
-            index += 1;
-            if (index >= args.len) return error.MissingValue;
-            options.zig = args[index];
-        } else if (std.mem.eql(u8, arg, "--clean")) {
-            options.clean = true;
-        } else if (std.mem.eql(u8, arg, "--force")) {
-            options.force = true;
-        } else if (std.mem.eql(u8, arg, "--verbose")) {
-            options.verbose = true;
-        } else {
-            return error.UnknownOption;
-        }
+/// Which option a `cli.Spec.id` refers to.
+const Opt = enum(u16) {
+    file,
+    target,
+    profile,
+    kync,
+    cc,
+    zig,
+    clean,
+    force,
+    verbose,
+    help,
+    version,
+};
+
+const option_specs = [_]cli.Spec{
+    .{ .long = "file", .arity = .value, .id = @backingInt(Opt.file) },
+    .{ .long = "target", .arity = .value, .id = @backingInt(Opt.target) },
+    .{ .long = "profile", .arity = .value, .id = @backingInt(Opt.profile) },
+    .{ .long = "kync", .arity = .value, .id = @backingInt(Opt.kync) },
+    .{ .long = "cc", .arity = .value, .id = @backingInt(Opt.cc) },
+    .{ .long = "zig", .arity = .value, .id = @backingInt(Opt.zig) },
+    .{ .long = "clean", .arity = .flag, .id = @backingInt(Opt.clean) },
+    .{ .long = "force", .arity = .flag, .id = @backingInt(Opt.force) },
+    .{ .long = "verbose", .arity = .flag, .id = @backingInt(Opt.verbose) },
+    .{ .short = "h", .long = "help", .arity = .flag, .id = @backingInt(Opt.help) },
+    .{ .long = "version", .arity = .flag, .id = @backingInt(Opt.version) },
+};
+
+fn parseArgs(arena: std.mem.Allocator, args: []const []const u8) !?ParseResult {
+    const parsed = switch (try cli.parseWith(arena, args, &option_specs, .reject)) {
+        .parsed => |p| p,
+        .failure => |failure| {
+            var message: [256]u8 = undefined;
+            return .{ .failure = try arena.dupe(u8, failure.message(&message)) };
+        },
+    };
+
+    if (parsed.has(@backingInt(Opt.help))) return .{ .help = {} };
+    if (parsed.has(@backingInt(Opt.version))) return .{ .version = {} };
+
+    var options: Options = .{};
+    if (parsed.value(@backingInt(Opt.file))) |value| options.file = value;
+    if (parsed.value(@backingInt(Opt.target))) |value| options.target = value;
+    if (parsed.value(@backingInt(Opt.profile))) |value| options.profile = value;
+    if (parsed.value(@backingInt(Opt.kync))) |value| options.kync = value;
+    if (parsed.value(@backingInt(Opt.cc))) |value| options.cc = value;
+    if (parsed.value(@backingInt(Opt.zig))) |value| options.zig = value;
+    options.clean = parsed.has(@backingInt(Opt.clean));
+    options.force = parsed.has(@backingInt(Opt.force));
+    options.verbose = parsed.has(@backingInt(Opt.verbose));
+
+    if (parsed.positionals.len > 0) {
+        var message: [256]u8 = undefined;
+        return .{ .failure = try arena.dupe(u8, std.fmt.bufPrint(&message, "unexpected argument '{s}'; use --file <path> to name the build file", .{parsed.positionals[0]}) catch "unexpected argument") };
     }
     return .{ .options = options };
 }
