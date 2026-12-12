@@ -1,13 +1,13 @@
 # Kyn roadmap
 
-`v0.1.0-alpha.5` is the current principal release:
-https://github.com/Hardion-Labs/Kyn/releases/tag/v0.1.0-alpha.5
+`v0.1.0-alpha.6` is the current principal release:
+https://github.com/Hardion-Labs/Kyn/releases/tag/v0.1.0-alpha.6
 
 `v0.1.0-alpha.4` remains published and untouched. Subsequent work builds from
 the `alpha.5` toolchain. No `beta.1` artifact exists and no next version number
 is selected. Milestones below are directions, not release promises.
 
-## After `v0.1.0-alpha.5` — on `main`, unreleased
+## After `v0.1.0-alpha.6` — on `main`, unreleased
 
 - `kyn-build` hashes transitive quoted C headers, so editing a header rebuilds
   instead of silently leaving a stale binary.
@@ -49,7 +49,7 @@ is selected. Milestones below are directions, not release promises.
   emitted, and the same value was rejected as `E0440` when it appeared beside an
   already-typed `u128` operand.
 
-## v0.1.0-alpha.5 — published preview
+## v0.1.0-alpha.6 — published preview
 
 - Explicit code-generation targets: `kync --target <triple>` reaches the
   external assembler, which is what selects the machine code, and a target

@@ -24,7 +24,7 @@ const lexer_mod = compiler_frontend.lexer;
 const parser_mod = compiler_frontend.parser;
 const cli = compiler_frontend.cli;
 
-const version = "0.1.0-alpha.5";
+const version = "0.1.0-alpha.6";
 
 const Kind = enum {
     exe,

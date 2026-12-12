@@ -20,7 +20,7 @@ const std = @import("std");
 const elf = @import("elf.zig");
 const cli = @import("kyn_cli");
 
-const version = "0.1.0-alpha.5";
+const version = "0.1.0-alpha.6";
 
 const Command = enum {
     all,

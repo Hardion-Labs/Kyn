@@ -21,8 +21,8 @@
 
 ---
 
-> 🧪 **Status:** `v0.1.0-alpha.5` — *published preview, actively developed.*  
-> See the [release](https://github.com/Hardion-Labs/Kyn/releases/tag/v0.1.0-alpha.5).  
+> 🧪 **Status:** `v0.1.0-alpha.6` — *published preview, actively developed.*  
+> See the [release](https://github.com/Hardion-Labs/Kyn/releases/tag/v0.1.0-alpha.6).  
 > Features listed under [Current Limitations](#-current-limitations) are **not implemented**.
 
 </div>
@@ -81,12 +81,12 @@ Prebuilt toolchain archives are produced by [`packaging/make-dist.sh`](packaging
 
 ```bash
 # Linux
-tar -xzf kyn-0.1.0-alpha.5-linux-x86_64.tar.gz
-cd kyn-0.1.0-alpha.5-linux-x86_64 && ./install.sh   # /usr/local as root, else ~/.local
+tar -xzf kyn-0.1.0-alpha.6-linux-x86_64.tar.gz
+cd kyn-0.1.0-alpha.6-linux-x86_64 && ./install.sh   # /usr/local as root, else ~/.local
 
 # Windows (PowerShell)
-Expand-Archive kyn-0.1.0-alpha.5-windows-x86_64.zip -DestinationPath .
-cd kyn-0.1.0-alpha.5-windows-x86_64; .\install.ps1
+Expand-Archive kyn-0.1.0-alpha.6-windows-x86_64.zip -DestinationPath .
+cd kyn-0.1.0-alpha.6-windows-x86_64; .\install.ps1
 ```
 
 Both installers copy `kyn`, `kync`, `kyn-build` and `kyn-elf` to a `bin` directory, put it on
@@ -405,7 +405,7 @@ The integration suite covers:
 Release readiness can be audited without creating a tag or release:
 
 ```sh
-tools/release-check.sh 0.1.0-alpha.5 "$(git rev-parse HEAD)"
+tools/release-check.sh 0.1.0-alpha.6 "$(git rev-parse HEAD)"
 ```
 
 ---
@@ -430,21 +430,21 @@ build.zig            Builds the toolchain and wires test steps
 
 | Milestone | Status |
 |:---|:---|
-| `v0.1.0-alpha.5` — current principal preview | ✅ [Published](https://github.com/Hardion-Labs/Kyn/releases/tag/v0.1.0-alpha.5) |
+| `v0.1.0-alpha.6` — current principal preview | ✅ [Published](https://github.com/Hardion-Labs/Kyn/releases/tag/v0.1.0-alpha.6) |
 | `v0.1.0-alpha.4` — previous preview | ✅ [Published](https://github.com/Hardion-Labs/Kyn/releases/tag/v0.1.0-alpha.4) |
-| Explicit code-generation targets (`kync --target`) with the `E0473` ABI guard | ✅ Shipped in `v0.1.0-alpha.5` |
-| Variadic `extern` declarations with C default argument promotions | ✅ Shipped in `v0.1.0-alpha.5` |
+| Explicit code-generation targets (`kync --target`) with the `E0473` ABI guard | ✅ Shipped in `v0.1.0-alpha.6` |
+| Variadic `extern` declarations with C default argument promotions | ✅ Shipped in `v0.1.0-alpha.6` |
 | Variadic `export` definitions with context-typed `va_arg()` | ✅ Unreleased (this branch) |
-| First-class function values and indirect calls | ✅ Shipped in `v0.1.0-alpha.5` |
-| Pointer/integer/function-value casts in both directions | ✅ Shipped after `v0.1.0-alpha.5` |
-| `argc`/`argv` entry point, with its signature checked (`E0477`) | ✅ Shipped after `v0.1.0-alpha.5` |
-| Duplicate struct-initializer field rejected (`E0404`) | ✅ Shipped after `v0.1.0-alpha.5` |
-| `kyn-build` hashes transitive C headers | ✅ Shipped after `v0.1.0-alpha.5` |
-| `bool` ↔ float casts, and constant-cast folding | ✅ Shipped after `v0.1.0-alpha.5` |
-| Folded-constant signedness and `E0420` deduplication | ✅ Shipped after `v0.1.0-alpha.5` |
-| Swept safety-model and constant rules; §3.5 diagnostic corrected | ✅ Shipped after `v0.1.0-alpha.5` |
-| Exported globals (`export var`/`let`/`const`) with the `E0476` ABI guard | ✅ Shipped after `v0.1.0-alpha.5` |
-| `u128` constants above `i128`'s maximum in globals and comparisons | ✅ Shipped after `v0.1.0-alpha.5` |
+| First-class function values and indirect calls | ✅ Shipped in `v0.1.0-alpha.6` |
+| Pointer/integer/function-value casts in both directions | ✅ Shipped after `v0.1.0-alpha.6` |
+| `argc`/`argv` entry point, with its signature checked (`E0477`) | ✅ Shipped after `v0.1.0-alpha.6` |
+| Duplicate struct-initializer field rejected (`E0404`) | ✅ Shipped after `v0.1.0-alpha.6` |
+| `kyn-build` hashes transitive C headers | ✅ Shipped after `v0.1.0-alpha.6` |
+| `bool` ↔ float casts, and constant-cast folding | ✅ Shipped after `v0.1.0-alpha.6` |
+| Folded-constant signedness and `E0420` deduplication | ✅ Shipped after `v0.1.0-alpha.6` |
+| Swept safety-model and constant rules; §3.5 diagnostic corrected | ✅ Shipped after `v0.1.0-alpha.6` |
+| Exported globals (`export var`/`let`/`const`) with the `E0476` ABI guard | ✅ Shipped after `v0.1.0-alpha.6` |
+| `u128` constants above `i128`'s maximum in globals and comparisons | ✅ Shipped after `v0.1.0-alpha.6` |
 | Leaf-based System V classification (nested, pointer, narrow-slot, fixed-array and 16-byte integer members) | ✅ Shipped in `v0.1.0-alpha.4` |
 | Prebuilt release archives and installers (`packaging/`) | ✅ Shipped in `v0.1.0-alpha.4` |
 | 128-bit integer constants in the type checker and back end | ✅ Shipped in `v0.1.0-alpha.4` |
