@@ -38,6 +38,11 @@ not run.
     because `TmpDir.sub_path` is relative to `.zig-cache/tmp`, not to the
     current directory. The last one is now `tmp.dir.realPathFileAlloc`, and a
     test run leaves nothing behind.
+  - The `kyn inspect` integration check required `Type: EXEC` and failed on CI,
+    where the system clang links PIE and the artifact is `DYN`. Linking the same
+    object with `-pie` reproduces it; the check now asserts the report's
+    structure (artifact named, a type, a machine, a section table), which is what
+    the tool owns.
 - **Tests executed:**
   - `zig fmt --check build.zig compiler build-system tools` → clean.
   - `zig build test` → **188/188** (was 176: 165 compiler + 23 tool tests).

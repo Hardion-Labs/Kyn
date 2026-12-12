@@ -417,10 +417,19 @@ fi
 
 kyn_status=0
 kyn_inspect_out=$(cd "$kyn_project" && "$KYN" inspect 2>"$TMP/kyn-inspect.err") || kyn_status=$?
-if [ "$kyn_status" -eq 0 ] && printf '%s' "$kyn_inspect_out" | grep -q "^Type: EXEC"; then
+# The report must describe *the built artifact*, so the assertions are about
+# structure (a file line naming the artifact, a section table, a machine) and
+# not about the ELF `e_type`: a system clang linked the artifact as PIE on CI
+# and reported `DYN` where the local toolchain reported `EXEC`. Which of the two
+# the linker produces is the linker's decision, not this tool's.
+if [ "$kyn_status" -eq 0 ] \
+    && printf '%s' "$kyn_inspect_out" | grep -q "^File: .*build/entry/entry" \
+    && printf '%s' "$kyn_inspect_out" | grep -qE "^Type: (EXEC|DYN)" \
+    && printf '%s' "$kyn_inspect_out" | grep -q "^Machine: " \
+    && printf '%s' "$kyn_inspect_out" | grep -q "^\[Sections\]"; then
     ok "kyn inspect reports the built binary"
 else
-    bad "kyn inspect reports the built binary" "status=$kyn_status $(cat "$TMP/kyn-inspect.err")"
+    bad "kyn inspect reports the built binary" "status=$kyn_status out=$(printf '%s' "$kyn_inspect_out" | head -4) err=$(cat "$TMP/kyn-inspect.err")"
 fi
 
 # The project is found from a subdirectory, which is what makes the tool usable

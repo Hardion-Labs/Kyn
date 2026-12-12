@@ -3919,5 +3919,12 @@ the same help text as `build`. There was no way to create a project at all.
   is the answer: ask the directory for its own path instead of recomposing it.
   Rule: when a temporary-path test leaves files behind, print where the code
   *thinks* it is before changing the cleanup.
+- **CI found a fifth environment-coupled assertion, same class as §68.1.** The
+  `kyn inspect` check required `Type: EXEC`; on the CI runner the build produced
+  `DYN`, because a system clang links PIE by default while this sandbox's
+  `zig cc` does not. Verified directly: linking the *same* object with `-pie`
+  changes `EXEC` to `DYN`. The check now asserts what belongs to the tool — a
+  `File:` line naming the artifact, a `Type: EXEC|DYN`, a machine and a section
+  table — instead of what belongs to the linker.
 - **Next task:** the binary size analyzer (queue item 5) is still the next
   item; `kyn inspect` now gives it a natural home.
