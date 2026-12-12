@@ -3780,3 +3780,62 @@ printed the usage text without saying what was wrong. Neither had a test.
   foundation for the binary-size analyzer. The C representation for fallible
   signatures (item 2) still needs a measured Clang comparison first and is the
   larger of the two.
+
+## §68 — `kyn-elf`: the first inspection tool
+
+The toolchain could produce an object and an executable but nothing in the
+repository could say what was in them. The only ELF knowledge in the tree was
+one `od` call in the integration suite reading `e_machine` at offset 18.
+
+- **Shape:** `tools/elf.zig` is a library (header, section headers, symbols and
+  three totals) with 11 unit tests over a real 600-byte ELF64 fixture assembled
+  byte by byte; `tools/main.zig` is the `kyn-elf` command line with four views
+  (`all`, `header`, `sections`, `symbols`). The reader is a library because the
+  binary size analyzer needs the same model, and a `main` that parsed ELF inline
+  could not be reused without copying it.
+- **Refusals are named.** Not-ELF, ELF32, big-endian and out-of-range offsets
+  each produce a distinct error and a user-facing sentence saying what is wrong
+  with the *file*, not which internal error fired. Unknown `e_type`, machine and
+  section type keep their raw number instead of being hidden.
+- **The size summary must balance, and the first one did not.** My first version
+  summed section contents and the header table and printed that beside the file
+  size, where it came up 11 bytes short: inter-section alignment padding was
+  never counted. The integration test caught it. The summary now prints
+  `elf header + section contents + section headers + alignment and gaps` and the
+  invariant `file bytes = those four` is asserted against a real object. A size
+  report whose parts do not add up to the whole is worse than no report, because
+  it looks authoritative. `NOBITS` (`.bss`) stays a separate line: it has a size
+  and no file bytes, so folding it into either total would be wrong.
+- **A second real defect, found by trying the flag in a natural order.** The
+  command word was only recognised in `argv[1]`, so `kyn-elf -w symbols obj`
+  failed as "one file is expected" while `kyn-elf symbols obj` worked. It is now
+  recognised in any position, with two command words rejected explicitly, and
+  the equivalence of the two orders is asserted by `diff` in the suite.
+- **Two of my own slips, recorded again.** Both were in test expectations, not
+  in the parser: I predicted 32 bytes for a 33-byte string table, and I wrote
+  `e_machine` where I meant `e_type` (offset 16, not 18). Same rule as §60, §63
+  and §67: derive the expected value from the fixture — the test now computes
+  `text_bytes.len + 24 + strtab.len + shstrtab.len` itself.
+- **Wiring:** `build.zig` gains the `kyn-elf` artifact and a `tools/tests.zig`
+  test step, and one `kyn_cli` module is shared by `tools/main.zig` and the tool
+  tests so `compiler/cli.zig` exists once and no tool reaches into `compiler/`
+  by a relative path.
+- **The integration check was environment-coupled, and CI proved it.** My first
+  version asserted `.text` at section index 1, which held locally (9 sections)
+  and failed on the CI runner (8 sections, `.strtab` first, `.text` second,
+  because the system clang there lays the object out differently). Section order
+  and count are properties of the assembler, not of this tool, so that check was
+  testing the wrong thing. Rows are now identified by name and type, the
+  environment-independent invariant "the table prints exactly as many rows as the
+  header declares" was added, and both were verified against a hand-written
+  CI-shaped output before pushing. This is the mirror of the log's older
+  "generated values must be derived" rule: an *assertion* about a generated file
+  must not encode this machine's layout either.
+- **Gate:** `zig fmt --check` clean, `zig build test` **176/176** (was 165: 11
+  new `elf.zig` tests), integration **295/0** in Debug and ReleaseSafe (was 285:
+  a new `elf inspection` section with 10 checks), diagnostic-docs 163 codes, 29
+  documentation links, versions `0.1.0-alpha.5`.
+- **Next task:** the binary size analyzer (queue item 5) consumes exactly this
+  module: per-symbol and per-section attribution, and a comparison between two
+  objects so a change's cost is visible. Beyond that the queue's next
+  independent item is the benchmark harness.

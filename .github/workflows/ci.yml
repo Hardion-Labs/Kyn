@@ -40,7 +40,7 @@ jobs:
           ar --version | head -n 1
 
       - name: Check formatting
-        run: zig fmt --check build.zig compiler build-system
+        run: zig fmt --check build.zig compiler build-system tools
 
       - name: Build toolchain
         run: zig build

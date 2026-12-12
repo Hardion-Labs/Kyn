@@ -85,3 +85,20 @@ Consequence: a new option is one table entry plus a mapping line, and the two
 tools cannot drift apart in what they accept or in how they report a failure. A
 usage failure always names the offending argument; a raw Zig error name is never
 user-facing output.
+
+## AD-9 — Inspection tools are libraries plus a thin command line
+
+An inspection tool splits into a parser module (`tools/elf.zig`) that is pure
+library code with its own unit tests, and a `main` that formats what the parser
+returns. The reader never prints and the printer never parses.
+
+Consequence: the next tool that needs the same model — the binary size analyzer
+— imports the module instead of copying it. Tests for the parser run against a
+byte-exact fixture in `zig build test`, independent of the command line.
+
+A report of *totals* must have an accounting invariant, and that invariant must
+be asserted. `kyn-elf`'s summary prints the ELF header, section contents, the
+section header table and the leftover alignment, and the suite asserts that the
+four add up to the file. The first version of that summary silently omitted 11
+bytes of padding; a total that does not add up is worse than no total, because
+it reads as authoritative.
