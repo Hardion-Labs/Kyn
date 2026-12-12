@@ -23,6 +23,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--kync', required=True)
     parser.add_argument('--kyn-build', required=True)
+    parser.add_argument('--kyn', required=True)
     args = parser.parse_args()
 
     zon_version = read_version(ZON, re.compile(r'\.version\s*=\s*"([^"]+)"'))
@@ -38,6 +39,7 @@ def main() -> int:
     checks = [
         (args.kync, f'kync {zon_version}\n'),
         (args.kyn_build, f'kyn-build {zon_version}\n'),
+        (args.kyn, f'kyn {zon_version}\n'),
     ]
     for executable, expected_output in checks:
         result = subprocess.run(

@@ -6,6 +6,50 @@ not run.
 
 ---
 
+## 2026-12-11 — `kyn`: one command to create, build and run a project
+
+- **Area:** CLI and tooling.
+- **Item:** a Kyn-shaped entry point (`kyn build`, `kyn run`, `kyn help`, …)
+  replacing instructions that named `zig-out/bin/kync`, `emit-llvm` and
+  external tooling.
+- **What changed:** new `kyn` executable (`tools/kyn.zig`) plus a project module
+  (`tools/project.zig`). `kyn new/build/run/verify/inspect/clean/help` delegate
+  to `kyn-build`, `kync` and `kyn-elf`; `kyn.build` is found by searching
+  upwards; `check`/`emit-llvm`/`emit-obj` still pass through to `kync`.
+- **Files changed:**
+  - `tools/kyn.zig`, `tools/project.zig` — new.
+  - `build.zig` — `kyn` artifact.
+  - `compiler/main.zig`, `compiler/driver.zig`, `build-system/main.zig`,
+    `tools/main.zig` — `File.Writer.initStreaming` for stdout/stderr.
+  - `tests/integration/run.sh` — `kyn entry point` section, 14 checks.
+  - `packaging/make-dist.sh`, `tests/integration/check_versions.py`,
+    `tools/release-check.sh` — ship and verify the two new binaries.
+  - `docs/tools/kyn.md` (new), `README.md`, `docs/continuity.md` §69, AD-10.
+- **Defects found and fixed while running it:**
+  - `kyn <unknown>` exited 0.
+  - Redirected output was truncated mid-word because `File.Writer.init` is
+    positional and collides with a child's writes on a shared file offset;
+    fixed with `initStreaming` in every tool and by writing `kyn`'s own lines
+    only after a delegate exits. Reproduced first with a minimal program.
+  - Five of my own test-expectation slips, corrected by deriving the value
+    instead of guessing it: `argc` is 3 for `-- one two`; `kyn-build` prints its
+    progress on stdout; `[ -x ]` was checked in the wrong directory; and the
+    two temporary-directory tests put their projects in the repository root
+    because `TmpDir.sub_path` is relative to `.zig-cache/tmp`, not to the
+    current directory. The last one is now `tmp.dir.realPathFileAlloc`, and a
+    test run leaves nothing behind.
+- **Tests executed:**
+  - `zig fmt --check build.zig compiler build-system tools` → clean.
+  - `zig build test` → **188/188** (was 176: 165 compiler + 23 tool tests).
+  - `bash tests/integration/run.sh --no-build` → **310/0** (was 296),
+    Debug and ReleaseSafe.
+  - `check_diagnostic_docs.py` (163), `check_docs_links.py` (30),
+    `check_versions.py --kyn` → pass.
+  - Manual: full flow in `/tmp`, every failure path, output redirected to
+    files and to pipes, exit-status propagation, argument forwarding.
+
+---
+
 ## 2026-12-11 — `kyn-elf`, the first inspection tool
 
 - **Area:** CLI and tooling.

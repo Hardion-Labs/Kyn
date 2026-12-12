@@ -22,9 +22,12 @@ to more than one area. Correctness and diagnostics outrank features.
 ## Next
 
 5. Binary size analyzer on top of (4): per-symbol and per-section attribution.
+   `kyn inspect` is its natural home now that the entry point exists (§69).
 6. Benchmark harness: repeated timed runs with a stable report format.
-7. Project generator (`kync new`): a known-good skeleton for a single binary and
-   for a `kyn-build` project.
+7. **Project generator — done** (§69): `kyn new` writes a `kyn.build` and
+   `src/main.kyn` that `kyn-build` accepts and `kyn run` executes. This arrived
+   earlier than planned because it was the request that made the toolchain
+   usable; scaffolding C and Zig sources is still not implemented.
 8. Minimal freestanding `std` primitives — only after the target matrix exists.
 
 ## Blocked

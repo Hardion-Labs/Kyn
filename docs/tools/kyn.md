@@ -1,0 +1,185 @@
+# `kyn` — the project entry point
+
+`kyn` is the command a Kyn user types. It answers "how do I start, build and
+run a Kyn project" without mentioning build-tree paths, `emit-llvm` or any
+external tool.
+
+```bash
+kyn new hello        # create ./hello with kyn.build and src/main.kyn
+cd hello
+kyn build            # build the project
+kyn run              # build and run it
+kyn verify           # type-check every listed source
+kyn inspect          # sections, symbols and sizes of the binary
+kyn clean            # remove build/
+kyn help             # everything, with `kyn help all` for the full list
+```
+
+## 1. Why it exists
+
+The toolchain already had `kync` (compile one file) and `kyn-build` (build a
+project from `kyn.build`). Neither was the way in. The documented path was
+
+```bash
+./zig-out/bin/kync build examples/hello.kyn -o /tmp/kyn-hello
+```
+
+which names a directory inside the build tree and puts `emit-llvm` next to
+`build` in the same help text, as if emitting LLVM IR were something a Kyn
+programmer does on a normal day. There was also no way at all to create a
+project: `examples/hybrid` existed, and a new user was expected to reproduce it
+by hand.
+
+`kyn` fixes that, and it is deliberately thin. It contains no compilation logic,
+no argument translation that changes meaning, and no second definition of any
+behaviour. Each command finds the tool that already implements the behaviour and
+runs it:
+
+| `kyn` command | Delegates to |
+|:---|:---|
+| `new` | `kyn` itself — writes the two template files |
+| `build` | `kyn-build` |
+| `run` | `kyn-build`, then the built program |
+| `verify` | `kync check`, once per listed source |
+| `inspect` | `kyn-elf` |
+| `clean` | `kyn` itself — removes `build/` |
+| `check`, `emit-llvm`, `emit-obj` | `kync`, unchanged |
+
+The compiler commands stay reachable because the build system itself calls them
+and because a single-file diagnostic view is sometimes exactly what is wanted.
+Hiding them would not remove them; it would only make them undiscoverable.
+
+## 2. Finding the project
+
+`kyn.build` is searched for in the current directory and each parent, up to 64
+levels. That is what makes `kyn run` usable from `src/` or from an editor's
+working directory.
+
+An explicit `--file` is different: it is used exactly as given and never
+searched for, so pointing at a missing file reports *that*, instead of silently
+finding a different project further up the tree and building the wrong thing.
+
+Outside a project the message says how to start one rather than surfacing a
+filesystem error:
+
+```
+$ kyn build
+kyn: no kyn.build here or in any parent directory
+
+Run `kyn new <name>` to create a project.
+```
+
+## 3. `kyn new` output
+
+```
+$ kyn new hello
+  created /work/hello/kyn.build
+  created /work/hello/src/main.kyn
+
+Next:
+  cd hello
+  kyn run
+```
+
+The generated `kyn.build` is ordinary, and it is the format `kyn-build` already
+accepts:
+
+```
+// Build file for the "hello" project.
+
+project "hello"
+
+target "hello" {
+    kind: "exe"
+    sources: ["src/main.kyn"]
+    profile: "safe"
+}
+```
+
+Running `kyn new` again keeps existing files and says so; `--overwrite`
+replaces them. A name is validated as a plain identifier (letters, digits, `_`
+and `-`, not starting with `-` or `.`) so that the generated build file is
+always expressible in the format and a name can never be re-read as an option.
+
+## 4. Delegation rules
+
+- **Resolution.** The delegate is looked up next to the `kyn` binary, so an
+  unpacked or installed prefix works without touching `PATH`; otherwise the bare
+  name is used and the operating system's `PATH` lookup applies. `KYNC`,
+  `KYN_BUILD` and `KYN_ELF` override it.
+- **Streams are inherited, never captured.** The program, `kyn-build` and
+  `kync` write to the descriptors `kyn` itself holds. `kyn run -- args` therefore
+  behaves exactly like running the binary, and `kyn build > log` writes the whole
+  log.
+- **Exit status is the delegate's.** `kyn run` exits with the program's status,
+  `kyn build` with `kyn-build`'s, `kyn check` with `kync`'s. Usage errors are
+  `2`; a failed check or build is not remapped.
+- **Nothing is printed before a delegate runs.** See §5: it is not a style
+  preference, it is what makes redirected output correct.
+
+## 5. Two defects found by running it
+
+Both were found by executing the tool, and both would have shipped:
+
+**1. An unknown command silently succeeded.** `kyn frobnicate` exited 0,
+because a first word that is not a command fell through to the positional list.
+A typo must never be the one case that succeeds. It is now a usage error:
+`kyn: unknown command 'frobnicate'`, exit `2`.
+
+**2. Redirected output was corrupted.** `kyn build > log` wrote
+
+```
+  entry2: buildi
+```
+
+— the delegate's line cut off mid-word. The cause is the `File.Writer` mode in
+this Zig: `Writer.init` is *positional*, it writes with `pwrite` at its own
+tracked offset instead of advancing the shared file offset. On a terminal the
+offset is ignored, so the bug is invisible; on a redirected file, a parent and a
+child each writing with their own offset overwrite each other. Two changes fixed
+it:
+
+- the toolchain's writers were switched to `initStreaming` (compiler, build
+  system and both other tools), because `stdout` and `stderr` are streams and
+  are shared with child processes;
+- `kyn` writes its own lines *after* a delegate exits, never before.
+
+The second change is what `kyn` can do from its side; the first is a fix to the
+tools themselves, and it is what makes `tool-a > f; tool-b >> f` correct rather
+than corrupting.
+
+## 6. Layout and tests
+
+| Path | Contents |
+|:---|:---|
+| `tools/kyn.zig` | The command line, delegation and project commands. |
+| `tools/project.zig` | Finding, reading and creating projects: 11 unit tests. |
+
+**Unit (`tools/project.zig`, 11 tests, part of `zig build test`).** Project name
+and every target name; comments after a name (and `#` inside a name); keyword
+matching on word boundaries so `projects` is not `project`; refusal of a file
+with no name, no targets or an unquoted name; name validation; the source list
+(only `sources`, never `c_sources`/`zig_sources`); the template round-trips
+through the reader and lists exactly one source; creation writes both files and
+reports them, and a second run keeps them; finding walks upwards, finds nothing
+at the root, and never searches for an explicit `--file`.
+
+**Integration (`tests/integration/run.sh`, section `kyn entry point`, 14
+checks).** Drives the real tools exactly as a user would, in a temporary
+directory: create, build (artifact exists and both streams are checked), run,
+exit-status propagation (`return 7` → `kyn run` exits 7), argument forwarding
+(`argc=3` for two arguments), verify, inspect, finding the project from `src/`,
+clean (removes `build/` only), unknown command (exit 2), invalid project name
+(exit 2), the no-project message, the compiler diagnostic on a broken source,
+and `kyn check` still passing through to `kync`.
+
+## 7. Limitations
+
+- No dependency resolution, no lockfile, no package fetching.
+- `kyn run` runs the first target's artifact when `--target` is omitted; a
+  project with several `exe` targets needs `--target`.
+- `verify` checks the files listed in `sources`; it does not discover sources by
+  scanning the tree.
+- `kyn new` writes one `exe` target. C and Zig sources are supported by
+  `kyn-build` but are not scaffolded.
+- No `kyn add`/`kyn remove`; the build file is edited by hand.

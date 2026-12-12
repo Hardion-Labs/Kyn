@@ -91,7 +91,7 @@ pub fn main(init: std.process.Init) !u8 {
     const args = try init.minimal.args.toSlice(arena);
 
     var stdout_buffer: [8192]u8 = undefined;
-    var stdout_file: std.Io.File.Writer = .init(.stdout(), io, &stdout_buffer);
+    var stdout_file: std.Io.File.Writer = .initStreaming(.stdout(), io, &stdout_buffer);
     const out = &stdout_file.interface;
 
     const parsed = parseArgs(arena, args) catch |err| {

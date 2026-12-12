@@ -89,10 +89,10 @@ pub fn main(init: std.process.Init) !u8 {
     const args = try init.minimal.args.toSlice(arena);
 
     var stdout_buffer: [16384]u8 = undefined;
-    var stdout: std.Io.File.Writer = .init(.stdout(), io, &stdout_buffer);
+    var stdout: std.Io.File.Writer = .initStreaming(.stdout(), io, &stdout_buffer);
     const out = &stdout.interface;
     var stderr_buffer: [1024]u8 = undefined;
-    var stderr: std.Io.File.Writer = .init(.stderr(), io, &stderr_buffer);
+    var stderr: std.Io.File.Writer = .initStreaming(.stderr(), io, &stderr_buffer);
     const err = &stderr.interface;
 
     // The command word is optional and recognised in *any* position, so

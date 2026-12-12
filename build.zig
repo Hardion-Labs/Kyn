@@ -49,6 +49,20 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(elf_tool);
 
+    // `kyn` is the user-facing entry point. It owns no compilation logic: it
+    // resolves the sibling tools and delegates, so an installed prefix needs
+    // only these four binaries and there is one implementation per behaviour.
+    const kyn_tool = b.addExecutable(.{
+        .name = "kyn",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/kyn.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "kyn_cli", .module = cli_module }},
+        }),
+    });
+    b.installArtifact(kyn_tool);
+
     // The tool library and the shared option parser are also tested on their
     // own: `tools/elf.zig` and `compiler/cli.zig` are library code with no
     // `main`, so without this step their unit tests would only run when a

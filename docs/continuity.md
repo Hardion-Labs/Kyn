@@ -3860,3 +3860,64 @@ one `od` call in the integration suite reading `e_machine` at offset 18.
   **a test that asserts a property of a generated file must not encode this
   machine's layout either.** Identify rows by name and type; assert the tool's
   own invariants (counts agree, totals add up), not the assembler's choices.
+
+## §69 — one command to enter Kyn: `kyn new/build/run/verify/inspect/clean`
+
+The toolchain had `kync` and `kyn-build`, and neither was the way in: the
+documented command names a path inside the build tree and offers `emit-llvm` in
+the same help text as `build`. There was no way to create a project at all.
+
+- **Shape:** `tools/kyn.zig` (command line + delegation) and
+  `tools/project.zig` (find, read, create: 11 unit tests). `kyn build` runs
+  `kyn-build`; `kyn run` runs `kyn-build` then the artifact; `kyn verify` runs
+  `kync check` per listed source; `kyn inspect` runs `kyn-elf`; `kyn new` writes
+  `kyn.build` and `src/main.kyn` from a template that is tested to round-trip
+  through the reader. `check`/`emit-llvm`/`emit-obj` still pass through to
+  `kync`, listed under `kyn help all`: a diagnostic command a compiler has is
+  not removed by hiding it from help, only made undiscoverable.
+- **No second implementation.** The delegate is resolved next to the `kyn`
+  binary (`KYNC`/`KYN_BUILD`/`KYN_ELF` override), streams are inherited rather
+  than captured, and the exit status is the delegate's. The friendly surface has
+  no semantics of its own to drift from the tools.
+- **Defect 1: an unknown command succeeded.** `kyn frobnicate` exited 0, because
+  a non-command first word fell through to the positionals. A typo must never be
+  the one case that succeeds; it is now a usage error with exit 2.
+- **Defect 2, and the important one: redirected output was corrupted.**
+  `kyn build > log` wrote `  entry2: buildi` — the delegate's line truncated
+  mid-word. The cause is not buffering order: `std.Io.File.Writer.init` in Zig
+  0.17 is *positional*, writing with `pwrite` at its own tracked offset while
+  the child advances the shared file offset, so the two overwrite each other.
+  On a terminal the offset is ignored, which is why it only appeared on
+  redirection. Fixed at two levels: the compiler, the build system and both
+  tools now use `initStreaming` for stdout/stderr (they are streams, shared with
+  children), and `kyn` writes its own lines only after a delegate exits. Proven
+  with a minimal reproducer before touching the code: a child using positional
+  writes erases its parent's earlier line when both are redirected to the same
+  file. This also fixes plain shell use such as `kync build x > f` followed by
+  appending another tool's output.
+- **Three of my own test-expectation slips, same class as §60/§63/§68:** the
+  `argc` of a program launched as `-- one two` is 3, not 4; `kyn-build` writes
+  its progress on stdout while I first asserted its stderr; and `[ -x ]` was
+  checked on a path built from the wrong directory. Every expected value is now
+  derived from the invocation or printed by the tool on failure.
+- **Wiring:** `build.zig` adds the `kyn` artifact; `packaging/make-dist.sh`
+  stages four binaries instead of two and verifies each with `--version`;
+  `check_versions.py` takes `--kyn` and is called with it from both the suite
+  and `release-check.sh`, so the new binary cannot ship with a stale version.
+- **Gate:** `zig fmt --check build.zig compiler build-system tools` clean,
+  `zig build test` **188/188** (was 176: 165 compiler + 23 tool tests), integration **310/0** (was 296) with a
+  new `kyn entry point` section of 14 checks, 163 diagnostic codes, 30
+  documentation links, versions `0.1.0-alpha.5`.
+- **A fourth slip, this one mine in the tests and worth recording:** the two
+  temporary-directory tests resolved `TmpDir.sub_path` against the *current
+  directory* to get an absolute path. `sub_path` is relative to
+  `.zig-cache/tmp`, so every run created `<repo>/<random>/demo` in the
+  repository root and left it there. Chasing it took several wrong guesses
+  (cleanup ordering, a second defer, a closed descriptor) before printing the
+  actual error showed nothing, because the deletion was correct — the directory
+  being deleted was not the one being written to. `tmp.dir.realPathFileAlloc`
+  is the answer: ask the directory for its own path instead of recomposing it.
+  Rule: when a temporary-path test leaves files behind, print where the code
+  *thinks* it is before changing the cleanup.
+- **Next task:** the binary size analyzer (queue item 5) is still the next
+  item; `kyn inspect` now gives it a natural home.

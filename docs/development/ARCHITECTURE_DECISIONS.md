@@ -102,3 +102,21 @@ section header table and the leftover alignment, and the suite asserts that the
 four add up to the file. The first version of that summary silently omitted 11
 bytes of padding; a total that does not add up is worse than no total, because
 it reads as authoritative.
+
+## AD-10 — One entry point that delegates; no second implementation
+
+A user-facing command may *compose* the tools but must not reimplement them.
+`kyn` owns exactly two behaviours of its own (creating a project, removing
+`build/`); everything else is delegated to the binary that already implements
+it, resolved as a sibling of `kyn` and overridable by an environment variable.
+
+Consequences:
+
+- Streams are inherited, never captured and re-emitted. The delegate's output is
+  the user's output, in the right order, in every redirection.
+- The exit status is the delegate's. `kyn run` returns the program's status.
+- Writers on `stdout`/`stderr` use `initStreaming`. These are streams shared
+  with children; the positional mode's private offset is wrong for them, and it
+  silently corrupts output whenever two processes write to the same redirected
+  file.
+- A command word that is not recognised is a usage error, never a positional.

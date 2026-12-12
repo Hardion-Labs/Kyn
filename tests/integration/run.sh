@@ -13,6 +13,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 KYNC=${KYNC:-"$ROOT/zig-out/bin/kync"}
 KYNBUILD=${KYNBUILD:-"$ROOT/zig-out/bin/kyn-build"}
 KYNELF=${KYNELF:-"$ROOT/zig-out/bin/kyn-elf"}
+KYN=${KYN:-"$ROOT/zig-out/bin/kyn"}
 PROFILE=${PROFILE:-safe}
 BUILD=1
 
@@ -24,6 +25,7 @@ Options:
   --kync <path>      Compiler under test (default: zig-out/bin/kync)
   --kyn-build <path> Build tool under test (default: zig-out/bin/kyn-build)
   --kyn-elf <path>   ELF inspection tool under test (default: zig-out/bin/kyn-elf)
+  --kyn <path>       Friendly entry point under test (default: zig-out/bin/kyn)
   --profile <name>   Profile used for positive cases (default: safe)
   --no-build         Do not build the toolchain when binaries are missing
   -h, --help         Show this help
@@ -208,7 +210,7 @@ fi
 
 echo "tool metadata"
 
-if "${PYTHON:-python3}" "$ROOT/tests/integration/check_versions.py" --kync "$KYNC" --kyn-build "$KYNBUILD" >"$TMP/tool-metadata.log" 2>&1; then
+if "${PYTHON:-python3}" "$ROOT/tests/integration/check_versions.py" --kync "$KYNC" --kyn-build "$KYNBUILD" --kyn "$KYN" >"$TMP/tool-metadata.log" 2>&1; then
     ok "version metadata consistent"
 else
     bad "version metadata consistent" "$(cat "$TMP/tool-metadata.log")"
@@ -335,6 +337,156 @@ if [ "$elf_status" -eq 1 ] && grep -q "FileNotFound" "$TMP/elf-missing.err"; the
     ok "elf reports an unreadable file"
 else
     bad "elf reports an unreadable file: expected exit 1" "$(cat "$TMP/elf-missing.err")"
+fi
+
+echo "kyn entry point"
+
+# `kyn` is the documented way in, so the suite drives it the way a user does:
+# create a project, build it, run it, check it, inspect it, clean it. Every step
+# asserts on real output from the real tools, and the project lives in $TMP so
+# nothing is written into the repository.
+kyn_project="$TMP/entry"
+kyn_status=0
+(
+    cd "$TMP" && "$KYN" new entry >"$TMP/kyn-new.out" 2>"$TMP/kyn-new.err"
+) || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] \
+    && [ -f "$kyn_project/kyn.build" ] \
+    && [ -f "$kyn_project/src/main.kyn" ] \
+    && grep -q 'project "entry"' "$kyn_project/kyn.build"; then
+    ok "kyn new creates a buildable project"
+else
+    bad "kyn new creates a buildable project" "status=$kyn_status $(cat "$TMP/kyn-new.err")"
+fi
+
+# The generated build file must be accepted by kyn-build itself: a template that
+# only its own reader understands would be worthless.
+kyn_status=0
+(cd "$kyn_project" && "$KYN" build >"$TMP/kyn-build.out" 2>"$TMP/kyn-build.err") || kyn_status=$?
+# `kyn-build` writes its per-target progress on stderr and `kyn` writes its own
+# guidance on stdout, so both streams are checked -- asserting the artifact and
+# one line from each is what proves the delegation actually ran.
+if [ "$kyn_status" -eq 0 ] && [ -x "$kyn_project/build/entry/entry" ] \
+    && cat "$TMP/kyn-build.out" "$TMP/kyn-build.err" | grep -q "entry: building" \
+    && grep -q "kyn run" "$TMP/kyn-build.out"; then
+    ok "kyn build builds the generated project"
+else
+    bad "kyn build builds the generated project" "status=$kyn_status out=$(cat "$TMP/kyn-build.out") err=$(cat "$TMP/kyn-build.err")"
+fi
+
+kyn_status=0
+kyn_run_out=$(cd "$kyn_project" && "$KYN" run 2>"$TMP/kyn-run.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] && printf '%s' "$kyn_run_out" | grep -q "Hello from Kyn!"; then
+    ok "kyn run runs the project"
+else
+    bad "kyn run runs the project" "status=$kyn_status $kyn_run_out $(cat "$TMP/kyn-run.err")"
+fi
+
+# The exit status must be the program's, not the wrapper's: a project that
+# returns 7 must make `kyn run` exit 7.
+printf 'extern fn puts(s: *const u8) i32;\n\nfn main() i32 {\n    puts("seven");\n    return 7;\n}\n' \
+    >"$kyn_project/src/main.kyn"
+kyn_status=0
+(cd "$kyn_project" && "$KYN" run >/dev/null 2>&1) || kyn_status=$?
+if [ "$kyn_status" -eq 7 ]; then
+    ok "kyn run propagates the program exit status"
+else
+    bad "kyn run propagates the program exit status: expected 7" "got $kyn_status"
+fi
+
+# Arguments after `--` belong to the program and must arrive unmangled.
+printf 'extern fn printf(fmt: *const u8, ...) i32;\n\nfn main(argc: i32, argv: **u8) i32 {\n    printf("argc=%%d\\n", argc);\n    return 0;\n}\n' \
+    >"$kyn_project/src/main.kyn"
+kyn_status=0
+kyn_args_out=$(cd "$kyn_project" && "$KYN" run -- one two 2>"$TMP/kyn-args.err") || kyn_status=$?
+# `one` and `two` follow the program name, so the program sees argc == 3. The
+# expected value is derived from the invocation above, not from an assumption.
+if [ "$kyn_status" -eq 0 ] && printf '%s' "$kyn_args_out" | grep -q "argc=3"; then
+    ok "kyn run forwards program arguments"
+else
+    bad "kyn run forwards program arguments" "status=$kyn_status $kyn_args_out $(cat "$TMP/kyn-args.err")"
+fi
+
+kyn_status=0
+kyn_verify_out=$(cd "$kyn_project" && "$KYN" verify 2>"$TMP/kyn-verify.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] && printf '%s' "$kyn_verify_out" | grep -q "ok src/main.kyn"; then
+    ok "kyn verify checks every listed source"
+else
+    bad "kyn verify checks every listed source" "status=$kyn_status $kyn_verify_out"
+fi
+
+kyn_status=0
+kyn_inspect_out=$(cd "$kyn_project" && "$KYN" inspect 2>"$TMP/kyn-inspect.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] && printf '%s' "$kyn_inspect_out" | grep -q "^Type: EXEC"; then
+    ok "kyn inspect reports the built binary"
+else
+    bad "kyn inspect reports the built binary" "status=$kyn_status $(cat "$TMP/kyn-inspect.err")"
+fi
+
+# The project is found from a subdirectory, which is what makes the tool usable
+# inside an editor or a nested shell.
+kyn_status=0
+(cd "$kyn_project/src" && "$KYN" verify >/dev/null 2>&1) || kyn_status=$?
+if [ "$kyn_status" -eq 0 ]; then
+    ok "kyn finds the project from a subdirectory"
+else
+    bad "kyn finds the project from a subdirectory" "status=$kyn_status"
+fi
+
+kyn_status=0
+(cd "$kyn_project" && "$KYN" clean >/dev/null 2>&1) || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] && [ ! -d "$kyn_project/build" ] && [ -f "$kyn_project/kyn.build" ]; then
+    ok "kyn clean removes only the build directory"
+else
+    bad "kyn clean removes only the build directory" "status=$kyn_status"
+fi
+
+# Usage errors are their own class: exit 2, and the message names the problem.
+kyn_status=0
+"$KYN" frobnicate >/dev/null 2>"$TMP/kyn-cmd.err" || kyn_status=$?
+if [ "$kyn_status" -eq 2 ] && grep -q "unknown command 'frobnicate'" "$TMP/kyn-cmd.err"; then
+    ok "kyn rejects an unknown command"
+else
+    bad "kyn rejects an unknown command: expected exit 2" "status=$kyn_status $(cat "$TMP/kyn-cmd.err")"
+fi
+
+kyn_status=0
+"$KYN" new "bad name" >/dev/null 2>"$TMP/kyn-name.err" || kyn_status=$?
+if [ "$kyn_status" -eq 2 ] && grep -q "invalid project name" "$TMP/kyn-name.err"; then
+    ok "kyn rejects an invalid project name"
+else
+    bad "kyn rejects an invalid project name: expected exit 2" "status=$kyn_status $(cat "$TMP/kyn-name.err")"
+fi
+
+# Outside a project there is nothing to build, and the message says how to
+# create one rather than failing with a filesystem error.
+kyn_status=0
+(cd "$TMP" && "$KYN" build >/dev/null 2>"$TMP/kyn-noproj.err") || kyn_status=$?
+if [ "$kyn_status" -eq 2 ] && grep -q "kyn new" "$TMP/kyn-noproj.err"; then
+    ok "kyn explains how to start outside a project"
+else
+    bad "kyn explains how to start outside a project" "status=$kyn_status $(cat "$TMP/kyn-noproj.err")"
+fi
+
+# A broken source must fail `verify` with the compiler's own diagnostic, not a
+# generic message: the whole point of the command is the type check.
+printf 'fn main() i32 {\n    return nope;\n}\n' >"$kyn_project/src/main.kyn"
+kyn_status=0
+(cd "$kyn_project" && "$KYN" verify >"$TMP/kyn-bad.out" 2>&1) || kyn_status=$?
+if [ "$kyn_status" -eq 1 ] && grep -q "E0427" "$TMP/kyn-bad.out"; then
+    ok "kyn verify reports the compiler diagnostic"
+else
+    bad "kyn verify reports the compiler diagnostic" "status=$kyn_status $(cat "$TMP/kyn-bad.out")"
+fi
+
+# `kyn` must not have quietly become a second compiler: the low-level commands
+# are still the same commands, with the same exit codes.
+kyn_status=0
+"$KYN" check "$ROOT/tests/integration/cases/hello.kyn" >"$TMP/kyn-check.out" 2>&1 || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] && grep -q "^ok:" "$TMP/kyn-check.out" && "$KYN" --version | grep -q "^kyn 0"; then
+    ok "kyn passes check through to the compiler"
+else
+    bad "kyn passes check through to the compiler" "status=$kyn_status $(cat "$TMP/kyn-check.out")"
 fi
 
 echo "command line"

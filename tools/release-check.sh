@@ -169,7 +169,7 @@ if git clone --quiet --no-local --single-branch --branch main "$ROOT" "$TMP/repo
         bad "unit/regression tests pass"
     fi
 
-    if python3 tests/integration/check_versions.py --kync zig-out/bin/kync --kyn-build zig-out/bin/kyn-build >/dev/null 2>&1; then
+    if python3 tests/integration/check_versions.py --kync zig-out/bin/kync --kyn-build zig-out/bin/kyn-build --kyn zig-out/bin/kyn >/dev/null 2>&1; then
         ok "version metadata matches installed tools"
     else
         bad "version metadata matches installed tools"

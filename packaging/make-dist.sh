@@ -68,14 +68,14 @@ trap 'rm -rf "$STAGE"' EXIT
 echo
 echo "== building x86_64-linux-gnu (ReleaseSafe)"
 "$ZIG" build -Dtarget=x86_64-linux-gnu -Doptimize=ReleaseSafe --prefix "$STAGE/linux"
-for tool in kync kyn-build; do
+for tool in kync kyn-build kyn-elf kyn; do
     [ -x "$STAGE/linux/bin/$tool" ] || { echo "error: missing $STAGE/linux/bin/$tool" >&2; exit 1; }
 done
 
 echo
 echo "== building x86_64-windows (ReleaseSafe)"
 "$ZIG" build -Dtarget=x86_64-windows -Doptimize=ReleaseSafe --prefix "$STAGE/windows"
-for tool in kync.exe kyn-build.exe; do
+for tool in kync.exe kyn-build.exe kyn-elf.exe kyn.exe; do
     [ -f "$STAGE/windows/bin/$tool" ] || { echo "error: missing $STAGE/windows/bin/$tool" >&2; exit 1; }
 done
 
@@ -86,13 +86,16 @@ LINUX_DIR="$PKG/$NAME_LINUX"
 WINDOWS_DIR="$PKG/$NAME_WINDOWS"
 mkdir -p "$LINUX_DIR/bin" "$WINDOWS_DIR/bin"
 
-cp "$STAGE/linux/bin/kync" "$STAGE/linux/bin/kyn-build" "$LINUX_DIR/bin/"
-chmod 755 "$LINUX_DIR/bin/kync" "$LINUX_DIR/bin/kyn-build"
+cp "$STAGE/linux/bin/kync" "$STAGE/linux/bin/kyn-build" \
+   "$STAGE/linux/bin/kyn-elf" "$STAGE/linux/bin/kyn" "$LINUX_DIR/bin/"
+chmod 755 "$LINUX_DIR/bin/kync" "$LINUX_DIR/bin/kyn-build" \
+         "$LINUX_DIR/bin/kyn-elf" "$LINUX_DIR/bin/kyn"
 cp LICENSE packaging/INSTALL.md packaging/install.sh "$LINUX_DIR/"
 chmod 755 "$LINUX_DIR/install.sh"
 
 # Ship only the .exe binaries (not the .pdb debug symbols).
-cp "$STAGE/windows/bin/kync.exe" "$STAGE/windows/bin/kyn-build.exe" "$WINDOWS_DIR/bin/"
+cp "$STAGE/windows/bin/kync.exe" "$STAGE/windows/bin/kyn-build.exe" \
+   "$STAGE/windows/bin/kyn-elf.exe" "$STAGE/windows/bin/kyn.exe" "$WINDOWS_DIR/bin/"
 cp LICENSE packaging/INSTALL.md packaging/install.sh packaging/install.ps1 packaging/install.bat "$WINDOWS_DIR/"
 
 mkdir -p "$DIST"
@@ -118,6 +121,8 @@ tar -xzf "$DIST/$NAME_LINUX.tar.gz" -C "$VERIFY"
 "$VERIFY/$NAME_LINUX/install.sh" --prefix "$VERIFY/prefix"
 "$VERIFY/prefix/bin/kync" --version
 "$VERIFY/prefix/bin/kyn-build" --version
+"$VERIFY/prefix/bin/kyn-elf" --version
+"$VERIFY/prefix/bin/kyn" --version
 
 # Smoke test: compile and run an example with the *installed* compiler.
 CC_BIN=${CC:-$(command -v clang || true)}
@@ -136,7 +141,7 @@ fi
 echo
 echo "== verifying windows archive (structure, PE magic)"
 unzip -l "$DIST/$NAME_WINDOWS.zip"
-for tool in kync.exe kyn-build.exe; do
+for tool in kync.exe kyn-build.exe kyn-elf.exe kyn.exe; do
     magic=$(unzip -p "$DIST/$NAME_WINDOWS.zip" "$NAME_WINDOWS/bin/$tool" | head -c 2)
     if [ "$magic" != "MZ" ]; then
         echo "error: $tool is not a PE binary (bad magic)" >&2
