@@ -90,10 +90,10 @@ Both archives can be installed by hand: copy `bin/kyn` (`kyn.exe`), `bin/kync`
 ## Verify
 
 ```sh
-kyn --version         # kyn 0.1.0-alpha.5
-kync --version        # kync 0.1.0-alpha.5
-kyn-build --version   # kyn-build 0.1.0-alpha.5
-kyn-elf --version     # kyn-elf 0.1.0-alpha.5
+kyn --version         # kyn 0.1.0-alpha.6
+kync --version        # kync 0.1.0-alpha.6
+kyn-build --version   # kyn-build 0.1.0-alpha.6
+kyn-elf --version     # kyn-elf 0.1.0-alpha.6
 ```
 
 ## Notes

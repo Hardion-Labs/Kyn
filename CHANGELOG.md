@@ -6,10 +6,37 @@ promised between alpha releases.
 
 ## [Unreleased]
 
+Nothing yet. The work described below shipped as `0.1.0-alpha.6`.
+
+## [0.1.0-alpha.6] - 2026-12-12
+
 Exported globals, the callee side of variadics, the aggregate extensions
 (unions, packed structs, bitfields, explicit alignment, anonymous members), the
 `match` statement, and three representation fixes (two constants and the
-signed-division minimum).
+signed-division minimum) -- plus explicit error handling with error-only
+cleanup, one shared option parser, ELF inspection, and the `kyn` entry point.
+
+### Tooling
+
+- **`kyn`**, the entry point: `kyn new/build/run/verify/inspect/clean/help`.
+  It delegates to `kyn-build`, `kync` and `kyn-elf` rather than reimplementing
+  them, inherits their streams and returns their exit status; `kyn.build` is
+  found by searching upwards, so it works from any directory in a project.
+  Requires clang on `PATH`, as `kync build` already did.
+- **`kyn-elf`** reads an ELF64 object or executable without `readelf` or
+  `objdump`, and reports a size summary in which every byte of the file is
+  accounted for (`elf header + section contents + section headers + alignment`).
+- **`kync` and `kyn-build` share one option parser**, so both accept and reject
+  arguments identically and a usage failure names the offending argument.
+- **Release archives install four binaries** (`kyn`, `kync`, `kyn-build`,
+  `kyn-elf`) and the installers verify each one.
+
+### Fixed
+
+- `stdout`/`stderr` writers now stream instead of seeking to their own offset.
+  The positional mode collided with a child process writing to the same
+  redirected file, which truncated output mid-word; the compiler, the build
+  system and both tools are affected.
 
 ### Added
 

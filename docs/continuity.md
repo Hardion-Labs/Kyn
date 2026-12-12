@@ -3949,3 +3949,40 @@ the same help text as `build`. There was no way to create a project at all.
   binary must not encode the local toolchain's layout *or its linking style*.**
   Both times the failing check had passed locally, and both times the fix was to
   assert the tool's own guarantee instead of the environment's output.
+
+## §70 — promotion of `review` to `main` and the `0.1.0-alpha.6` release
+
+The user asked to merge `review` into `main` and publish an alpha release. Three
+facts had to be established before acting, and two of them changed the plan.
+
+- **`review` contained all of `main`** (25 commits ahead, 0 behind), so the
+  promotion was a fast-forward through PR #85, merged as `bf978c8`. Nothing was
+  discarded and no conflict needed interpreting.
+- **`v0.1.0-alpha.5` was not a usable base.** Its tag points at `38d1849`
+  (2026-11-12), which is *not* an ancestor of `main` — `main` starts at
+  `9238764` (2026-11-13), after a history rewrite — and the GitHub release has
+  **zero assets**. The tree also already declared `0.1.0-alpha.5`, so
+  "publish alpha.4" would have meant going backwards, and re-tagging alpha.5
+  would have meant moving a tag, which the project forbids. A new version was
+  the only correct answer: **`0.1.0-alpha.6`**.
+- **The packaging fix was the real find.** `make-dist.sh` had been updated to
+  stage four binaries, but `install.sh`, `install.ps1` and `INSTALL.md` still
+  listed two, so `kyn` and `kyn-elf` would never have reached a user. The
+  distribution script caught it by extracting the archive, installing it and
+  failing to find `bin/kyn-elf`. Fixed (PR #86, `4e51fff`), after which the
+  verification installs all four and `kyn build` compiles and runs an example
+  ("Hello from Kyn!") from the installed prefix.
+- **Release gate** on the exact `main` commit `8f469dd`: 14/17, the three
+  expected pre-release failures being the tag, the remote tag and the GitHub
+  release not existing yet. CI for that SHA: success.
+- **Version bump:** `compiler/main.zig`, `build-system/main.zig`, `tools/kyn.zig`,
+  `tools/main.zig`, `build.zig.zon`, README, roadmap, packaging docs and the
+  release checklist moved to `0.1.0-alpha.6`; `CHANGELOG.md` gained a
+  `[0.1.0-alpha.6]` section with the tooling work described, leaving
+  `[Unreleased]` empty rather than accumulating two releases in one heading.
+- **Rule learned:** a release version is not whatever number the last release
+  used plus one, and not what the request asks for if the tree disagrees. It is
+  the next unused version *above* what the tree already declares, tagged on a
+  commit that is reachable from `main` and has green CI. Both facts are cheap to
+  check and expensive to get wrong: a tag on an orphan commit ships assets for
+  code nobody can reproduce.

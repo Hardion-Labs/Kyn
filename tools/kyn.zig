@@ -30,7 +30,7 @@ const std = @import("std");
 const cli = @import("kyn_cli");
 const project = @import("project.zig");
 
-const version = "0.1.0-alpha.5";
+const version = "0.1.0-alpha.6";
 
 const usage_text =
     \\kyn — build and run Kyn projects

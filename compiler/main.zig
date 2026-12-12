@@ -8,7 +8,7 @@ const target_mod = @import("target.zig");
 const ast = @import("ast.zig");
 const cli = @import("cli.zig");
 
-const version = "0.1.0-alpha.5";
+const version = "0.1.0-alpha.6";
 
 const Command = enum {
     check,

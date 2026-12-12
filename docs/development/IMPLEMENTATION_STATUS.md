@@ -86,7 +86,7 @@ silently claim one. The only machine-code target exercised today is
 | `bash tests/integration/run.sh --no-build` | 310/0 (Debug and ReleaseSafe) |
 | Diagnostic-documentation check | 163 codes |
 | Documentation-link check | 30 Markdown files |
-| Version metadata | `0.1.0-alpha.5` consistent |
+| Version metadata | `0.1.0-alpha.6` consistent |
 | Robustness corpus | 902 inputs, deterministic |
 | Cross-compilation | only `x86_64-linux-gnu`; nothing else is exercised |
 | Hardware | none available in this environment; every such test is unrun |
