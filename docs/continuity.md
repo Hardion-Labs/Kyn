@@ -3839,3 +3839,24 @@ one `od` call in the integration suite reading `e_machine` at offset 18.
   module: per-symbol and per-section attribution, and a comparison between two
   objects so a change's cost is visible. Beyond that the queue's next
   independent item is the benchmark harness.
+
+### §68.1 — integration of PR #81 into `review`
+
+- PR #81 merged into `review` as **`124d587`**; commits `31b3f78` (feature) and
+  `5cc1e42` (the environment-coupling fix). `main` untouched (`9238764`).
+- The first CI run **failed for a real reason**: the `elf header and sections`
+  check asserted `.text` at section index 1 and `.symtab` by spelling. On the CI
+  runner the system clang emits 8 sections with `.strtab` first and `.text`
+  second; locally the toolchain emits 9 with `.text` first. Rows are now matched
+  by name and type, and a new check asserts that the printed table has exactly
+  as many rows as the header declares. Fixing only the symptom would have left
+  the same class of failure for the next assembler.
+- Re-validated in a fresh clone of `review` (`/tmp/rc3`): `zig fmt --check
+  build.zig compiler build-system tools` clean, `zig build test` **176/176**,
+  integration **296/0** in Debug and ReleaseSafe, 163 diagnostic codes, 29
+  documentation links, versions `0.1.0-alpha.5`, and `kyn-elf --version` prints
+  `0.1.0-alpha.5` from the installed binary.
+- Lesson for the next cycle, alongside the older "derive generated values":
+  **a test that asserts a property of a generated file must not encode this
+  machine's layout either.** Identify rows by name and type; assert the tool's
+  own invariants (counts agree, totals add up), not the assembler's choices.
