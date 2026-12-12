@@ -4,8 +4,10 @@ This archive contains the prebuilt Kyn toolchain:
 
 | Binary | Purpose |
 |:---|:---|
+| `kyn` | Entry point: `new`, `build`, `run`, `verify`, `inspect`, `clean`, `help` |
 | `kync` | Kyn compiler driver — `check`, `emit-llvm`, `emit-obj`, `build`, `run` |
 | `kyn-build` | Project system for mixed Kyn + C + Zig projects |
+| `kyn-elf` | Reads an ELF64 object or executable: sections, symbols and sizes |
 
 No build from source is required. You do **not** need Zig to use the
 prebuilt binaries (only for building Kyn itself, or for `kyn-build` targets
@@ -81,14 +83,17 @@ Uninstall:
 
 ## Manual install
 
-Both archives can be installed by hand: copy `bin/kync` (`kync.exe`) and
-`bin/kyn-build` (`kyn-build.exe`) into any directory on your `PATH`.
+Both archives can be installed by hand: copy `bin/kyn` (`kyn.exe`), `bin/kync`
+(`kync.exe`), `bin/kyn-build` (`kyn-build.exe`) and `bin/kyn-elf`
+(`kyn-elf.exe`) into any directory on your `PATH`.
 
 ## Verify
 
 ```sh
-kync --version        # kync 0.1.0-alpha.3
-kyn-build --version   # kyn-build 0.1.0-alpha.3
+kyn --version         # kyn 0.1.0-alpha.5
+kync --version        # kync 0.1.0-alpha.5
+kyn-build --version   # kyn-build 0.1.0-alpha.5
+kyn-elf --version     # kyn-elf 0.1.0-alpha.5
 ```
 
 ## Notes

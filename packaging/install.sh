@@ -1,7 +1,7 @@
 #!/bin/sh
 # Kyn toolchain installer for Linux, macOS and Git Bash / MSYS2 on Windows.
 #
-# Installs the prebuilt `kync` and `kyn-build` binaries shipped in this
+# Installs the prebuilt `kyn`, `kync`, `kyn-build` and `kyn-elf` binaries shipped in this
 # archive into a prefix (default: /usr/local when run as root, otherwise
 # ~/.local). On Windows, prefer install.ps1 unless you are using Git Bash.
 #
@@ -76,7 +76,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 SRC_BIN="$SCRIPT_DIR/bin"
 DST_BIN="$PREFIX/bin"
 
-TOOLS="kync kyn-build"
+TOOLS="kyn kync kyn-build kyn-elf"
 
 src_for() {
     # Print the source path for a tool, honoring the .exe suffix used on Windows.
@@ -163,5 +163,5 @@ case ":$PATH:" in
 esac
 
 echo
-echo "Kyn installed successfully. Try: kync --version"
+echo "Kyn installed successfully. Try: kyn --version"
 echo "Uninstall any time with: $0 --uninstall --prefix \"$PREFIX\""

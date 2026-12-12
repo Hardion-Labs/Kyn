@@ -4,7 +4,7 @@
 #   dist/kyn-<version>-linux-x86_64.tar.gz
 #   dist/kyn-<version>-windows-x86_64.zip
 #
-# Both archives contain prebuilt kync / kyn-build binaries, the LICENSE,
+# Both archives contain prebuilt kyn / kync / kyn-build / kyn-elf binaries, the LICENSE,
 # INSTALL.md (requirements + manual install) and the platform installers.
 # The Linux archive is verified end-to-end by extracting it, installing with
 # install.sh and running both binaries; the Windows archive is structurally
