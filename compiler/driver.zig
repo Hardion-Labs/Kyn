@@ -266,7 +266,7 @@ pub fn runProgram(
     };
     if (result.stdout.len > 0) {
         var stdout_buffer: [4096]u8 = undefined;
-        var stdout: std.Io.File.Writer = .init(.stdout(), io, &stdout_buffer);
+        var stdout: std.Io.File.Writer = .initStreaming(.stdout(), io, &stdout_buffer);
         const out = &stdout.interface;
         try out.writeAll(result.stdout);
         try out.flush();

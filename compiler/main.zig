@@ -70,7 +70,7 @@ pub fn main(init: std.process.Init) !u8 {
     const args = try init.minimal.args.toSlice(arena);
 
     var stdout_buffer: [4096]u8 = undefined;
-    var stdout: std.Io.File.Writer = .init(.stdout(), io, &stdout_buffer);
+    var stdout: std.Io.File.Writer = .initStreaming(.stdout(), io, &stdout_buffer);
     const out = &stdout.interface;
 
     const parsed = parseArgs(arena, args) catch |err| {
@@ -114,7 +114,7 @@ pub fn main(init: std.process.Init) !u8 {
         if (opts.target) |text| {
             break :blk target_mod.parse(arena, text) catch |err| {
                 var err_buffer: [512]u8 = undefined;
-                var err_writer: std.Io.File.Writer = .init(.stderr(), io, &err_buffer);
+                var err_writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &err_buffer);
                 switch (err) {
                     error.InvalidTarget => try err_writer.interface.print("kyn: unknown target '{s}'; expected a triple such as x86_64-linux-gnu\n", .{text}),
                     else => try err_writer.interface.print("kyn: cannot use target '{s}': {s}\n", .{ text, @errorName(err) }),
@@ -125,7 +125,7 @@ pub fn main(init: std.process.Init) !u8 {
         }
         break :blk target_mod.native(arena) catch |err| {
             var err_buffer: [512]u8 = undefined;
-            var err_writer: std.Io.File.Writer = .init(.stderr(), io, &err_buffer);
+            var err_writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &err_buffer);
             try err_writer.interface.print("kyn: cannot determine the native target: {s}\n", .{@errorName(err)});
             try err_writer.interface.flush();
             return 2;
