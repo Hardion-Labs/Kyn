@@ -1,0 +1,18 @@
+// `try` on a successful fallible call produces the declared success value and
+// the error path is never taken.
+enum NetError { refused }
+
+fn fetch(flag: i32) i32 throws NetError {
+    if (flag == 1) {
+        raise NetError.refused;
+    }
+    return 42;
+}
+
+fn call() i32 throws NetError {
+    return try fetch(0);
+}
+
+fn main() i32 {
+    return call() catch e => 0;
+}

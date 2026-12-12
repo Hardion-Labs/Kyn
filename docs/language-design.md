@@ -92,14 +92,14 @@ coupled to LLVM internals. Kyn semantics remain defined by this repository.
 - Top-level declarations: functions, `extern` functions, `export` functions,
   structs, enums, globals (`const`, `let`, `var`).
 - Statements: local declarations, expression statements, blocks, `if`/`else`,
-  `while`, `return`, `break`, `continue`, empty statement.
+  `while`, C-style `for`, exhaustive `match`, `defer`, `return`, `break`,
+  `continue`, and the empty statement.
 - Expressions: literals, identifiers, unary and binary operators, assignment
-  and compound assignment, calls, casts, field access, indexing, struct
-  literals and fixed-size array literals.
+  and compound assignment, direct and indirect calls, casts, field access,
+  indexing, struct literals and fixed-size array literals.
 - Types: `void`, `bool`, `char`, signed and unsigned integers (8–128 bits),
   `f32`, `f64`, `usize`, `isize`, pointers, fixed arrays, structs, enums and
-  function types (used for direct calls; function values are not first-class
-  in v0.1).
+  first-class function types/values.
 
 Compilation roots can explicitly import relative `.kyn` files. Import graphs
 are loaded deterministically, and each source file owns its top-level symbol
@@ -148,3 +148,4 @@ are public by default and `private` restricts cross-file access.
 - [Memory model](memory-model.md)
 - [Safety model](safety-model.md)
 - [Compiler architecture](compiler-architecture.md)
+- [Error handling design](design-errors.md)

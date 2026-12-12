@@ -1,0 +1,15 @@
+// A propagated error must match the caller's `throws E` exactly.
+enum E { a }
+enum F { b }
+
+fn g() i32 throws E {
+    return 1;
+}
+
+fn f() i32 throws F {
+    return try g();
+}
+
+fn main() i32 {
+    return 0;
+}

@@ -1,0 +1,17 @@
+// A propagating `try` inside a cleanup would re-enter the unwind in progress.
+enum E { a }
+
+fn g() i32 throws E {
+    return 1;
+}
+
+fn f() i32 throws E {
+    errdefer {
+        try g();
+    }
+    return 0;
+}
+
+fn main() i32 {
+    return 0;
+}

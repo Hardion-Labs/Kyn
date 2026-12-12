@@ -1,0 +1,24 @@
+// A failing call propagates through `try` and the caller's `catch` handles it.
+enum NetError { refused, timeout }
+
+fn fetch(flag: i32) i32 throws NetError {
+    if (flag == 1) {
+        raise NetError.refused;
+    }
+    return 42;
+}
+
+fn call() i32 throws NetError {
+    return try fetch(1);
+}
+
+fn handle(e: NetError) i32 {
+    if (e == NetError.refused) {
+        return 5;
+    }
+    return 6;
+}
+
+fn main() i32 {
+    return call() catch e => handle(e);
+}

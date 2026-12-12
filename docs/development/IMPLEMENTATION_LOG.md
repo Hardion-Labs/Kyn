@@ -1,0 +1,195 @@
+# Implementation log
+
+One entry per completed increment. Newest last. Each entry records what was
+done, what was actually executed, and where it landed — never a claim that was
+not run.
+
+---
+
+## 2026-12-11 — `kyn`: one command to create, build and run a project
+
+- **Area:** CLI and tooling.
+- **Item:** a Kyn-shaped entry point (`kyn build`, `kyn run`, `kyn help`, …)
+  replacing instructions that named `zig-out/bin/kync`, `emit-llvm` and
+  external tooling.
+- **What changed:** new `kyn` executable (`tools/kyn.zig`) plus a project module
+  (`tools/project.zig`). `kyn new/build/run/verify/inspect/clean/help` delegate
+  to `kyn-build`, `kync` and `kyn-elf`; `kyn.build` is found by searching
+  upwards; `check`/`emit-llvm`/`emit-obj` still pass through to `kync`.
+- **Files changed:**
+  - `tools/kyn.zig`, `tools/project.zig` — new.
+  - `build.zig` — `kyn` artifact.
+  - `compiler/main.zig`, `compiler/driver.zig`, `build-system/main.zig`,
+    `tools/main.zig` — `File.Writer.initStreaming` for stdout/stderr.
+  - `tests/integration/run.sh` — `kyn entry point` section, 14 checks.
+  - `packaging/make-dist.sh`, `tests/integration/check_versions.py`,
+    `tools/release-check.sh` — ship and verify the two new binaries.
+  - `docs/tools/kyn.md` (new), `README.md`, `docs/continuity.md` §69, AD-10.
+- **Defects found and fixed while running it:**
+  - `kyn <unknown>` exited 0.
+  - Redirected output was truncated mid-word because `File.Writer.init` is
+    positional and collides with a child's writes on a shared file offset;
+    fixed with `initStreaming` in every tool and by writing `kyn`'s own lines
+    only after a delegate exits. Reproduced first with a minimal program.
+  - Five of my own test-expectation slips, corrected by deriving the value
+    instead of guessing it: `argc` is 3 for `-- one two`; `kyn-build` prints its
+    progress on stdout; `[ -x ]` was checked in the wrong directory; and the
+    two temporary-directory tests put their projects in the repository root
+    because `TmpDir.sub_path` is relative to `.zig-cache/tmp`, not to the
+    current directory. The last one is now `tmp.dir.realPathFileAlloc`, and a
+    test run leaves nothing behind.
+  - The `kyn inspect` integration check required `Type: EXEC` and failed on CI,
+    where the system clang links PIE and the artifact is `DYN`. Linking the same
+    object with `-pie` reproduces it; the check now asserts the report's
+    structure (artifact named, a type, a machine, a section table), which is what
+    the tool owns.
+- **Tests executed:**
+  - `zig fmt --check build.zig compiler build-system tools` → clean.
+  - `zig build test` → **188/188** (was 176: 165 compiler + 23 tool tests).
+  - `bash tests/integration/run.sh --no-build` → **310/0** (was 296),
+    Debug and ReleaseSafe.
+  - `check_diagnostic_docs.py` (163), `check_docs_links.py` (30),
+    `check_versions.py --kyn` → pass.
+  - Manual: full flow in `/tmp`, every failure path, output redirected to
+    files and to pipes, exit-status propagation, argument forwarding.
+
+---
+
+## 2026-12-11 — `kyn-elf`, the first inspection tool
+
+- **Area:** CLI and tooling.
+- **Item:** ELF symbol/section inspection (queue item 4).
+- **Problem:** the toolchain produced objects and executables that nothing in
+  the repository could describe. The only ELF reading was one `od` call for
+  `e_machine` in the integration suite.
+- **What changed:** new library `tools/elf.zig` (header, sections, symbols,
+  totals, 11 unit tests over a real ELF64 fixture) and new executable
+  `kyn-elf` (`tools/main.zig`) with `all`/`header`/`sections`/`symbols` views; a
+  size summary whose parts add up to the file.
+- **Files changed:**
+  - `tools/elf.zig`, `tools/main.zig`, `tools/tests.zig` — new.
+  - `build.zig` — `kyn-elf` artifact, tool test step, one shared `kyn_cli`
+    module.
+  - `tests/integration/run.sh` — new `elf inspection` section, 11 checks.
+  - `docs/tools/elf.md` — new; `README.md`, `docs/continuity.md` §68,
+    `docs/roadmap.md`, status/order records.
+- **Defects found and fixed during the cycle (all real, all caught by running
+  it):** the size summary did not account for alignment padding and was 11 bytes
+  short of the file; the command word was only accepted in `argv[1]`, so
+  `kyn-elf -w symbols obj` failed as "one file is expected"; and the integration
+  check asserted `.text` at a fixed section index, which passed locally (9
+  sections) and failed on CI (8 sections, different order) — section layout
+  belongs to the assembler, so rows are now matched by name and the
+  header-declared count is asserted instead.
+- **Tests executed:**
+  - `zig fmt --check build.zig compiler build-system tools` → clean.
+    (`tools` was added to the CI formatting step and to `release-check.sh` in
+    this cycle; without that, the new directory's formatting was unguarded.)
+  - `zig build test` → **176/176** (was 165).
+  - `bash tests/integration/run.sh --no-build` → **296/0** (was 285/0), Debug
+    and ReleaseSafe.
+  - `check_diagnostic_docs.py` (163), `check_docs_links.py` (29),
+    `check_versions.py`, `git diff --check` → pass.
+  - Manual: real object and real dynamically-linked executable, every command
+    and every failure path.
+- **Limitations:** ELF64 little-endian only; no program headers, dynamic
+  section, relocations or DWARF; `.dynsym` is listed but not decoded.
+
+---
+
+## 2026-12-11 — shared command-line option parser
+
+- **Area:** CLI and tooling.
+- **Item:** one declarative argument parser for `kync` and `kyn-build`
+  (`IMPLEMENTATION_ORDER.md` item 3).
+- **Problem:** two hand-written loops that had drifted, neither tested, both
+  reporting failures badly — `kync` printed raw Zig error names, `kyn-build`
+  printed the usage text without naming the problem.
+- **What changed:** `compiler/cli.zig` (new) with `Spec`/`Arity`/`Trailing`/
+  `Failure`/`Parsed`/`parse`/`parseWith`; exported through
+  `compiler/modules.zig`; both `parseArgs` rewritten on top of it; usage
+  failures now name the offending argument.
+- **Files changed:**
+  - `compiler/cli.zig` — new, 13 unit tests.
+  - `compiler/modules.zig`, `compiler/tests.zig` — register the module.
+  - `compiler/main.zig`, `build-system/main.zig` — migrated.
+  - `tests/integration/run.sh` — new `command line` section, 9 checks.
+  - `README.md`, `docs/build-system.md`, `docs/continuity.md` §67,
+    `docs/roadmap.md`, status/order/decision records.
+- **Tests executed:**
+  - `zig fmt --check build.zig compiler build-system` → clean.
+  - `zig build test` → **165/165** (was 152).
+  - `bash tests/integration/run.sh --no-build` → **285/0** (was 276/0), Debug
+    and ReleaseSafe.
+  - `check_diagnostic_docs.py` (163), `check_docs_links.py` (28),
+    `check_versions.py`, `git diff --check` → pass.
+  - Manual: every usage path of both tools, plus `kync run file -- -hx "" --irr`
+    reaching the program and exiting 12.
+- **Limitations:** joined `--name=value`, clustered short flags and repeated
+  option accumulation are rejected by design; subcommand routing is still done
+  by `kync` itself. No cross-platform terminal testing beyond Linux.
+- **Git:** commit `7542bf6` on `arena/0376a18d-kyn`, pushed; PR **#79** →
+  `review`, CI green (run `48963314977`, 1m54s) → merged as **`b8980ef`**.
+  Re-validated in a fresh clone of `review` at `b8980ef`: `zig fmt` clean,
+  unit 165/165, integration **285/0** in Debug and ReleaseSafe,
+  diagnostic-docs 163 codes, 28 documentation links, versions
+  `0.1.0-alpha.5`. Nothing was promoted to `main`; no release was cut.
+
+---
+
+## 2026-12-11 — error-transport identity and `catch` handler typing
+
+- **Area:** Compiler / semantic analysis and backend.
+- **Item:** Fix two defects that survived PR #76 (explicit errors), found by
+  executing a success-type matrix instead of re-reading the record.
+- **Defects:**
+  1. The synthesized `Ok(T)`/`Err(E)` outcome transport was interned by `*Type`
+     **address**. Pointer, slice and array types are re-allocated per mention of
+     their spelling, so two signatures agreeing on `*u8` interned two transports
+     (`__kyn_outcome_1`, `__kyn_outcome_2`) and the emitter produced invalid IR.
+     The original key's `hash`/`eql` methods were also dead code: the table was a
+     `std.AutoHashMap`, which compares with `std.meta.eql` and never calls them,
+     and `std.hash.MapHasher` does not exist in this std.
+  2. A `catch` handler was checked with exact type equality, rejecting `null` for
+     pointer success types (`f() catch e => null`) and unconstrained literals.
+- **Fix:** structural interning (`types.structuralHash` + `Type.eql` behind a real
+  `OutcomeKeyContext`); handler checked with `isAssignable`.
+- **Files changed:**
+  - `compiler/types.zig` — `structuralHash` and its recursive helper.
+  - `compiler/sema.zig` — `OutcomeKey`/`OutcomeKeyContext`, table type, `checkCatch`.
+  - `tests/integration/cases/errors_pointer_success.{kyn,exit}` — new positive.
+  - `tests/integration/errors/errors_catch_handler_pointer.{kyn,code}` — new negative.
+  - `docs/continuity.md` (§66), `docs/design-errors.md`,
+    `docs/language-reference.md`, `docs/grammar.ebnf`, `docs/memory-model.md`,
+    `docs/diagnostics.md`, `README.md`.
+- **Tests executed:**
+  - `zig fmt --check build.zig compiler build-system` → clean.
+  - `zig build test` → **152/152**.
+  - `bash tests/integration/run.sh --no-build` → **276/0** (Debug).
+  - `zig build -Doptimize=ReleaseSafe` + the same suite → **276/0**.
+  - `check_diagnostic_docs.py` (163 codes), `check_docs_links.py` (24 files),
+    `check_versions.py`, `git diff --check` → all pass.
+- **Limitations:** fallible signatures still cannot cross the C ABI (`E0513`);
+  no cross-target or hardware validation was performed (none available).
+- **Git:** commit `418cace` on `arena/0376a18d-kyn`, pushed; PR **#77** →
+  `review`, CI green (run `48703736206`, 4m03s) → merged as **`867a4a2`**.
+  Re-validated in a fresh clone of `review` at `867a4a2`: `zig fmt` clean,
+  unit 152/152, integration **276/0** in Debug and ReleaseSafe,
+  diagnostic-docs 163 codes, 28 documentation links, versions
+  `0.1.0-alpha.5`. Nothing was promoted to `main` and no release was cut.
+
+---
+
+## 2026-12-11 — baseline inspection before this cycle
+
+- Read `docs/continuity.md` §1–§65, `docs/roadmap.md`, the README limitation
+  table, `grammar.ebnf`, `language-reference.md`, `diagnostics.md` and the
+  merge state of the remote branches. `origin/review` was at `165021d`; PR #76
+  (explicit errors) was open against it, green and mergeable.
+- Rebuilt the toolchain, re-ran `zig build test` (150/150) and the integration
+  suite (274/0) on `e6a5787` to confirm the recorded baseline before changing
+  anything. Both matched the record.
+- Found that `IMPLEMENTATION_STATUS.md`, `IMPLEMENTATION_LOG.md`,
+  `IMPLEMENTATION_ORDER.md` and `ARCHITECTURE_DECISIONS.md` did not exist; the
+  project used `docs/continuity.md` as its single record. They are added here as
+  an index into that record rather than a second source of truth.

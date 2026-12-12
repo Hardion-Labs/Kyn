@@ -1,0 +1,10 @@
+// `raise` is only valid inside a function that declares `throws E`.
+enum E { a }
+
+fn f() i32 {
+    raise E.a;
+}
+
+fn main() i32 {
+    return 0;
+}

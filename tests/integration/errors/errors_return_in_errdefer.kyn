@@ -1,0 +1,13 @@
+// A cleanup body cannot `return`: it runs while the block is being left.
+enum E { a }
+
+fn f() i32 throws E {
+    errdefer {
+        return 0;
+    }
+    return 1;
+}
+
+fn main() i32 {
+    return 0;
+}

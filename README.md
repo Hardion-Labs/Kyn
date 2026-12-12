@@ -89,7 +89,7 @@ Expand-Archive kyn-0.1.0-alpha.5-windows-x86_64.zip -DestinationPath .
 cd kyn-0.1.0-alpha.5-windows-x86_64; .\install.ps1
 ```
 
-Both installers copy `kync` and `kyn-build` to a `bin` directory, put it on
+Both installers copy `kyn`, `kync`, `kyn-build` and `kyn-elf` to a `bin` directory, put it on
 your `PATH` (Windows, user scope), verify the installed binaries with
 `--version`, and support uninstalling. See
 [`packaging/INSTALL.md`](packaging/INSTALL.md) for requirements (Linux: clang
@@ -98,17 +98,30 @@ release surface) and manual installation.
 
 ### Try It
 
+Kyn projects are driven by one command, `kyn`:
+
 ```bash
-# Run an example
-./zig-out/bin/kync run examples/hello.kyn
-
-# Type-check only
-./zig-out/bin/kync check examples/hello.kyn
-
-# Build a native binary (keeps generated artifacts outside the repo)
-./zig-out/bin/kync build examples/hello.kyn -o /tmp/kyn-hello --profile safe
-/tmp/kyn-hello
+kyn new hello        # writes hello/kyn.build and hello/src/main.kyn
+cd hello
+kyn build            # build the project
+kyn run              # build and run it
+kyn verify           # type-check every listed source
+kyn inspect          # sections, symbols and sizes of the binary
+kyn clean            # remove the build directory
 ```
+
+`kyn --help` lists everything, and `kyn help all` lists every command and
+option, including the low-level compiler commands.
+
+Working from a single file is also supported:
+
+```bash
+kyn check examples/hello.kyn       # parse and type-check
+kyn run examples/hello.kyn         # compile and execute (no project needed)
+```
+
+If you built the toolchain from source, the binaries are in `zig-out/bin`, so
+run `./zig-out/bin/kyn` (or add that directory to `PATH`) instead of `kyn`.
 
 ---
 
@@ -152,11 +165,38 @@ fn main() i32 {
 
 ## 🛠️ Toolchain
 
+### `kyn` — Project Entry Point
+
+| Command | What it does |
+|:---|:---|
+| `kyn new <name>` | Create `./<name>` with `kyn.build` and `src/main.kyn` |
+| `kyn build` | Build the project in the current directory |
+| `kyn run [-- args]` | Build and run it, forwarding arguments after `--` |
+| `kyn verify` | Type-check every Kyn source the project lists |
+| `kyn inspect` | Report the built binary's sections, symbols and sizes |
+| `kyn clean` | Remove the project's `build/` directory |
+| `kyn help [command]` | Help for one command, or `help all` for everything |
+
+The project is found by searching upwards from the current directory, so these
+commands work from anywhere inside it. Every one of them delegates to the tool
+that already implements the behaviour — `kyn build` runs `kyn-build`, `kyn
+inspect` runs `kyn-elf` — so there is one implementation per behaviour and the
+friendly commands have no semantics of their own to drift. The delegate is
+looked up next to the `kyn` binary, and `KYNC`, `KYN_BUILD` and `KYN_ELF`
+override it. Output is inherited rather than captured, so `kyn run -- args`
+behaves like running the program directly, and the exit status is the program's
+own.
+
 ### `kync` — Compiler Driver
+
+The compiler is what `kyn build` calls. It stays available for one-file work
+and for diagnostics; `kyn check`, `kyn emit-llvm` and `kyn emit-obj` pass
+through to it unchanged.
 
 ```bash
 kync check <file.kyn>          # Parse + type-check
 kync emit-llvm <file.kyn>      # Emit LLVM IR
+kync emit-obj <file.kyn>       # Emit a native object file
 kync build <file.kyn> -o out   # Build native executable
 kync run <file.kyn>            # Build and execute
 ```
@@ -164,6 +204,51 @@ kync run <file.kyn>            # Build and execute
 `kync` performs lexing, parsing, name resolution, type checking and static
 analysis before emitting LLVM IR. Clang is used to assemble and link that IR;
 Kyn semantics are implemented in this repository, not by Clang.
+
+Both tools share one option parser (`compiler/cli.zig`), so they accept and
+reject arguments the same way, and a usage failure always names the offending
+argument before printing the usage text:
+
+```
+$ kync build main.kyn --profile
+kyn: option '--profile' needs a value
+$ kync build main.kyn --profile turbo
+kyn: unknown profile 'turbo'; expected debug, safe, release or fast
+```
+
+For `kync run`, everything after `--` is the program's own argument vector and
+is passed through untouched.
+
+### `kyn-elf` — Object Inspector
+
+Reads an ELF64 object or executable and reports what is in it. No external tool
+(`readelf`, `objdump`) is needed, and it is the base a size report is built on.
+
+```bash
+kyn-elf build/hello.o            # header, sections, symbols and a size summary
+kyn-elf sections build/hello.o   # one view only
+kyn-elf symbols build/hello.o    # the symbol table
+kyn-elf -w symbols build/hello.o # do not truncate long names
+```
+
+```
+[Summary]
+  file bytes                       1040
+  elf header                         64
+  section contents                  389
+  section headers                   576
+  alignment and gaps                 11
+  code (symbols typed FUNC)          17
+  data (symbols typed OBJECT)        16
+  uninitialized (NOBITS)              0
+```
+
+Every byte of the file is accounted for: the ELF header, the section contents,
+the section header table, and the alignment padding that is left. `NOBITS`
+(`.bss`) has a size but occupies no file bytes, so it is reported on its own
+line instead of being folded into the contents total. Exit status is `0` on
+success, `1` for an unreadable or malformed file, and `2` for a usage error.
+See [docs/tools/elf.md](docs/tools/elf.md).
 
 ### `kyn-build` — Project System
 
@@ -215,7 +300,8 @@ Kyn v0.1 deliberately implements a small, verified core. The following are **ava
 | ❌ Generics or traits | Planned |
 | ✅ `match` over integers, `bool`, enums and tagged unions, with an exhaustive arm list | Implemented |
 | ✅ `defer` | Body runs on every way out of its block, in reverse order; `return`/`break`/`continue` inside one is `E0511` |
-| ❌ Closures or exceptions | Planned |
+| ✅ Explicit error propagation (`throws`/`raise`/`try`/`catch`) and `errdefer` | Error type in the signature, `try`/`catch` mandatory per call, cleanup on error exits only; no C ABI representation yet |
+| ❌ Closures or exceptions | Planned; errors are explicit return values, not exceptions |
 | ✅ `for` loops | C-style `for (init; cond; step)`, every clause optional, init scoped to the loop |
 | ✅ Variadic `extern` and `export` functions | C default promotions out; context-typed `va_arg()` in |
 | ✅ Unions and packed structs | Overlapping members, no tag; `packed` removes padding and forces the memory class at the C ABI |
@@ -282,8 +368,14 @@ See [Diagnostic codes](docs/diagnostics.md) for the stable codes.
 | [📥 Callee Variadics](docs/design-callee-variadics.md) | Design of receiving a C variable argument list |
 | [🧩 Aggregate Extensions](docs/design-unions-bitfields-packed.md) | Design of unions, bitfields, packed structs and `align(N)` |
 | [🔎 Diagnostics](docs/diagnostics.md) | Stable diagnostic codes |
+| [⌨️ Entry Point](docs/tools/kyn.md) | `kyn new/build/run/verify/inspect/clean` |
+| [🔬 ELF Inspector](docs/tools/elf.md) | `kyn-elf`: what an object contains and what each part costs |
 | [🚦 Release Checklist](docs/release-checklist.md) | Release readiness gate |
 | [🧭 Continuity Record](docs/continuity.md) | Validated technical state, contracts & next step |
+| [📋 Implementation Status](docs/development/IMPLEMENTATION_STATUS.md) | What exists today, per area, with evidence |
+| [🧾 Implementation Log](docs/development/IMPLEMENTATION_LOG.md) | What each cycle changed and what was actually run |
+| [📐 Implementation Order](docs/development/IMPLEMENTATION_ORDER.md) | Prioritised queue and blocked items |
+| [⚖️ Architecture Decisions](docs/development/ARCHITECTURE_DECISIONS.md) | Decisions future cycles must not reverse |
 | [🗺️ Roadmap](docs/roadmap.md) | Planned milestones |
 
 ---
@@ -324,7 +416,7 @@ tools/release-check.sh 0.1.0-alpha.5 "$(git rev-parse HEAD)"
 compiler/            Lexer, parser, AST, sema, analyzer, IR, LLVM backend
 build-system/        kyn-build implementation
 tests/integration/   End-to-end positive, negative, robustness and interop tests
-tools/               Release-readiness tooling
+tools/               kyn (entry point), kyn-elf (inspection) and release tooling
 examples/            hello.kyn, pointers.kyn and a hybrid Kyn + C + Zig project
 docs/                Language, safety, ABI, architecture and release docs
 runtime/             Planned optional runtime support

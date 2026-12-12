@@ -1,0 +1,8 @@
+// A fallible signature may not cross a C boundary.
+enum E { a }
+
+extern fn f() i32 throws E;
+
+fn main() i32 {
+    return 0;
+}

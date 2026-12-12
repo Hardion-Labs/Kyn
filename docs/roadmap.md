@@ -135,6 +135,28 @@ is selected. Milestones below are directions, not release promises.
 
 ## Next direction
 
+- **Explicit errors and error-only cleanup are implemented.** `throws E`,
+  `raise`, `try`, `catch` and `errdefer` are implemented end to end and covered
+  by positive and negative fixtures, per [design-errors.md](design-errors.md)
+  and continuity §64/§66. The two defects found after the first pass — the
+  outcome transport interning by type address, and `catch` handlers being
+  checked for exact equality — are fixed and pinned. The one part of that
+  design still open is a measured C representation for a fallible signature
+  (§8), which is why `extern`/`export` still reject `throws` (`E0513`).
+- **`kyn-elf` inspects what the toolchain produces** (§68). It reads an ELF64
+  object or executable and reports the header, every section, every symbol and a
+  size summary in which every byte of the file is accounted for — no `readelf`
+  or `objdump` needed. The reader is a library (`tools/elf.zig`), so the binary
+  size analyzer can be built on the same model.
+- **`kync` and `kyn-build` share one option parser** (`compiler/cli.zig`, §67).
+  A usage failure names the offending argument instead of a raw Zig error name,
+  and both tools now accept and reject arguments identically. Those messages are
+  pinned by a `command line` section in the integration suite.
+- **The queue lives in
+  [development/IMPLEMENTATION_ORDER.md](development/IMPLEMENTATION_ORDER.md)**,
+  and the per-area state with its evidence in
+  [development/IMPLEMENTATION_STATUS.md](development/IMPLEMENTATION_STATUS.md).
+  Neither replaces [continuity.md](continuity.md); both point into it.
 - **Tagged unions are implemented.** A variant may carry a payload (`Circle(f64)`),
   which makes the value `{ tag, payload }` — measured against clang at 16/8 for
   `Circle(f64) | Rect(i32)` with the payload at offset 8. `match` binds the payload
@@ -143,19 +165,18 @@ is selected. Milestones below are directions, not release promises.
   (`E0507`) because it is what the tag holds. At the boundary the value is the
   struct it is and travels as `{ i32, i64 }`, pinned by `abi/cabi_tagged_union` in
   both directions.
-- **`match` is implemented** over integers, `bool` and enums, and is the base a
-  tagged union extends. It lowers to a chain of equality branches on a value
-  evaluated once, which is the same `icmp eq` that `==` emits. The arm list must
-  be exhaustive (`E0495`, `E0496`). A tagged union is the natural next step: it
-  needs a payload-carrying enum shape plus a way to bind that payload in an arm,
-  which is the one part of this construct that does not exist yet.
+- **`match` is implemented** over integers, `bool`, enums, and tagged unions. It
+  lowers to a chain of equality branches on a value evaluated once, which is the
+  same `icmp eq` that `==` emits. The arm list must be exhaustive (`E0495`,
+  `E0496`); tagged-union arms also bind a copy of the payload.
 - **Bitfields are implemented**, with the width in the type: `kind: u3` is a real
   `u3`, adjacent bitfields pack into a 1/2/4/8-byte storage unit, reads
   sign-extend or zero-extend and writes mask so neighbours survive. The layout is a
   deterministic documented rule; the C-compatible subset is narrow and stated
   (widths summing to at most 8 bits), and a shape whose unit would overlap bytes
   already emitted is refused with `E0489` rather than emitted in a form that
-  disagrees with it. `align(N)` remains unimplemented.
+  disagrees with it. `align(N)` is implemented and raises the aggregate's
+  alignment without lowering it.
 - **Unions and packed structs are implemented.** A `union` overlaps its members
   (every one at offset 0, size and alignment from the largest) and has no tag, so
   the program owns which member is live; `packed struct`/`packed union` removes

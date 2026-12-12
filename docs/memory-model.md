@@ -159,15 +159,27 @@ Enums use their declared integer backing type as their representation.
 `char` is represented as an unsigned 32-bit integer. `bool` is represented as
 `i1` in LLVM IR.
 
-## 4. Initialization and destruction
+## 4. Initialization and cleanup
 
 - Locals with initializers are fully initialized before the declaration
   completes.
 - Locals without initializers are not zeroed.
 - Struct and array initializers must specify all fields/elements; there are no
   implicit zero values.
-- There are no destructors, `defer`, RAII or automatic cleanup. Resources must
-  be released explicitly on every path, including error paths.
+- `defer { ... }` runs its body when the owning lexical block exits, in reverse
+  registration order. It applies to normal fallthrough, `return`, `break` and
+  `continue`; it is explicit cleanup, not a destructor or ownership system.
+- `errdefer { ... }` shares that registration order with `defer` but runs only
+  when an error leaves the owning block (`raise`, or a `try` that propagates out
+  of the function). Falling through, a success `return`, `break`, `continue` and
+  an error consumed by a local `catch` all disarm it without running it.
+- A fallible function's declared error (`fn f() T throws E`, `raise`, `try`,
+  `catch`) is ordinary typed data: the compiler synthesizes an `Ok(T)`/`Err(E)`
+  aggregate transported by the normal return path. There is no unwinder, no
+  hidden global error slot, and no allocation. See
+  [`design-errors.md`](design-errors.md) for the semantics.
+- Runtime traps — overflow, division by zero, bounds and null dereference — stay
+  traps. They are not errors and cannot be caught.
 
 ## 5. Concurrency and atomics
 

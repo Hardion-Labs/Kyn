@@ -1,0 +1,30 @@
+// A loop-body `errdefer` is registered each time the body runs. An iteration
+// that finishes normally disarms its own cleanup, so only the iteration whose
+// error exit triggers the cleanup contributes.
+enum NetError { refused }
+
+var cleanup_total: i32 = 0;
+
+fn fetch(flag: i32) i32 throws NetError {
+    if (flag == 1) {
+        raise NetError.refused;
+    }
+    return 42;
+}
+
+fn call() i32 throws NetError {
+    var i: i32 = 0;
+    for (i; i < 3; i += 1) {
+        errdefer {
+            cleanup_total += i + 1;
+        }
+        if (i == 2) {
+            return try fetch(1);
+        }
+    }
+    raise NetError.refused;
+}
+
+fn main() i32 {
+    return call() catch e => cleanup_total;
+}

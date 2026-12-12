@@ -22,7 +22,12 @@ declaration    = [ "private" ] ,
 (* Functions *)
 
 function_decl  = "fn" , identifier , "(" , [ parameter_list ] , ")" ,
-                 [ type ] , block ;
+                 [ type ] , [ throws_clause ] , block ;
+
+(* `throws E` is the error effect of a signature: the function may leave with an
+   error of exactly type E, which must be an enum. Function types carry it too,
+   so an indirect call is checked like a direct one. *)
+throws_clause  = "throws" , type ;
 
 extern_decl    = "extern" , "fn" , identifier , "(" , [ parameter_list ] , ")" ,
                  [ type ] , ";" ;
@@ -80,7 +85,10 @@ global_var     = ( "const" | "let" | "var" ) , identifier ,
 
 (* Types *)
 
-Type           = pointer_type | slice_type | array_type | named_type | primitive_type ;
+Type           = pointer_type | slice_type | array_type | named_type
+               | function_type | primitive_type ;
+
+(* `uN`/`iN` for any width 1..128 are recognised where a type is expected. *)
 
 pointer_type   = "*" , [ "const" ] , type ;
 
@@ -89,6 +97,11 @@ slice_type     = "[" , "]" , [ "const" ] , type ;
 array_type     = "[" , expression , "]" , type ;
 
 named_type     = identifier ;
+
+(* Function values. A declared `fn` name in value position is a value of this
+   type; the signature includes its optional error effect. *)
+function_type  = "fn" , "(" , [ parameter_list ] , ")" , [ type ] ,
+                 [ throws_clause ] ;
 
 primitive_type = "void" | "bool" | "char"
                | "i8" | "i16" | "i32" | "i64" | "i128"
@@ -105,6 +118,8 @@ statement      = block
                | for_statement
                | match_statement
                | defer_statement
+               | errdefer_statement
+               | raise_statement
                | return_statement
                | break_statement
                | continue_statement
@@ -132,6 +147,11 @@ match_arm      = ( wildcard | pattern ) , "=>" , block ;
 
 defer_statement = "defer" , block ;
 
+(* `errdefer` runs only when an error leaves the block that owns it. *)
+errdefer_statement = "errdefer" , block ;
+
+raise_statement = "raise" , expression , ";" ;
+
 wildcard       = "_" ;
 
 return_statement = "return" , [ expression ] , ";" ;
@@ -153,7 +173,14 @@ empty_statement = ";" ;
  * tighter than `as`; postfix operations bind tightest.
  *)
 
-expression     = assignment_expression ;
+expression     = catch_expression ;
+
+(* `catch` is the lowest-precedence expression form and is right-associative:
+   `call() catch e => handler` evaluates the call once, and the handler's value
+   is the expression's value when the call fails. *)
+catch_expression
+               = logical_or_expression ,
+                 [ "catch" , identifier , "=>" , catch_expression ] ;
 
 assignment_expression
                = logical_or_expression ,
@@ -203,8 +230,14 @@ cast_expression
 
 unary_expression
                = ( "-" | "!" | "~" | "&" | "*" ) , unary_expression
+               | try_expression
                | postfix_expression
                ;
+
+(* `try` binds tighter than every binary operator and applies to a fallible
+   call: it yields the success value, or returns the error from the enclosing
+   fallible function. *)
+try_expression = "try" , unary_expression ;
 
 postfix_expression
                = primary_expression , { postfix_suffix } ;
@@ -249,7 +282,8 @@ array_element_list
  * hex_digit     = digit | "a".."f" | "A".."F" ;
  * identifier    = ( letter | "_" ) , { letter | digit | "_" } ;
  * keyword       = "import" | "private" | "fn" | "extern" | "export"
- *               | "struct" | "enum" ;
+ *               | "struct" | "union" | "enum" | "packed" | "match" | "for"
+ *               | "defer" | "errdefer" | "raise" | "throws" | "try" | "catch" ;
  *
  * decimal_int   = digit , { digit | "_" } ;
  * hex_int       = "0" , ( "x" | "X" ) , hex_digit , { hex_digit | "_" } ;

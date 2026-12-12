@@ -12,6 +12,8 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 KYNC=${KYNC:-"$ROOT/zig-out/bin/kync"}
 KYNBUILD=${KYNBUILD:-"$ROOT/zig-out/bin/kyn-build"}
+KYNELF=${KYNELF:-"$ROOT/zig-out/bin/kyn-elf"}
+KYN=${KYN:-"$ROOT/zig-out/bin/kyn"}
 PROFILE=${PROFILE:-safe}
 BUILD=1
 
@@ -22,6 +24,8 @@ Usage: tests/integration/run.sh [options]
 Options:
   --kync <path>      Compiler under test (default: zig-out/bin/kync)
   --kyn-build <path> Build tool under test (default: zig-out/bin/kyn-build)
+  --kyn-elf <path>   ELF inspection tool under test (default: zig-out/bin/kyn-elf)
+  --kyn <path>       Friendly entry point under test (default: zig-out/bin/kyn)
   --profile <name>   Profile used for positive cases (default: safe)
   --no-build         Do not build the toolchain when binaries are missing
   -h, --help         Show this help
@@ -206,10 +210,346 @@ fi
 
 echo "tool metadata"
 
-if "${PYTHON:-python3}" "$ROOT/tests/integration/check_versions.py" --kync "$KYNC" --kyn-build "$KYNBUILD" >"$TMP/tool-metadata.log" 2>&1; then
+if "${PYTHON:-python3}" "$ROOT/tests/integration/check_versions.py" --kync "$KYNC" --kyn-build "$KYNBUILD" --kyn "$KYN" >"$TMP/tool-metadata.log" 2>&1; then
     ok "version metadata consistent"
 else
     bad "version metadata consistent" "$(cat "$TMP/tool-metadata.log")"
+fi
+
+echo "elf inspection"
+
+# `kyn-elf` reads what `emit-obj` produced, so these checks run against a real
+# object file rather than a fixture: the numbers must agree with the file.
+elf_obj="$TMP/inspect.o"
+if "$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" -o "$elf_obj" >/dev/null 2>&1; then
+    elf_out=$("$KYNELF" "$elf_obj" 2>"$TMP/elf.err") || true
+    # Identify rows by name and type, never by index or column position. This
+    # check first asserted `.text` at index 1 and failed in CI: there the system
+    # clang emits 8 sections with `.strtab` first and `.text` second, while the
+    # local toolchain emits 9. Section order and count are properties of the
+    # assembler, not of this tool, so asserting them tests the wrong thing.
+    has_text=$(printf '%s\n' "$elf_out" | awk '$2 == ".text" && $3 == "PROGBITS"' | wc -l)
+    has_symtab=$(printf '%s\n' "$elf_out" | awk '$2 == ".symtab" && $3 == "SYMTAB"' | wc -l)
+    if printf '%s' "$elf_out" | grep -q "Type: REL" \
+        && printf '%s' "$elf_out" | grep -q "Machine: x86_64 (62)" \
+        && [ "$has_text" -eq 1 ] && [ "$has_symtab" -eq 1 ]; then
+        ok "elf header and sections"
+    else
+        bad "elf header and sections" "$elf_out$(cat "$TMP/elf.err")"
+    fi
+
+    # The entry point symbol the linker will look for must be reported as a
+    # GLOBAL FUNC in .text with a non-zero size -- that is the fact a size
+    # report is built on.
+    if "$KYNELF" symbols "$elf_obj" | grep -qE "main +FUNC +GLOBAL +\.text +0 +[1-9][0-9]*"; then
+        ok "elf symbols"
+    else
+        bad "elf symbols" "$("$KYNELF" symbols "$elf_obj")"
+    fi
+
+    # The summary must balance: section contents plus the section header table
+    # plus the 64-byte ELF header is exactly the file. If this fails, either a
+    # section was double counted or NOBITS was counted as file bytes.
+    elf_summary=$("$KYNELF" "$elf_obj" 2>/dev/null | sed -n '/\[Summary\]/,$p')
+    contents=$(printf '%s\n' "$elf_summary" | awk '/section contents/ {print $NF}')
+    headers=$(printf '%s\n' "$elf_summary" | awk '/section headers/ {print $NF}')
+    elfhdr=$(printf '%s\n' "$elf_summary" | awk '/elf header/ {print $NF}')
+    gaps=$(printf '%s\n' "$elf_summary" | awk '/alignment and gaps/ {print $NF}')
+    filebytes=$(printf '%s\n' "$elf_summary" | awk '/file bytes/ {print $NF}')
+    if [ -n "$contents" ] && [ -n "$headers" ] && [ -n "$elfhdr" ] && [ -n "$gaps" ] && [ -n "$filebytes" ] \
+        && [ $((contents + headers + elfhdr + gaps)) -eq "$filebytes" ]; then
+        ok "elf summary accounts for every byte"
+    else
+        bad "elf summary accounts for every byte" "contents=$contents headers=$headers elf=$elfhdr gaps=$gaps file=$filebytes"
+    fi
+
+    # The classified symbol sizes must be plausible against the section they
+    # live in: code cannot exceed .text, or the size model is broken.
+    code=$(printf '%s\n' "$elf_summary" | awk '/code .symbols typed FUNC/ {print $NF}')
+    text_size=$(printf '%s\n' "$elf_out" | awk '$2 == ".text" {print $NF}')
+    if [ -n "$code" ] && [ -n "$text_size" ] && [ "$code" -le "$text_size" ]; then
+        ok "elf code total fits its section"
+    else
+        bad "elf code total fits its section" "code=$code text=$text_size"
+    fi
+
+    # The header says how many sections there are; the table must print exactly
+    # that many rows. This holds for any assembler, so it checks the tool rather
+    # than the environment.
+    declared=$(printf '%s\n' "$elf_out" | awk '/^Sections:/ {print $2}')
+    printed=$(printf '%s\n' "$elf_out" | awk '/^\[Sections\]/{f=1;next} /^\[/{f=0} f && NF>=3 && $1 ~ /^[0-9]+$/ {n++} END{print n+0}')
+    if [ -n "$declared" ] && [ "$declared" -eq "$printed" ]; then
+        ok "elf prints every declared section"
+    else
+        bad "elf prints every declared section" "declared=$declared printed=$printed"
+    fi
+
+    # The command word is position-independent: this was a real defect on the
+    # first cut, where `-w symbols obj` failed as "one file is expected".
+    if diff -q <("$KYNELF" -w symbols "$elf_obj") <("$KYNELF" symbols -w "$elf_obj") >/dev/null 2>&1 \
+        && "$KYNELF" "$elf_obj" symbols | grep -q "^\[Symbols\]"; then
+        ok "elf command word is position-independent"
+    else
+        bad "elf command word is position-independent" "$("$KYNELF" -w symbols "$elf_obj" 2>&1 | head -3)"
+    fi
+
+    elf_status=0
+    "$KYNELF" header sections "$elf_obj" >/dev/null 2>"$TMP/elf-twocmd.err" || elf_status=$?
+    if [ "$elf_status" -eq 2 ] && grep -q "more than one command" "$TMP/elf-twocmd.err"; then
+        ok "elf rejects two command words"
+    else
+        bad "elf rejects two command words: expected exit 2" "$(cat "$TMP/elf-twocmd.err")"
+    fi
+
+    # A header-only view must not print a section table.
+    if "$KYNELF" header "$elf_obj" | grep -q "^Type: REL" \
+        && ! "$KYNELF" header "$elf_obj" | grep -q "\[Sections\]"; then
+        ok "elf header command is scoped"
+    else
+        bad "elf header command is scoped" "$("$KYNELF" header "$elf_obj")"
+    fi
+else
+    bad "elf inspection" "could not produce an object file to inspect"
+fi
+
+# A usage failure and an unreadable file are different failures with different
+# exit codes, and both must say which file was meant.
+elf_status=0
+"$KYNELF" --nope "$elf_obj" >/dev/null 2>"$TMP/elf-usage.err" || elf_status=$?
+if [ "$elf_status" -eq 2 ] && grep -q "unknown option '--nope'" "$TMP/elf-usage.err"; then
+    ok "elf usage failure"
+else
+    bad "elf usage failure: expected exit 2" "$(cat "$TMP/elf-usage.err")"
+fi
+
+printf 'not an elf file' >"$TMP/notelf.bin"
+elf_status=0
+"$KYNELF" "$TMP/notelf.bin" >/dev/null 2>"$TMP/elf-bad.err" || elf_status=$?
+if [ "$elf_status" -eq 1 ] && grep -q "does not start with the ELF magic" "$TMP/elf-bad.err"; then
+    ok "elf rejects a non-ELF file"
+else
+    bad "elf rejects a non-ELF file: expected exit 1" "$(cat "$TMP/elf-bad.err")"
+fi
+
+elf_status=0
+"$KYNELF" "$TMP/does-not-exist.o" >/dev/null 2>"$TMP/elf-missing.err" || elf_status=$?
+if [ "$elf_status" -eq 1 ] && grep -q "FileNotFound" "$TMP/elf-missing.err"; then
+    ok "elf reports an unreadable file"
+else
+    bad "elf reports an unreadable file: expected exit 1" "$(cat "$TMP/elf-missing.err")"
+fi
+
+echo "kyn entry point"
+
+# `kyn` is the documented way in, so the suite drives it the way a user does:
+# create a project, build it, run it, check it, inspect it, clean it. Every step
+# asserts on real output from the real tools, and the project lives in $TMP so
+# nothing is written into the repository.
+kyn_project="$TMP/entry"
+kyn_status=0
+(
+    cd "$TMP" && "$KYN" new entry >"$TMP/kyn-new.out" 2>"$TMP/kyn-new.err"
+) || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] \
+    && [ -f "$kyn_project/kyn.build" ] \
+    && [ -f "$kyn_project/src/main.kyn" ] \
+    && grep -q 'project "entry"' "$kyn_project/kyn.build"; then
+    ok "kyn new creates a buildable project"
+else
+    bad "kyn new creates a buildable project" "status=$kyn_status $(cat "$TMP/kyn-new.err")"
+fi
+
+# The generated build file must be accepted by kyn-build itself: a template that
+# only its own reader understands would be worthless.
+kyn_status=0
+(cd "$kyn_project" && "$KYN" build >"$TMP/kyn-build.out" 2>"$TMP/kyn-build.err") || kyn_status=$?
+# `kyn-build` writes its per-target progress on stderr and `kyn` writes its own
+# guidance on stdout, so both streams are checked -- asserting the artifact and
+# one line from each is what proves the delegation actually ran.
+if [ "$kyn_status" -eq 0 ] && [ -x "$kyn_project/build/entry/entry" ] \
+    && cat "$TMP/kyn-build.out" "$TMP/kyn-build.err" | grep -q "entry: building" \
+    && grep -q "kyn run" "$TMP/kyn-build.out"; then
+    ok "kyn build builds the generated project"
+else
+    bad "kyn build builds the generated project" "status=$kyn_status out=$(cat "$TMP/kyn-build.out") err=$(cat "$TMP/kyn-build.err")"
+fi
+
+kyn_status=0
+kyn_run_out=$(cd "$kyn_project" && "$KYN" run 2>"$TMP/kyn-run.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] && printf '%s' "$kyn_run_out" | grep -q "Hello from Kyn!"; then
+    ok "kyn run runs the project"
+else
+    bad "kyn run runs the project" "status=$kyn_status $kyn_run_out $(cat "$TMP/kyn-run.err")"
+fi
+
+# The exit status must be the program's, not the wrapper's: a project that
+# returns 7 must make `kyn run` exit 7.
+printf 'extern fn puts(s: *const u8) i32;\n\nfn main() i32 {\n    puts("seven");\n    return 7;\n}\n' \
+    >"$kyn_project/src/main.kyn"
+kyn_status=0
+(cd "$kyn_project" && "$KYN" run >/dev/null 2>&1) || kyn_status=$?
+if [ "$kyn_status" -eq 7 ]; then
+    ok "kyn run propagates the program exit status"
+else
+    bad "kyn run propagates the program exit status: expected 7" "got $kyn_status"
+fi
+
+# Arguments after `--` belong to the program and must arrive unmangled.
+printf 'extern fn printf(fmt: *const u8, ...) i32;\n\nfn main(argc: i32, argv: **u8) i32 {\n    printf("argc=%%d\\n", argc);\n    return 0;\n}\n' \
+    >"$kyn_project/src/main.kyn"
+kyn_status=0
+kyn_args_out=$(cd "$kyn_project" && "$KYN" run -- one two 2>"$TMP/kyn-args.err") || kyn_status=$?
+# `one` and `two` follow the program name, so the program sees argc == 3. The
+# expected value is derived from the invocation above, not from an assumption.
+if [ "$kyn_status" -eq 0 ] && printf '%s' "$kyn_args_out" | grep -q "argc=3"; then
+    ok "kyn run forwards program arguments"
+else
+    bad "kyn run forwards program arguments" "status=$kyn_status $kyn_args_out $(cat "$TMP/kyn-args.err")"
+fi
+
+kyn_status=0
+kyn_verify_out=$(cd "$kyn_project" && "$KYN" verify 2>"$TMP/kyn-verify.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] && printf '%s' "$kyn_verify_out" | grep -q "ok src/main.kyn"; then
+    ok "kyn verify checks every listed source"
+else
+    bad "kyn verify checks every listed source" "status=$kyn_status $kyn_verify_out"
+fi
+
+kyn_status=0
+kyn_inspect_out=$(cd "$kyn_project" && "$KYN" inspect 2>"$TMP/kyn-inspect.err") || kyn_status=$?
+# The report must describe *the built artifact*, so the assertions are about
+# structure (a file line naming the artifact, a section table, a machine) and
+# not about the ELF `e_type`: a system clang linked the artifact as PIE on CI
+# and reported `DYN` where the local toolchain reported `EXEC`. Which of the two
+# the linker produces is the linker's decision, not this tool's.
+if [ "$kyn_status" -eq 0 ] \
+    && printf '%s' "$kyn_inspect_out" | grep -q "^File: .*build/entry/entry" \
+    && printf '%s' "$kyn_inspect_out" | grep -qE "^Type: (EXEC|DYN)" \
+    && printf '%s' "$kyn_inspect_out" | grep -q "^Machine: " \
+    && printf '%s' "$kyn_inspect_out" | grep -q "^\[Sections\]"; then
+    ok "kyn inspect reports the built binary"
+else
+    bad "kyn inspect reports the built binary" "status=$kyn_status out=$(printf '%s' "$kyn_inspect_out" | head -4) err=$(cat "$TMP/kyn-inspect.err")"
+fi
+
+# The project is found from a subdirectory, which is what makes the tool usable
+# inside an editor or a nested shell.
+kyn_status=0
+(cd "$kyn_project/src" && "$KYN" verify >/dev/null 2>&1) || kyn_status=$?
+if [ "$kyn_status" -eq 0 ]; then
+    ok "kyn finds the project from a subdirectory"
+else
+    bad "kyn finds the project from a subdirectory" "status=$kyn_status"
+fi
+
+kyn_status=0
+(cd "$kyn_project" && "$KYN" clean >/dev/null 2>&1) || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] && [ ! -d "$kyn_project/build" ] && [ -f "$kyn_project/kyn.build" ]; then
+    ok "kyn clean removes only the build directory"
+else
+    bad "kyn clean removes only the build directory" "status=$kyn_status"
+fi
+
+# Usage errors are their own class: exit 2, and the message names the problem.
+kyn_status=0
+"$KYN" frobnicate >/dev/null 2>"$TMP/kyn-cmd.err" || kyn_status=$?
+if [ "$kyn_status" -eq 2 ] && grep -q "unknown command 'frobnicate'" "$TMP/kyn-cmd.err"; then
+    ok "kyn rejects an unknown command"
+else
+    bad "kyn rejects an unknown command: expected exit 2" "status=$kyn_status $(cat "$TMP/kyn-cmd.err")"
+fi
+
+kyn_status=0
+"$KYN" new "bad name" >/dev/null 2>"$TMP/kyn-name.err" || kyn_status=$?
+if [ "$kyn_status" -eq 2 ] && grep -q "invalid project name" "$TMP/kyn-name.err"; then
+    ok "kyn rejects an invalid project name"
+else
+    bad "kyn rejects an invalid project name: expected exit 2" "status=$kyn_status $(cat "$TMP/kyn-name.err")"
+fi
+
+# Outside a project there is nothing to build, and the message says how to
+# create one rather than failing with a filesystem error.
+kyn_status=0
+(cd "$TMP" && "$KYN" build >/dev/null 2>"$TMP/kyn-noproj.err") || kyn_status=$?
+if [ "$kyn_status" -eq 2 ] && grep -q "kyn new" "$TMP/kyn-noproj.err"; then
+    ok "kyn explains how to start outside a project"
+else
+    bad "kyn explains how to start outside a project" "status=$kyn_status $(cat "$TMP/kyn-noproj.err")"
+fi
+
+# A broken source must fail `verify` with the compiler's own diagnostic, not a
+# generic message: the whole point of the command is the type check.
+printf 'fn main() i32 {\n    return nope;\n}\n' >"$kyn_project/src/main.kyn"
+kyn_status=0
+(cd "$kyn_project" && "$KYN" verify >"$TMP/kyn-bad.out" 2>&1) || kyn_status=$?
+if [ "$kyn_status" -eq 1 ] && grep -q "E0427" "$TMP/kyn-bad.out"; then
+    ok "kyn verify reports the compiler diagnostic"
+else
+    bad "kyn verify reports the compiler diagnostic" "status=$kyn_status $(cat "$TMP/kyn-bad.out")"
+fi
+
+# `kyn` must not have quietly become a second compiler: the low-level commands
+# are still the same commands, with the same exit codes.
+kyn_status=0
+"$KYN" check "$ROOT/tests/integration/cases/hello.kyn" >"$TMP/kyn-check.out" 2>&1 || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] && grep -q "^ok:" "$TMP/kyn-check.out" && "$KYN" --version | grep -q "^kyn 0"; then
+    ok "kyn passes check through to the compiler"
+else
+    bad "kyn passes check through to the compiler" "status=$kyn_status $(cat "$TMP/kyn-check.out")"
+fi
+
+echo "command line"
+
+# A usage failure must name the argument that caused it. Before the shared
+# `compiler/cli.zig`, `kync` printed a raw Zig error name (`kyn:
+# MissingOutputPath`) and `kyn-build` printed the usage text without saying what
+# was wrong. Both tool shapes are pinned here, exit status included, because the
+# message is the only thing the user has to go on.
+cli_case() {
+    local label=$1 expected_status=$2 needle=$3
+    shift 3
+    local status=0
+    "$@" >"$TMP/cli.out" 2>"$TMP/cli.err" || status=$?
+    if [ "$status" -ne "$expected_status" ]; then
+        bad "cli $label: expected exit $expected_status, got $status" "$(cat "$TMP/cli.err")"
+        return
+    fi
+    if ! grep -qF "$needle" "$TMP/cli.out" "$TMP/cli.err"; then
+        bad "cli $label: output does not mention '$needle'" "$(cat "$TMP/cli.out")$(cat "$TMP/cli.err")"
+        return
+    fi
+    ok "cli $label"
+}
+
+cli_case "kync unknown option" 2 "unknown option '--nope'" \
+    "$KYNC" --nope "$ROOT/tests/integration/cases/hello.kyn"
+cli_case "kync option without a value" 2 "option '--profile' needs a value" \
+    "$KYNC" build "$ROOT/tests/integration/cases/hello.kyn" --profile
+cli_case "kync unknown profile" 2 "unknown profile 'turbo'" \
+    "$KYNC" check "$ROOT/tests/integration/cases/hello.kyn" --profile turbo
+cli_case "kync second source file" 2 "unexpected argument" \
+    "$KYNC" check "$ROOT/tests/integration/cases/hello.kyn" "$ROOT/tests/integration/cases/arrays.kyn"
+cli_case "kync no source file" 2 "no source file given" "$KYNC" build
+cli_case "kyn-build unknown option" 2 "unknown option '--nope'" "$KYNBUILD" --nope
+cli_case "kyn-build option without a value" 2 "option '--file' needs a value" "$KYNBUILD" --file
+cli_case "kyn-build stray positional" 2 "unexpected argument 'stray'" "$KYNBUILD" stray
+
+# The tail after `--` belongs to the program being run, so it must reach it
+# verbatim and must not be re-read as an option of `kync` itself.
+# `argv.kyn` requires exactly three arguments of lengths 3, 0 and 5 and exits
+# with `argc + strlen(argv[1]) + strlen(argv[3])` = 4 + 3 + 5 = 12. The three
+# below are spelled like options, so a tail that were re-parsed by `kync` would
+# fail as "unknown option" instead of reaching the program.
+cli_tail=("-hx" "" "--irr")
+if (cd "$TMP/work" && "$KYNC" run "$ROOT/tests/integration/cases/argv.kyn" -- "${cli_tail[@]}" >"$TMP/cli-tail.out" 2>"$TMP/cli-tail.err"); then
+    bad "cli run passes '--' tail verbatim: expected exit 12, got 0" "$(cat "$TMP/cli-tail.err")"
+else
+    status=$?
+    if [ "$status" -eq 12 ]; then
+        ok "cli run passes '--' tail verbatim"
+    else
+        bad "cli run passes '--' tail verbatim: expected exit 12, got $status" "$(cat "$TMP/cli-tail.err")"
+    fi
 fi
 
 echo "robustness corpus"

@@ -1,0 +1,14 @@
+// `try` propagates an error, so the enclosing function must declare it.
+enum E { a }
+
+fn g() i32 throws E {
+    return 1;
+}
+
+fn f() i32 {
+    return try g();
+}
+
+fn main() i32 {
+    return 0;
+}

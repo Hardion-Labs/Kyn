@@ -3556,8 +3556,396 @@ planned control-flow row.
   expected count of 1 where a per-iteration defer correctly gives 3, and a total of
   310 where the exit status keeps only the low 8 bits (54). Same class as §60; the
   rule is to compute the expected value from the code, not from intuition.
-- **Next task:** closures are what remains of the planned feature rows, and they
-  need an allocation and ownership story the language does not have (no allocator
-  abstraction, no lifetime rules). Before that, the honest options are narrower:
-  `switch` as a dispatch spelling, or `errdefer`/error propagation, which is the
-  other half of the failure story `defer` just started.
+- **Next task (selected after §63):** formalize and implement explicit errors
+  and error-only cleanup (`throws E`, `raise`, `try`, `catch`, `errdefer`). The
+  architecture/design phase is recorded in [design-errors.md](design-errors.md)
+  as §64 below; it is not implemented yet.
+
+## §64 — explicit errors and error-only cleanup (implemented)
+
+The §63 handoff named two possible next increments. The user selected explicit
+errors and error-only cleanup. Before implementation, the compiler architecture
+was checked and the proposed semantics were written in
+[`design-errors.md`](design-errors.md). This section records the actual stage.
+
+- **Selected surface:** fallible signatures use `fn f(...) T throws E` (including
+  function types), where `E` is an enum. `raise e;` returns an error,
+  `try call()` propagates it to a caller declaring the exact same `E`, and
+  `call() catch err => fallback` handles it as an expression. `errdefer { ... }`
+  runs only when an error leaves its lexical scope; ordinary `defer` continues to
+  run on every exit. The detailed rules, including LIFO cleanup ordering,
+  handled-error behavior, ABI limits, and regression matrix, are in the design
+  document.
+- **Implemented (branch `arena/3306194b-kyn`, commit `165021d` + work in
+  progress):** the full design is implemented and validated. Tokens
+  (`errdefer`, `raise`, `throws`, `try`, `catch`), AST nodes (`Stmt.raise_stmt`,
+  `Stmt.errdefer_stmt`, `Expr.try_expr`, `Expr.catch_expr`, `FnDecl.throws_expr`
+  with resolved `throws_ty`/`outcome_ty`, `FnType.throws`), and parser support
+  for all new syntax are in place, with parser unit tests. `sema` resolves
+  `throws E` on declarations and function types (rejecting non-enum `E` with
+  `E0512` and `throws` on `extern`/`export`/entry-point functions with `E0513`),
+  interns one synthesized `Ok(T)`/`Err(E)` outcome transport per structural
+  `(T, E)` pair through the ordinary aggregate layout machinery, checks `raise`
+  (`E0514`/`E0515`), `try` (`E0516`–`E0518`), `catch` (`E0519`/`E0520`),
+  unhandled fallible calls (`E0521`), and cleanup-body control-flow exits
+  (`E0511` extended to `errdefer`, `E0522` for `raise`/propagating `try` inside
+  a cleanup). The `analyzer` models the new statements and expressions, with
+  `raise` as a terminator and `catch` handler state scoped to the handler. The
+  LLVM backend lowers the outcome transport (tagged struct with a payload
+  union), the `Ok`-wrapped value and `Err`-wrapped `raise`/error returns,
+  `try`/`catch` as tag-branched blocks with the catch binding as a local, and
+  exit-reason-aware cleanup: `runDeferScope`/`unwindDefersTo` take an
+  `error_exit` flag, so `errdefer` bodies run only on error exits and are
+  disarmed on normal fall-through, sharing one LIFO registration order with
+  `defer`. Falling off the end of a `throws` function is a successful `Ok`
+  outcome. All new diagnostic codes (`E0512`–`E0522`, `E0607`) are documented in
+  `docs/diagnostics.md`.
+- **Validation:** `zig build`, `zig build test` (150 unit tests, including the
+  new parser tests), and the integration gate pass. The integration suite grew
+  from 247 to **274/0**: 10 positive fixtures (`errors_*.kyn` in `cases/`
+  covering `try` success/propagation, `raise`, `catch`, `errdefer` on error and
+  normal exits, `defer` in a throwing function, `void` success, payload-carrying
+  error enums, function-pointer calls, nested and loop-body cleanup ordering,
+  and `try` inside a catch handler) and 15 negative fixtures in `errors/`
+  covering every new diagnostic code. The diagnostic-documentation check passes
+  for all codes, and `git diff --check` is clean.
+- **Architecture confirmed in source:** `compiler/parser.zig` is recursive
+  descent; `compiler/ast.zig` already carries `FnDecl` / `FnType` signatures,
+  statement variants, and a `DeferStmt`; `compiler/types.zig` has structural
+  function signatures and reusable tagged-union metadata; `compiler/sema.zig`
+  resolves types and checks calls/returns, with `defer_depth` already rejecting
+  control-flow exits from `defer`; `compiler/ir.zig` is an explicit typed CFG;
+  `compiler/backend/llvm.zig` lowers tagged unions, branches, return exits, and
+  per-block `DeferScope` unwind stacks; `compiler/analyzer.zig` tracks flow and
+  definite assignment. The design therefore targets ordinary tagged outcome
+  values and explicit branches, not exception tables or an unwinder.
+- **Implementation risks to retain:** exact typed error compatibility across
+  direct and indirect calls; a synthesized `Ok(T)`/`Err(E)` transport without
+  teaching the C ABI classifier an unmeasured case; one-time evaluation of
+  fallible expressions; error cleanup on `raise` and `try` but not on a locally
+  handled failure; preserving interleaved LIFO `defer`/`errdefer` ordering;
+  capturing a return/error payload before cleanup; and maintaining per-iteration
+  registration in loops.
+- **Branch audit at the start of this work:** the active checkout was
+  `arena/54774707-kyn` at `9238764`, with no local source changes. GitHub listed
+  `main`, `arena/d217181f-kyn`, and `arena/c6df6f65-kyn`; the two topic branches
+  correspond to merged PRs #71–72 and #73–74. There were no open PRs or issues.
+  Local remote-tracking refs only had `origin/main`, so the GitHub API branch
+  listing was used to verify the other remote branches. This turn changes only
+  the design, continuity, and documentation references/status noted here.
+- **Toolchain note:** the Zig toolchain and the `clang` wrapper live under
+  `/tmp` (a `ziglang` PyPI venv and a `zig cc` shim), because the host has no
+  system Clang and `/tmp` is not part of the repository. They must be recreated
+  after a sandbox reset: `python3 -m venv /tmp/zigenv &&
+  /tmp/zigenv/bin/pip install ziglang`, plus a `/tmp/clang` shim running
+  `zig cc`, and `PATH=/tmp:/tmp/zigenv/lib/python3.11/site-packages/ziglang:$PATH`.
+- **Next step:** this increment is implemented and validated on
+  `arena/3306194b-kyn`; it is to be reviewed and merged into `review` (§65)
+  before any promotion to `main` or release. Do not start another feature
+  before this design is merged and its gates re-run on the merged result.
+
+## §65 — development promotion flow (`review` → `main` → release)
+
+The user directed that ongoing development continue through the GitHub `review`
+branch, with increments integrated there first. Once the combined result is
+implemented and validated, it is to be promoted to `main`, then released from a
+validated `main` commit using the existing release checklist.
+
+- New development increments should be reviewed and merged into `review` first;
+  keep `main` as the validated release line. The CI workflow is configured for
+  pushes and pull requests targeting both `review` and `main`.
+- Do not promote an incomplete feature. The current error-handling work remains
+  design-only until parser/AST, semantic analysis, CFG/LLVM lowering, cleanup
+  integration, feature tests, and documentation all pass their gates.
+- When the integrated result is ready, promote `review` to `main` through a PR
+  and verify the exact resulting `main` commit with CI and the clean-room release
+  gate. Only then create the tagged GitHub release from that exact commit, in
+  accordance with [`release-checklist.md`](release-checklist.md). Do not release
+  directly from `review`.
+- The retained GitHub branches are `arena/54774707-kyn`, `main`, and `review`.
+  PR #75 was retargeted to `review` to follow this integration path; it remains a
+  draft and unmerged because the error-handling feature is not implemented yet.
+  No release tag or artifact was created.
+
+## §66 — error-transport identity and `catch` handler typing (post-PR #76 fixes)
+
+PR #76 implemented explicit errors end to end and passed every gate it had. Two
+defects survived those gates because the fixture set pinned only `i32` and
+`void` success types, and both were found by executing a success-type matrix by
+hand rather than by re-reading the record.
+
+- **Defect 1 — the outcome transport was interned by type *address*.**
+  `Sema.outcomeType` caches one `Ok(T)`/`Err(E)` transport per structural
+  `(T, E)` pair, and its key compared both `*Type`s by pointer. That is only
+  sound for types that are canonical, and primitives, aggregates and enums are:
+  a declaration has exactly one `StructInfo`. A pointer, slice or array type is
+  **not** canonical — `resolveType` calls `types.makePointer`/`makeSlice`/
+  `makeArray` on every mention of the spelling — so `*u8` in a return type and
+  `*u8` in a parameter are distinct addresses that denote one type. Two
+  signatures agreeing on `*u8` therefore interned two transports, `__kyn_outcome_1`
+  and `__kyn_outcome_2`, and the emitter produced a function declared to return
+  the second while returning a value of the first. LLVM rejected the module:
+  `'%t14' defined with type '%struct.__kyn_outcome_1' but expected
+  '%struct.__kyn_outcome_2'`. The same split made a direct `catch` load the
+  payload through the wrong transport's union.
+  Fixed by interning structurally: the key's equality is `Type.eql` and its
+  hash is the new `types.structuralHash`, which agrees with `Type.eql` exactly
+  (address for `StructInfo`/`EnumInfo`, recursion for pointer/slice/array/`fn`).
+  The regression matrix (`*u8`, `[]u8`, `[N]u8` as success types, forwarding
+  through a second `throws` function, direct and forwarded `catch`) is pinned by
+  `cases/errors_pointer_success.kyn`.
+- **A silent defect underneath it, worth recording separately.** The original
+  `OutcomeKey` declared `hash` and `eql` methods taking `*std.hash.MapHasher`,
+  but the table was a `std.AutoHashMap`. `AutoHashMap` does not consult methods
+  declared on the key at all — it uses `std.meta.eql`, which compares `*Type`
+  fields by address — and `std.hash.MapHasher` does not exist in this std
+  version, so the methods were never even analyzed. They read like an
+  intentional structural comparison while doing nothing. The fix replaces them
+  with a real `Context` type (`std.HashMap` with an explicit `OutcomeKeyContext`),
+  which is the only way `std` lets a key carry its own equality.
+- **Defect 2 — a `catch` handler was checked for exact type equality.**
+  `checkCatch` compared the handler's type with `Type.eql`, so
+  `p() catch e => null` was `E0520` even when `p` returns a pointer, and every
+  unconstrained literal in a handler was rejected where the same literal is
+  accepted as an initializer. The handler produces the success value, so it is
+  now checked with `isAssignable`, which is the same rule an initializer and a
+  `return` follow. An incompatible handler is still `E0520`, and its diagnostic
+  still names the exact type found (`cases/errors_catch_handler_pointer.kyn` is
+  the negative case: `null` for an `i32` success stays an error).
+- **Gate:** `zig fmt --check` clean, `zig build test` **152/152** (was 150: two
+  new unit tests — `types` pins the hash/`eql` contract for freshly allocated
+  pointer/slice/array types and for the `throws` effect, `sema` pins that one
+  structural pair interns one transport and a different pair does not), the
+  integration suite **276/0** in Debug and ReleaseSafe (was 274/0: one positive
+  and one negative fixture added), the diagnostic-documentation check
+  (**163** codes), the documentation-link check (24 files) and version metadata
+  all pass. No new diagnostic codes were needed.
+- **Documentation reconciled in the same pass.** The reference still listed
+  `throws`/`raise`/`try`/`catch`/`errdefer` as unimplemented in §7, still said
+  `for` was "reserved, not implemented" in §4, and still listed unions, packed
+  structs, bitfields and `align(N)` as unsupported — all four were stale.
+  `grammar.ebnf`, which calls itself authoritative, had no production for
+  `throws`, `raise`, `errdefer`, `try`, `catch` or function types. Both are
+  corrected, `errdefer` gained its own reference section (§4.5), `try`/`catch`
+  precedence is stated in §5.6, `design-errors.md` and the README status row
+  are updated, and the two stale "not implemented" claims in
+  `memory-model.md` and `diagnostics.md` are fixed.
+- **Next task:** the design's §7 matrix is now genuinely covered for success
+  types, but the callee-side ABI question it defers in §8 — giving a fallible
+  signature a measured C representation so `extern`/`export` can be fallible —
+  is still open, and so is `align(N)`-style aggregate work only if a new design
+  asks for it. The next increment should be selected from the roadmap's open
+  items rather than assumed from this note.
+
+## §67 — one option parser for both command-line tools
+
+`kync` and `kyn-build` each carried a hand-written argument loop. They had
+already drifted, and both reported failures badly: `kync` printed a raw Zig
+error name (`kyn: MissingOutputPath`, `kyn: UnknownOption`) and `kyn-build`
+printed the usage text without saying what was wrong. Neither had a test.
+
+- **What exists now:** `compiler/cli.zig`, a declarative parser with no
+  dependencies beyond `std`. A caller declares a `Spec` table
+  (`long`/`short`/`arity`/`id`) and reads results by id through
+  `Parsed.has`/`Parsed.value`. `parseWith` takes the `Trailing` policy, so `--`
+  is either a terminator that rejects a tail or one that captures it verbatim.
+  A failure is a `Failure` value carrying a `kind`, the offending argument and,
+  for a missing value, the spec it belongs to; `Failure.message` renders it.
+- **Deliberately out of scope:** joined `--name=value`/`-ovalue`, clustered
+  short flags, and repeated-option accumulation. No caller writes any of them,
+  and each would be another spelling to test; the last-value-wins rule for a
+  repeated option is what both tools already did. All three are pinned by tests
+  that assert the rejection, so adding one later is a deliberate change.
+- **Behaviour preserved and improved:** the command word is still optional in
+  `kync` (`kync file.kyn` means `kync build file.kyn`), `-h`/`--help` and
+  `--version` still short-circuit, and every usage failure still exits 2. What
+  changed is the message: `kyn: option '--profile' needs a value`,
+  `kyn: unknown profile 'turbo'; expected debug, safe, release or fast`,
+  `kyn: no source file given`, `kyn-build: unexpected argument 'stray'; use
+  --file <path> to name the build file`.
+- **Two of my own errors, recorded again.** (a) I placed a `//!` doc comment
+  after code in `compiler/modules.zig`, which is a syntax error. (b) The `--`
+  tail fixture passed two arguments to `argv.kyn`, which requires exactly three
+  and exits `argc + strlen(argv[1]) + strlen(argv[3])`; I predicted 12 from
+  memory and got 100 from `argc != 4`. Same class as §60 and §63: the expected
+  value is computed from the code, not guessed. The fixture now passes three
+  option-shaped arguments, so a tail that were re-parsed would fail loudly.
+- **Gate:** `zig fmt --check` clean, `zig build test` **165/165** (was 152:
+  thirteen new `cli.zig` tests), integration **285/0** in Debug and ReleaseSafe
+  (was 276/0: a new `command line` section with nine checks covering both tools
+  and the `--` pass-through), diagnostic-docs 163 codes, 28 documentation links,
+  versions `0.1.0-alpha.5`.
+- **Next task:** the queue's next unblocked item is ELF symbol/section
+  inspection (`docs/development/IMPLEMENTATION_ORDER.md`, item 4), which is the
+  foundation for the binary-size analyzer. The C representation for fallible
+  signatures (item 2) still needs a measured Clang comparison first and is the
+  larger of the two.
+
+## §68 — `kyn-elf`: the first inspection tool
+
+The toolchain could produce an object and an executable but nothing in the
+repository could say what was in them. The only ELF knowledge in the tree was
+one `od` call in the integration suite reading `e_machine` at offset 18.
+
+- **Shape:** `tools/elf.zig` is a library (header, section headers, symbols and
+  three totals) with 11 unit tests over a real 600-byte ELF64 fixture assembled
+  byte by byte; `tools/main.zig` is the `kyn-elf` command line with four views
+  (`all`, `header`, `sections`, `symbols`). The reader is a library because the
+  binary size analyzer needs the same model, and a `main` that parsed ELF inline
+  could not be reused without copying it.
+- **Refusals are named.** Not-ELF, ELF32, big-endian and out-of-range offsets
+  each produce a distinct error and a user-facing sentence saying what is wrong
+  with the *file*, not which internal error fired. Unknown `e_type`, machine and
+  section type keep their raw number instead of being hidden.
+- **The size summary must balance, and the first one did not.** My first version
+  summed section contents and the header table and printed that beside the file
+  size, where it came up 11 bytes short: inter-section alignment padding was
+  never counted. The integration test caught it. The summary now prints
+  `elf header + section contents + section headers + alignment and gaps` and the
+  invariant `file bytes = those four` is asserted against a real object. A size
+  report whose parts do not add up to the whole is worse than no report, because
+  it looks authoritative. `NOBITS` (`.bss`) stays a separate line: it has a size
+  and no file bytes, so folding it into either total would be wrong.
+- **A second real defect, found by trying the flag in a natural order.** The
+  command word was only recognised in `argv[1]`, so `kyn-elf -w symbols obj`
+  failed as "one file is expected" while `kyn-elf symbols obj` worked. It is now
+  recognised in any position, with two command words rejected explicitly, and
+  the equivalence of the two orders is asserted by `diff` in the suite.
+- **Two of my own slips, recorded again.** Both were in test expectations, not
+  in the parser: I predicted 32 bytes for a 33-byte string table, and I wrote
+  `e_machine` where I meant `e_type` (offset 16, not 18). Same rule as §60, §63
+  and §67: derive the expected value from the fixture — the test now computes
+  `text_bytes.len + 24 + strtab.len + shstrtab.len` itself.
+- **Wiring:** `build.zig` gains the `kyn-elf` artifact and a `tools/tests.zig`
+  test step, and one `kyn_cli` module is shared by `tools/main.zig` and the tool
+  tests so `compiler/cli.zig` exists once and no tool reaches into `compiler/`
+  by a relative path.
+- **The integration check was environment-coupled, and CI proved it.** My first
+  version asserted `.text` at section index 1, which held locally (9 sections)
+  and failed on the CI runner (8 sections, `.strtab` first, `.text` second,
+  because the system clang there lays the object out differently). Section order
+  and count are properties of the assembler, not of this tool, so that check was
+  testing the wrong thing. Rows are now identified by name and type, the
+  environment-independent invariant "the table prints exactly as many rows as the
+  header declares" was added, and both were verified against a hand-written
+  CI-shaped output before pushing. This is the mirror of the log's older
+  "generated values must be derived" rule: an *assertion* about a generated file
+  must not encode this machine's layout either.
+- **Gate:** `zig fmt --check` clean, `zig build test` **176/176** (was 165: 11
+  new `elf.zig` tests), integration **295/0** in Debug and ReleaseSafe (was 285:
+  a new `elf inspection` section with 10 checks), diagnostic-docs 163 codes, 29
+  documentation links, versions `0.1.0-alpha.5`.
+- **Next task:** the binary size analyzer (queue item 5) consumes exactly this
+  module: per-symbol and per-section attribution, and a comparison between two
+  objects so a change's cost is visible. Beyond that the queue's next
+  independent item is the benchmark harness.
+
+### §68.1 — integration of PR #81 into `review`
+
+- PR #81 merged into `review` as **`124d587`**; commits `31b3f78` (feature) and
+  `5cc1e42` (the environment-coupling fix). `main` untouched (`9238764`).
+- The first CI run **failed for a real reason**: the `elf header and sections`
+  check asserted `.text` at section index 1 and `.symtab` by spelling. On the CI
+  runner the system clang emits 8 sections with `.strtab` first and `.text`
+  second; locally the toolchain emits 9 with `.text` first. Rows are now matched
+  by name and type, and a new check asserts that the printed table has exactly
+  as many rows as the header declares. Fixing only the symptom would have left
+  the same class of failure for the next assembler.
+- Re-validated in a fresh clone of `review` (`/tmp/rc3`): `zig fmt --check
+  build.zig compiler build-system tools` clean, `zig build test` **176/176**,
+  integration **296/0** in Debug and ReleaseSafe, 163 diagnostic codes, 29
+  documentation links, versions `0.1.0-alpha.5`, and `kyn-elf --version` prints
+  `0.1.0-alpha.5` from the installed binary.
+- Lesson for the next cycle, alongside the older "derive generated values":
+  **a test that asserts a property of a generated file must not encode this
+  machine's layout either.** Identify rows by name and type; assert the tool's
+  own invariants (counts agree, totals add up), not the assembler's choices.
+
+## §69 — one command to enter Kyn: `kyn new/build/run/verify/inspect/clean`
+
+The toolchain had `kync` and `kyn-build`, and neither was the way in: the
+documented command names a path inside the build tree and offers `emit-llvm` in
+the same help text as `build`. There was no way to create a project at all.
+
+- **Shape:** `tools/kyn.zig` (command line + delegation) and
+  `tools/project.zig` (find, read, create: 11 unit tests). `kyn build` runs
+  `kyn-build`; `kyn run` runs `kyn-build` then the artifact; `kyn verify` runs
+  `kync check` per listed source; `kyn inspect` runs `kyn-elf`; `kyn new` writes
+  `kyn.build` and `src/main.kyn` from a template that is tested to round-trip
+  through the reader. `check`/`emit-llvm`/`emit-obj` still pass through to
+  `kync`, listed under `kyn help all`: a diagnostic command a compiler has is
+  not removed by hiding it from help, only made undiscoverable.
+- **No second implementation.** The delegate is resolved next to the `kyn`
+  binary (`KYNC`/`KYN_BUILD`/`KYN_ELF` override), streams are inherited rather
+  than captured, and the exit status is the delegate's. The friendly surface has
+  no semantics of its own to drift from the tools.
+- **Defect 1: an unknown command succeeded.** `kyn frobnicate` exited 0, because
+  a non-command first word fell through to the positionals. A typo must never be
+  the one case that succeeds; it is now a usage error with exit 2.
+- **Defect 2, and the important one: redirected output was corrupted.**
+  `kyn build > log` wrote `  entry2: buildi` — the delegate's line truncated
+  mid-word. The cause is not buffering order: `std.Io.File.Writer.init` in Zig
+  0.17 is *positional*, writing with `pwrite` at its own tracked offset while
+  the child advances the shared file offset, so the two overwrite each other.
+  On a terminal the offset is ignored, which is why it only appeared on
+  redirection. Fixed at two levels: the compiler, the build system and both
+  tools now use `initStreaming` for stdout/stderr (they are streams, shared with
+  children), and `kyn` writes its own lines only after a delegate exits. Proven
+  with a minimal reproducer before touching the code: a child using positional
+  writes erases its parent's earlier line when both are redirected to the same
+  file. This also fixes plain shell use such as `kync build x > f` followed by
+  appending another tool's output.
+- **Three of my own test-expectation slips, same class as §60/§63/§68:** the
+  `argc` of a program launched as `-- one two` is 3, not 4; `kyn-build` writes
+  its progress on stdout while I first asserted its stderr; and `[ -x ]` was
+  checked on a path built from the wrong directory. Every expected value is now
+  derived from the invocation or printed by the tool on failure.
+- **Wiring:** `build.zig` adds the `kyn` artifact; `packaging/make-dist.sh`
+  stages four binaries instead of two and verifies each with `--version`;
+  `check_versions.py` takes `--kyn` and is called with it from both the suite
+  and `release-check.sh`, so the new binary cannot ship with a stale version.
+- **Gate:** `zig fmt --check build.zig compiler build-system tools` clean,
+  `zig build test` **188/188** (was 176: 165 compiler + 23 tool tests), integration **310/0** (was 296) with a
+  new `kyn entry point` section of 14 checks, 163 diagnostic codes, 30
+  documentation links, versions `0.1.0-alpha.5`.
+- **A fourth slip, this one mine in the tests and worth recording:** the two
+  temporary-directory tests resolved `TmpDir.sub_path` against the *current
+  directory* to get an absolute path. `sub_path` is relative to
+  `.zig-cache/tmp`, so every run created `<repo>/<random>/demo` in the
+  repository root and left it there. Chasing it took several wrong guesses
+  (cleanup ordering, a second defer, a closed descriptor) before printing the
+  actual error showed nothing, because the deletion was correct — the directory
+  being deleted was not the one being written to. `tmp.dir.realPathFileAlloc`
+  is the answer: ask the directory for its own path instead of recomposing it.
+  Rule: when a temporary-path test leaves files behind, print where the code
+  *thinks* it is before changing the cleanup.
+- **CI found a fifth environment-coupled assertion, same class as §68.1.** The
+  `kyn inspect` check required `Type: EXEC`; on the CI runner the build produced
+  `DYN`, because a system clang links PIE by default while this sandbox's
+  `zig cc` does not. Verified directly: linking the *same* object with `-pie`
+  changes `EXEC` to `DYN`. The check now asserts what belongs to the tool — a
+  `File:` line naming the artifact, a `Type: EXEC|DYN`, a machine and a section
+  table — instead of what belongs to the linker.
+- **Next task:** the binary size analyzer (queue item 5) is still the next
+  item; `kyn inspect` now gives it a natural home.
+
+### §69.1 — integration of PR #83 into `review`
+
+- PR #83 merged into `review` as **`0255b13`**; commits `671bcbb` (the feature)
+  and `534b8c2` (the CI fix). `main` untouched (`9238764`).
+- CI failed on the first run for a real reason, and it was the *third* variant of
+  the same mistake class in two cycles: the `kyn inspect` check required
+  `Type: EXEC`, and on the runner a system clang links PIE, producing `DYN`.
+  Proven rather than assumed — linking the same object with `-pie` flips `EXEC`
+  to `DYN` — so the check now asserts the report's structure (artifact named, a
+  type, a machine, a section table) instead of the linker's choice.
+- Re-validated in a fresh clone of `review` (`/tmp/rc5`): fmt clean,
+  `zig build test` **188/188**, integration **310/0** in Debug and ReleaseSafe,
+  163 diagnostic codes, 30 documentation links, versions `0.1.0-alpha.5`, and the
+  whole user flow with `zig-out/bin` on `PATH` and no override variables:
+  `kyn new hello && cd hello && kyn build && kyn run && kyn verify &&
+  kyn inspect && kyn clean`.
+- The rule from §68.1 now has a second form: **an assertion about a produced
+  binary must not encode the local toolchain's layout *or its linking style*.**
+  Both times the failing check had passed locally, and both times the fix was to
+  assert the tool's own guarantee instead of the environment's output.

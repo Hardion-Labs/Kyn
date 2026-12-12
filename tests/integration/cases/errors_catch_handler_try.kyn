@@ -1,0 +1,23 @@
+// A `catch` handler may itself use `try` when the enclosing function declares
+// the same error type: the handler's error propagates out of the function.
+enum NetError { refused }
+
+fn fetch(flag: i32) i32 throws NetError {
+    if (flag == 1) {
+        raise NetError.refused;
+    }
+    return 42;
+}
+
+fn other() i32 throws NetError {
+    return try fetch(1);
+}
+
+fn call() i32 throws NetError {
+    const value = fetch(1) catch e => try other();
+    return value;
+}
+
+fn main() i32 {
+    return call() catch e => 37;
+}

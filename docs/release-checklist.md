@@ -4,6 +4,14 @@ Kyn releases are cut only from a validated commit on `main`. A release is a
 public promise, even for an alpha. Tags are never moved and releases are never
 published for a different commit.
 
+## Promotion path
+
+Ongoing development is integrated into the `review` branch first. Once the
+combined result is complete and validated there, promote `review` to `main` via a
+pull request. Run the release gate against the exact `main` commit and publish
+the release from that commit only; never release directly from `review`. The
+release gate and final human authorization below still apply.
+
 ## Command
 
 From the repository root:

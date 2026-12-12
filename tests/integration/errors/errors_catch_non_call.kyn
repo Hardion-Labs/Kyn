@@ -1,0 +1,10 @@
+// `catch` expects a fallible call, not any expression.
+enum E { a }
+
+fn f() i32 {
+    return 5 catch e => 6;
+}
+
+fn main() i32 {
+    return 0;
+}

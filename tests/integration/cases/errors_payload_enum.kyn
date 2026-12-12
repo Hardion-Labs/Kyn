@@ -1,0 +1,29 @@
+// A payload-carrying error enum: the error value travels through `raise`,
+// `try` and `catch` with its data intact, and `match` dispatches on it.
+enum NetError {
+    refused,
+    failed(i32),
+}
+
+fn fetch(flag: i32) i32 throws NetError {
+    if (flag == 1) {
+        raise NetError.failed(21);
+    }
+    return 42;
+}
+
+fn call() i32 throws NetError {
+    return try fetch(1);
+}
+
+fn handle(e: NetError) i32 {
+    match (e) {
+        NetError.refused => { return 0; },
+        NetError.failed(code) => { return code; },
+        _ => { return 0; },
+    }
+}
+
+fn main() i32 {
+    return call() catch e => handle(e);
+}

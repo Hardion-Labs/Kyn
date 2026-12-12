@@ -1,0 +1,471 @@
+//! A small, dependency-free command-line option parser.
+//!
+//! The parser is *declarative*: a caller lists the options it accepts in a
+//! `Spec` table and reads the result by `id`. Adding an option is one table
+//! entry rather than another branch in a hand-written loop, and the same
+//! implementation serves `kync` and `kyn-build`, which previously carried two
+//! divergent hand-rolled parsers (one of which reported failures as raw Zig
+//! error names).
+//!
+//! Deliberately not implemented, because no current caller needs them and an
+//! unused parser is a place for silent bugs to live:
+//!
+//! - `--name=value` and `-ovalue` joined forms (both CLIs spell `-o value`);
+//! - clusterded short flags (`-abc`) and a combined `-h`/`--help` family;
+//! - subcommand routing (`kync` parses its command word itself, before this
+//!   parser sees the rest);
+//! - repeated options (the last value wins, which is what both callers do).
+//!
+//! Adding any of them is a separate increment with its own fixtures.
+
+const std = @import("std");
+
+/// Whether an option carries a value.
+pub const Arity = enum {
+    /// A presence-only option: `--keep-ir`.
+    flag,
+    /// An option that consumes the following argument: `-o path`.
+    value,
+};
+
+/// One accepted option.
+///
+/// At least one of `long`/`short` must be present; `long` is spelled without
+/// the leading `--` and `short` without the leading `-`. `id` is the caller's
+/// handle for reading the result and must be unique within a table -- both
+/// properties are pinned by unit tests rather than by types, because making
+/// them types would force callers into a comptime-verifiable shape for no
+/// benefit at this size.
+pub const Spec = struct {
+    long: ?[]const u8 = null,
+    short: ?[]const u8 = null,
+    arity: Arity = .flag,
+    id: u16,
+};
+
+/// What happens at the `--` terminator.
+pub const Trailing = enum {
+    /// `--` and everything after it are unexpected positional arguments. For a
+    /// command whose argument list is fully described by the spec.
+    reject,
+    /// Everything after `--` is captured verbatim in `Parsed.trailing` and is
+    /// not inspected again. For `kync run`, where the tail is the program's own
+    /// argument vector.
+    capture,
+};
+
+pub const FailureKind = enum {
+    unknown_option,
+    missing_value,
+    unexpected_positional,
+};
+
+/// Why a parse failed, and which argument caused it.
+pub const Failure = struct {
+    kind: FailureKind,
+    /// The offending token, as it appeared in `argv`. For `missing_value` this
+    /// is the option that wanted one, not the (absent) value.
+    argument: []const u8,
+    /// The spec the failure refers to, when one matched: a `missing_value` names
+    /// the option, an `unknown_option` names nothing.
+    spec_id: ?u16 = null,
+
+    /// Renders the failure as a one-line message, without a trailing newline or
+    /// a program prefix, so each caller can format it in its own voice.
+    pub fn message(self: Failure, buffer: []u8) []const u8 {
+        return switch (self.kind) {
+            .unknown_option => std.fmt.bufPrint(buffer, "unknown option '{s}'", .{self.argument}) catch "unknown option",
+            .missing_value => std.fmt.bufPrint(buffer, "option '{s}' needs a value", .{self.argument}) catch "option needs a value",
+            .unexpected_positional => std.fmt.bufPrint(buffer, "unexpected argument '{s}'", .{self.argument}) catch "unexpected argument",
+        };
+    }
+};
+
+/// The result of a successful parse.
+pub const Parsed = struct {
+    specs: []const Spec,
+    /// Parallel to `specs`: the value supplied for a `.value` option, or null.
+    values: []const ?[]const u8,
+    /// Parallel to `specs`: whether the option appeared at all. Kept separately
+    /// from `values` so a flag and a value option read the same way.
+    seen: []const bool,
+    /// Arguments that matched no option, in order.
+    positionals: []const []const u8,
+    /// The tail after `--`, when `Trailing.capture` was in effect.
+    trailing: []const []const u8,
+
+    fn indexOf(self: Parsed, id: u16) ?usize {
+        for (self.specs, 0..) |spec, i| {
+            if (spec.id == id) return i;
+        }
+        return null;
+    }
+
+    /// Whether the option with `id` appeared. False for an id the table does
+    /// not declare, so a typo in a caller is a plain "not supplied" rather than
+    /// an out-of-bounds read.
+    pub fn has(self: Parsed, id: u16) bool {
+        const i = self.indexOf(id) orelse return false;
+        return self.seen[i];
+    }
+
+    /// The value supplied for the option with `id`, or null when it did not
+    /// appear.
+    pub fn value(self: Parsed, id: u16) ?[]const u8 {
+        const i = self.indexOf(id) orelse return null;
+        return self.values[i];
+    }
+};
+
+pub const Outcome = union(enum) {
+    parsed: Parsed,
+    failure: Failure,
+};
+
+/// Parses `argv`, which includes the program name at index 0. The program name
+/// is skipped; it is never interpreted as an option or a positional.
+///
+/// Every returned slice aliases `argv`; only the per-spec bookkeeping and the
+/// positional/trailing lists are allocated, and they live in `allocator`.
+pub fn parse(allocator: std.mem.Allocator, argv: []const []const u8) error{OutOfMemory}!Outcome {
+    return parseWith(allocator, argv, &.{}, .reject);
+}
+
+/// The full form: `specs` declares the accepted options and `trailing` decides
+/// what `--` means.
+pub fn parseWith(
+    allocator: std.mem.Allocator,
+    argv: []const []const u8,
+    specs: []const Spec,
+    trailing: Trailing,
+) error{OutOfMemory}!Outcome {
+    const values = try allocator.alloc(?[]const u8, specs.len);
+    @memset(values, null);
+    const seen = try allocator.alloc(bool, specs.len);
+    @memset(seen, false);
+    var positionals: std.ArrayList([]const u8) = .empty;
+    var tail: std.ArrayList([]const u8) = .empty;
+
+    var i: usize = 1; // argv[0] is the program name.
+    while (i < argv.len) : (i += 1) {
+        const arg = argv[i];
+
+        if (std.mem.eql(u8, arg, "--")) {
+            const rest = argv[i + 1 ..];
+            switch (trailing) {
+                .capture => try tail.appendSlice(allocator, rest),
+                .reject => if (rest.len > 0) return .{ .failure = .{
+                    .kind = .unexpected_positional,
+                    .argument = rest[0],
+                } },
+            }
+            break;
+        }
+
+        if (isLongOption(arg)) {
+            const name = arg[2..];
+            const slot = findLong(specs, name) orelse return .{ .failure = .{
+                .kind = .unknown_option,
+                .argument = arg,
+            } };
+            seen[slot] = true;
+            if (specs[slot].arity == .value) {
+                if (i + 1 >= argv.len) return .{ .failure = .{
+                    .kind = .missing_value,
+                    .argument = arg,
+                    .spec_id = specs[slot].id,
+                } };
+                i += 1;
+                values[slot] = argv[i];
+            }
+            continue;
+        }
+
+        if (isShortOption(arg)) {
+            const slot = findShort(specs, arg[1..]) orelse return .{ .failure = .{
+                .kind = .unknown_option,
+                .argument = arg,
+            } };
+            seen[slot] = true;
+            if (specs[slot].arity == .value) {
+                if (i + 1 >= argv.len) return .{ .failure = .{
+                    .kind = .missing_value,
+                    .argument = arg,
+                    .spec_id = specs[slot].id,
+                } };
+                i += 1;
+                values[slot] = argv[i];
+            }
+            continue;
+        }
+
+        // Anything else beginning with `-` looks like an option but matches no
+        // spec: a lone `-`, a clustered `-vv`, or a joined `--name=value`.
+        // Rejecting it is what both CLIs did before this module existed, and it
+        // is more honest than silently treating it as a positional file name.
+        if (arg.len > 0 and arg[0] == '-') return .{ .failure = .{
+            .kind = .unknown_option,
+            .argument = arg,
+        } };
+
+        try positionals.append(allocator, arg);
+    }
+
+    return .{ .parsed = .{
+        .specs = specs,
+        .values = values,
+        .seen = seen,
+        .positionals = try positionals.toOwnedSlice(allocator),
+        .trailing = try tail.toOwnedSlice(allocator),
+    } };
+}
+
+/// `--name`. A bare `--` is the terminator and is handled before this.
+fn isLongOption(arg: []const u8) bool {
+    return arg.len > 2 and std.mem.startsWith(u8, arg, "--");
+}
+
+/// `-x` with exactly one character after the dash. `-` alone and `-abc` are
+/// *not* options: the language has no notion of a lone `-` (stdin) or of
+/// clustered short flags, and treating them as unknown is more honest than
+/// silently inventing a meaning.
+fn isShortOption(arg: []const u8) bool {
+    return arg.len == 2 and arg[0] == '-';
+}
+
+fn findLong(specs: []const Spec, name: []const u8) ?usize {
+    for (specs, 0..) |spec, i| {
+        const long = spec.long orelse continue;
+        if (std.mem.eql(u8, long, name)) return i;
+    }
+    return null;
+}
+
+fn findShort(specs: []const Spec, name: []const u8) ?usize {
+    for (specs, 0..) |spec, i| {
+        const short = spec.short orelse continue;
+        if (std.mem.eql(u8, short, name)) return i;
+    }
+    return null;
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+const testing = std.testing;
+
+const TestOpt = enum(u16) {
+    output,
+    profile,
+    verbose,
+};
+
+const test_specs = [_]Spec{
+    .{ .short = "o", .arity = .value, .id = @backingInt(TestOpt.output) },
+    .{ .long = "profile", .arity = .value, .id = @backingInt(TestOpt.profile) },
+    .{ .long = "verbose", .arity = .flag, .id = @backingInt(TestOpt.verbose) },
+};
+
+fn expectParsed(outcome: Outcome) !Parsed {
+    return switch (outcome) {
+        .parsed => |p| p,
+        .failure => |f| {
+            var buf: [128]u8 = undefined;
+            std.debug.print("unexpected parse failure: {s}\n", .{f.message(&buf)});
+            return error.TestUnexpectedFailure;
+        },
+    };
+}
+
+fn expectFailure(outcome: Outcome, kind: FailureKind, argument: []const u8) !void {
+    switch (outcome) {
+        .parsed => return error.TestExpectedFailure,
+        .failure => |f| {
+            try testing.expectEqual(kind, f.kind);
+            try testing.expectEqualStrings(argument, f.argument);
+        },
+    }
+}
+
+test "parses short and long value options and a flag" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const argv = [_][]const u8{ "prog", "-o", "out.bin", "--profile", "safe", "--verbose" };
+    const parsed = try expectParsed(try parseWith(a, &argv, &test_specs, .reject));
+
+    try testing.expectEqualStrings("out.bin", parsed.value(@backingInt(TestOpt.output)).?);
+    try testing.expectEqualStrings("safe", parsed.value(@backingInt(TestOpt.profile)).?);
+    try testing.expect(parsed.has(@backingInt(TestOpt.verbose)));
+    try testing.expectEqual(@as(usize, 0), parsed.positionals.len);
+}
+
+test "the program name is never read as an option or a positional" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // A program named like an option must not be interpreted as one.
+    const argv = [_][]const u8{ "--verbose", "file.kyn" };
+    const parsed = try expectParsed(try parseWith(a, &argv, &test_specs, .reject));
+    try testing.expect(!parsed.has(@backingInt(TestOpt.verbose)));
+    try testing.expectEqual(@as(usize, 1), parsed.positionals.len);
+    try testing.expectEqualStrings("file.kyn", parsed.positionals[0]);
+}
+
+test "an absent option reads as absent, and an unknown id does not crash" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const argv = [_][]const u8{"prog"};
+    const parsed = try expectParsed(try parseWith(a, &argv, &test_specs, .reject));
+    try testing.expect(!parsed.has(@backingInt(TestOpt.verbose)));
+    try testing.expectEqual(@as(?[]const u8, null), parsed.value(@backingInt(TestOpt.profile)));
+    // An id the table never declares: "not supplied", never a panic.
+    try testing.expect(!parsed.has(999));
+    try testing.expectEqual(@as(?[]const u8, null), parsed.value(999));
+}
+
+test "an unknown option names itself in the failure" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const argv = [_][]const u8{ "prog", "--nope" };
+    try expectFailure(try parseWith(a, &argv, &test_specs, .reject), .unknown_option, "--nope");
+
+    var buf: [128]u8 = undefined;
+    const f: Failure = .{ .kind = .unknown_option, .argument = "--nope" };
+    try testing.expectEqualStrings("unknown option '--nope'", f.message(&buf));
+}
+
+test "a value option at the end reports a missing value, naming the option" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // The distinction that motivated the module: a hand-rolled parser that just
+    // returns `error.MissingValue` cannot tell the user *which* option it was.
+    const argv = [_][]const u8{ "prog", "--profile" };
+    const outcome = try parseWith(a, &argv, &test_specs, .reject);
+    try expectFailure(outcome, .missing_value, "--profile");
+    try testing.expectEqual(
+        @as(?u16, @backingInt(TestOpt.profile)),
+        outcome.failure.spec_id,
+    );
+
+    var buf: [128]u8 = undefined;
+    try testing.expectEqualStrings(
+        "option '--profile' needs a value",
+        outcome.failure.message(&buf),
+    );
+}
+
+test "a short option at the end also reports a missing value" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const argv = [_][]const u8{ "prog", "-o" };
+    try expectFailure(try parseWith(a, &argv, &test_specs, .reject), .missing_value, "-o");
+}
+
+test "a repeated option keeps the last value" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const argv = [_][]const u8{ "prog", "--profile", "debug", "--profile", "fast" };
+    const parsed = try expectParsed(try parseWith(a, &argv, &test_specs, .reject));
+    try testing.expectEqualStrings("fast", parsed.value(@backingInt(TestOpt.profile)).?);
+}
+
+test "positionals are collected in order" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const argv = [_][]const u8{ "prog", "one", "-o", "x", "two" };
+    const parsed = try expectParsed(try parseWith(a, &argv, &test_specs, .reject));
+    try testing.expectEqual(@as(usize, 2), parsed.positionals.len);
+    try testing.expectEqualStrings("one", parsed.positionals[0]);
+    try testing.expectEqualStrings("two", parsed.positionals[1]);
+}
+
+test "trailing arguments are captured verbatim and not re-inspected" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // The tail belongs to the program being run, so `--verbose` and `-o` after
+    // `--` must not be consumed as options of the parser itself.
+    const argv = [_][]const u8{ "prog", "--verbose", "--", "--verbose", "-o", "x", "positional" };
+    const parsed = try expectParsed(try parseWith(a, &argv, &test_specs, .capture));
+    try testing.expect(parsed.has(@backingInt(TestOpt.verbose)));
+    // Four tokens follow `--`, and all four belong to the program.
+    try testing.expectEqual(@as(usize, 4), parsed.trailing.len);
+    try testing.expectEqualStrings("--verbose", parsed.trailing[0]);
+    try testing.expectEqualStrings("-o", parsed.trailing[1]);
+    try testing.expectEqualStrings("x", parsed.trailing[2]);
+    try testing.expectEqualStrings("positional", parsed.trailing[3]);
+    try testing.expectEqual(@as(usize, 0), parsed.positionals.len);
+}
+
+test "with Trailing.reject, a bare -- with arguments after it is an unexpected positional" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const argv = [_][]const u8{ "prog", "--", "extra" };
+    try expectFailure(try parseWith(a, &argv, &test_specs, .reject), .unexpected_positional, "extra");
+
+    // A trailing `--` with nothing after it is harmless.
+    const empty = [_][]const u8{ "prog", "--" };
+    const parsed = try expectParsed(try parseWith(a, &empty, &test_specs, .reject));
+    try testing.expectEqual(@as(usize, 0), parsed.positionals.len);
+}
+
+test "a lone dash and clustered short flags are unknown options, not positional ones" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const lone = [_][]const u8{ "prog", "-" };
+    try expectFailure(try parseWith(a, &lone, &test_specs, .reject), .unknown_option, "-");
+
+    const clustered = [_][]const u8{ "prog", "-vv" };
+    try expectFailure(try parseWith(a, &clustered, &test_specs, .reject), .unknown_option, "-vv");
+}
+
+test "the joined --name=value form is not accepted" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Documented as out of scope: accepting it would make `--profile=safe` and
+    // `--profile safe` two spellings to test, and no caller writes the first.
+    const argv = [_][]const u8{ "prog", "--profile=safe" };
+    try expectFailure(try parseWith(a, &argv, &test_specs, .reject), .unknown_option, "--profile=safe");
+}
+
+test "spec table invariants: identifiers are unique and options are reachable" {
+    // A duplicate id would make `has`/`value` read the wrong slot, and an option
+    // with neither spelling could never be reached. Both are cheap to pin here
+    // and expensive to debug at a call site.
+    for (test_specs, 0..) |spec, i| {
+        try testing.expect(spec.long != null or spec.short != null);
+        if (spec.short) |short| try testing.expectEqual(@as(usize, 1), short.len);
+        for (test_specs[i + 1 ..]) |other| {
+            try testing.expect(spec.id != other.id);
+            if (spec.long != null and other.long != null) {
+                try testing.expect(!std.mem.eql(u8, spec.long.?, other.long.?));
+            }
+            if (spec.short != null and other.short != null) {
+                try testing.expect(!std.mem.eql(u8, spec.short.?, other.short.?));
+            }
+        }
+    }
+}

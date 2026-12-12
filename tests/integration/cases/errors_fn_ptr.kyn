@@ -1,0 +1,18 @@
+// An indirect call through a function pointer carries the same `throws E`
+// effect: the pointer's type declares it and `try` applies the same rules.
+enum NetError { refused }
+
+fn fetch(flag: i32) i32 throws NetError {
+    if (flag == 1) {
+        raise NetError.refused;
+    }
+    return 29;
+}
+
+fn call_via_ptr(f: fn(i32) i32 throws NetError) i32 throws NetError {
+    return try f(0);
+}
+
+fn main() i32 {
+    return call_via_ptr(fetch) catch e => 0;
+}

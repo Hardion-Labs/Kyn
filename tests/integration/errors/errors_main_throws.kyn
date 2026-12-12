@@ -1,0 +1,6 @@
+// The entry point is a C boundary: it may not declare `throws`.
+enum E { a }
+
+fn main() i32 throws E {
+    return 0;
+}

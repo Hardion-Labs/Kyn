@@ -1,0 +1,10 @@
+// `try` expects a fallible call, not any expression.
+enum E { a }
+
+fn f() i32 throws E {
+    return try 5;
+}
+
+fn main() i32 {
+    return 0;
+}

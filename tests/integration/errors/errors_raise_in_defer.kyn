@@ -1,0 +1,13 @@
+// A cleanup body cannot itself leave control flow.
+enum E { a }
+
+fn f() i32 throws E {
+    defer {
+        raise E.a;
+    }
+    return 0;
+}
+
+fn main() i32 {
+    return 0;
+}

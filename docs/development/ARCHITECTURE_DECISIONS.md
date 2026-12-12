@@ -1,0 +1,122 @@
+# Architecture decisions
+
+Decisions that constrain future increments. Each records *why*, so a later cycle
+does not quietly reverse it. Long-form rationale lives in
+[../continuity.md](../continuity.md); this is the short form.
+
+## AD-1 — Errors are explicit return values, never an unwinder
+
+`fn f(...) T throws E` fixes the error type in the signature. A fallible call is
+compiler-internal transport that must be consumed by `try` or `catch` at the
+place it happens. The transport is a synthesized `Ok(T)`/`Err(E)` aggregate laid
+out by the ordinary aggregate rules and returned through the ordinary return
+path. No exception tables, no unwind tables, no hidden global error slot, no
+allocation.
+
+Consequence: a trap is not an error. Overflow, division by zero, bounds and null
+dereference stay traps and cannot be caught. Turning them into errors would be a
+different language and would change the observable behaviour of existing code.
+
+## AD-2 — A synthesized type table keys on structural identity, not address
+
+`*Type` values are not canonical: `resolveType` allocates a fresh pointer, slice
+or array type for every mention of its spelling. Only primitives, `StructInfo`
+and `EnumInfo` have one object per declaration.
+
+Consequence: any table keyed by `*Type` must use `Type.eql` for equality and
+`types.structuralHash` for hashing. `std.AutoHashMap(K, V)` is only safe when
+`K` is itself address-stable; for a struct of `*Type` it compares by address and
+silently ignores `hash`/`eql` methods declared on the key. Use `std.HashMap` with
+an explicit `Context`, as `OutcomeKeyContext` does.
+
+## AD-3 — The C ABI is measured, never assumed
+
+Every boundary class in the classifier was probed against Clang before it was
+implemented, and each has an executable fixture that calls across the boundary in
+both directions. An unmeasured layout is rejected (`E0473`) rather than lowered
+with a guess.
+
+Consequence: a new boundary shape (including a fallible one) starts with a
+measurement, not with emitter code.
+
+## AD-4 — One record, reconciled against the code
+
+`docs/continuity.md` is the engineering record; `docs/development/` is an index
+into it, not a second source of truth. Before closing a cycle, every claim in the
+docs that the change contradicts is corrected in the same commit — the project
+rule is that no milestone is complete until implementation, tests and
+documentation agree. Several cycles have found stale "not implemented" claims
+(§62, §66); treat a documentation claim as unverified until checked.
+
+## AD-5 — Profile affects optimization only
+
+`debug`, `safe`, `release` and `fast` change `-O` and nothing else. No
+implemented check is removed by a profile, and adding a profile-specific
+observable behaviour requires a language-level decision plus profile-specific
+regressions. The suite runs the runtime-check fixtures under all four profiles.
+
+## AD-6 — No hidden runtime
+
+There is no `std` and no runtime support object linked into a program. Anything a
+program needs it links or writes itself. A future `std` must stay optional and
+must not introduce startup code, a global allocator or a panic handler that a
+freestanding target cannot provide.
+
+## AD-7 — Integration flows through `review`
+
+Increments are developed on a session branch, validated, then integrated into
+`review`; `main` is the validated release line and is promoted from `review` by
+PR, then released from that exact `main` commit through
+[../release-checklist.md](../release-checklist.md). Never release from `review`,
+never `push --force`, never discard unrelated working-tree changes.
+
+## AD-8 — One CLI parser, declared as a table
+
+`kync` and `kyn-build` share `compiler/cli.zig` rather than each owning a loop.
+A tool declares its accepted options as a `Spec` table and reads results by id;
+the parser owns the scanning rules.
+
+Options that neither tool writes are **rejected on purpose** and pinned by tests:
+joined `--name=value`, joined `-ovalue`, and clustered `-vv`. Each would be a
+second spelling to test for no benefit. Adding one is a deliberate change with
+its own fixtures, not an accident of a shared parser.
+
+Consequence: a new option is one table entry plus a mapping line, and the two
+tools cannot drift apart in what they accept or in how they report a failure. A
+usage failure always names the offending argument; a raw Zig error name is never
+user-facing output.
+
+## AD-9 — Inspection tools are libraries plus a thin command line
+
+An inspection tool splits into a parser module (`tools/elf.zig`) that is pure
+library code with its own unit tests, and a `main` that formats what the parser
+returns. The reader never prints and the printer never parses.
+
+Consequence: the next tool that needs the same model — the binary size analyzer
+— imports the module instead of copying it. Tests for the parser run against a
+byte-exact fixture in `zig build test`, independent of the command line.
+
+A report of *totals* must have an accounting invariant, and that invariant must
+be asserted. `kyn-elf`'s summary prints the ELF header, section contents, the
+section header table and the leftover alignment, and the suite asserts that the
+four add up to the file. The first version of that summary silently omitted 11
+bytes of padding; a total that does not add up is worse than no total, because
+it reads as authoritative.
+
+## AD-10 — One entry point that delegates; no second implementation
+
+A user-facing command may *compose* the tools but must not reimplement them.
+`kyn` owns exactly two behaviours of its own (creating a project, removing
+`build/`); everything else is delegated to the binary that already implements
+it, resolved as a sibling of `kyn` and overridable by an environment variable.
+
+Consequences:
+
+- Streams are inherited, never captured and re-emitted. The delegate's output is
+  the user's output, in the right order, in every redirection.
+- The exit status is the delegate's. `kyn run` returns the program's status.
+- Writers on `stdout`/`stderr` use `initStreaming`. These are streams shared
+  with children; the positional mode's private offset is wrong for them, and it
+  silently corrupts output whenever two processes write to the same redirected
+  file.
+- A command word that is not recognised is a usage error, never a positional.

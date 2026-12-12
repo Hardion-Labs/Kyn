@@ -1,0 +1,14 @@
+// The handler must produce the call's success type.
+enum E { a }
+
+fn g() i32 throws E {
+    return 1;
+}
+
+fn f() i32 {
+    return g() catch e => "x";
+}
+
+fn main() i32 {
+    return 0;
+}

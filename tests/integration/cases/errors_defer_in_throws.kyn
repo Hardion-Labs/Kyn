@@ -1,0 +1,28 @@
+// A plain `defer` still runs on a normal exit of a function that declares
+// `throws`; only error exits distinguish the two cleanup kinds.
+enum NetError { refused }
+
+var defer_ran: i32 = 0;
+
+fn fetch(flag: i32) i32 throws NetError {
+    if (flag == 1) {
+        raise NetError.refused;
+    }
+    return 42;
+}
+
+fn call() i32 throws NetError {
+    defer {
+        defer_ran = 13;
+    }
+    return try fetch(0);
+}
+
+fn read_defer() i32 {
+    return defer_ran;
+}
+
+fn main() i32 {
+    call() catch e => read_defer();
+    return read_defer();
+}
