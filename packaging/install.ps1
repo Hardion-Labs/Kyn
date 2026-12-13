@@ -3,7 +3,7 @@
     Kyn toolchain installer for Windows.
 
 .DESCRIPTION
-    Installs the prebuilt kync.exe and kyn-build.exe binaries shipped in this
+    Installs the prebuilt kyn.exe, kync.exe, kyn-build.exe and kyn-elf.exe binaries shipped in this
     archive into a prefix (default: %LOCALAPPDATA%\Programs\Kyn), adds the
     bin directory to the per-user PATH, and verifies the installation by
     running both binaries.
@@ -29,7 +29,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$Tools     = @('kync.exe', 'kyn-build.exe')
+$Tools     = @('kyn.exe', 'kync.exe', 'kyn-build.exe', 'kyn-elf.exe')
 $BinDir    = Join-Path $Prefix 'bin'
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $SrcBin    = Join-Path $ScriptDir 'bin'
@@ -127,5 +127,5 @@ foreach ($tool in $Tools) {
 }
 
 Write-Host ''
-Write-Host 'Kyn installed successfully. Try: kync --version'
+Write-Host 'Kyn installed successfully. Try: kyn --version'
 Write-Host "Uninstall any time with: .\install.ps1 -Uninstall -Prefix `"$Prefix`""

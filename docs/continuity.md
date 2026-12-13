@@ -3949,3 +3949,133 @@ the same help text as `build`. There was no way to create a project at all.
   binary must not encode the local toolchain's layout *or its linking style*.**
   Both times the failing check had passed locally, and both times the fix was to
   assert the tool's own guarantee instead of the environment's output.
+
+## §70 — promotion of `review` to `main` and the `0.1.0-alpha.6` release
+
+The user asked to merge `review` into `main` and publish an alpha release. Three
+facts had to be established before acting, and two of them changed the plan.
+
+- **`review` contained all of `main`** (25 commits ahead, 0 behind), so the
+  promotion was a fast-forward through PR #85, merged as `bf978c8`. Nothing was
+  discarded and no conflict needed interpreting.
+- **`v0.1.0-alpha.5` was not a usable base.** Its tag points at `38d1849`
+  (2026-11-12), which is *not* an ancestor of `main` — `main` starts at
+  `9238764` (2026-11-13), after a history rewrite — and the GitHub release has
+  **zero assets**. The tree also already declared `0.1.0-alpha.5`, so
+  "publish alpha.4" would have meant going backwards, and re-tagging alpha.5
+  would have meant moving a tag, which the project forbids. A new version was
+  the only correct answer: **`0.1.0-alpha.6`**.
+- **The packaging fix was the real find.** `make-dist.sh` had been updated to
+  stage four binaries, but `install.sh`, `install.ps1` and `INSTALL.md` still
+  listed two, so `kyn` and `kyn-elf` would never have reached a user. The
+  distribution script caught it by extracting the archive, installing it and
+  failing to find `bin/kyn-elf`. Fixed (PR #86, `4e51fff`), after which the
+  verification installs all four and `kyn build` compiles and runs an example
+  ("Hello from Kyn!") from the installed prefix.
+- **Release gate** on the exact `main` commit `8f469dd`: 14/17, the three
+  expected pre-release failures being the tag, the remote tag and the GitHub
+  release not existing yet. CI for that SHA: success.
+- **Version bump:** `compiler/main.zig`, `build-system/main.zig`, `tools/kyn.zig`,
+  `tools/main.zig`, `build.zig.zon`, README, roadmap, packaging docs and the
+  release checklist moved to `0.1.0-alpha.6`; `CHANGELOG.md` gained a
+  `[0.1.0-alpha.6]` section with the tooling work described, leaving
+  `[Unreleased]` empty rather than accumulating two releases in one heading.
+- **Rule learned:** a release version is not whatever number the last release
+  used plus one, and not what the request asks for if the tree disagrees. It is
+  the next unused version *above* what the tree already declares, tagged on a
+  commit that is reachable from `main` and has green CI. Both facts are cheap to
+  check and expensive to get wrong: a tag on an orphan commit ships assets for
+  code nobody can reproduce.
+
+### §70.1 — publishing `0.1.0-alpha.6`, and why the assets come from a runner
+
+- **Promotion:** PR #85 merged `review` into `main` as `bf978c8` (fast-forward,
+  nothing discarded). `main` moved on through #86 (`4e51fff`, packaging) and #87
+  (`9b03b32`, the version bump); the release was cut from **`329b9b8`**.
+- **Release gate:** `tools/release-check.sh 0.1.0-alpha.6 329b9b8…` →
+  **17/17**, no failures, including CI success for that exact SHA and clean-room
+  build, unit, metadata and integration. Tag `v0.1.0-alpha.6` is annotated and
+  points at that commit.
+- **Assets could not be uploaded from this environment, and that is worth
+  recording.** `gh release upload` fails with `EOF` because
+  `uploads.github.com` is not reachable (TLS handshake refused); the REST
+  `assets` endpoint answers 404 through `api.github.com`; and
+  `release-assets.githubusercontent.com` — where downloads redirect — is blocked
+  too. The token was valid and the release existed throughout; this was network,
+  not credentials. I did not conclude the release was broken, and I did not leave
+  it empty.
+- **Fix:** `.github/workflows/release.yml` builds the archives on a runner and
+  attaches them with `softprops/action-gh-release@v3`. It refuses to publish when
+  the requested version disagrees with `build.zig.zon` — an archive whose
+  `--version` differs from its tag is worse than no archive — and it runs
+  `packaging/make-dist.sh`, which extracts, installs and executes the Linux
+  archive and validates the Windows one, so a broken artifact fails before the
+  upload. Dispatched with `version=0.1.0-alpha.6`; the run succeeded and the
+  release now serves `kyn-0.1.0-alpha.6-linux-x86_64.tar.gz` (5,682,714 bytes),
+  `kyn-0.1.0-alpha.6-windows-x86_64.zip` (1,628,028 bytes) and `SHA256SUMS`
+  (217 bytes), each with a GitHub-computed `sha256` digest and state `uploaded`.
+- **What could not be verified from here:** downloading the assets end to end,
+  because the download host is blocked. What *was* verified: a range request by
+  asset URL returns `200` for all three, the workflow step that builds and
+  self-verifies the archives succeeded, and GitHub accepted every upload and
+  reports a digest. The remaining gap is stated rather than papered over.
+- **Rule:** when a release action fails on network reachability, check whether
+  the failure is *mine* or the environment's before concluding anything about
+  the repository, then move the operation to where it can succeed — here, the
+  runner that already has the credentials and the network.
+
+## §71 — the binary size analyzer: `size`, `compare`, and `kyn size`
+
+`kyn-elf` could say how big a binary was. It could not say **what the bytes were**,
+which is the only question that helps when a binary grows: "the file is 5776
+bytes" does not tell you whether to blame a function, a string table or
+alignment. Item 5 of the queue was exactly that gap.
+
+- **Measured before designing, and it changed the design.** `kync emit-obj`
+  inlines non-`export` functions: a three-function source produced an object
+  holding only `main`, while the same source with `export fn` produced all three.
+  The real object had `.text` = 65 bytes and symbols summing to 52. So symbols
+  never fill their section, and the 13-byte remainder is alignment padding, not a
+  bug. The rule that follows is the whole feature: **attribution must never
+  invent numbers.** A symbol claims its own `st_size`; whatever is left over in
+  the section is reported as *unattributed* rather than redistributed or dropped.
+- **Shape:** `tools/size.zig` is a library over `tools/elf.zig` — no second ELF
+  parser. It returns a `Report` of `SectionReport`s plus detached symbols, with
+  `totals()`, `compare()` keyed by `(section, name)`, and `delta()`. The views are
+  `kyn-elf size`, `kyn-elf size-json` and `kyn-elf compare before after`; the
+  friendly surface is `kyn size [--compare <old>]`, which resolves the artifact
+  through the same path `kyn inspect` uses so the two can never disagree about
+  which binary they describe.
+- **Four distinctions kept apart, each because merging them would be wrong rather
+  than merely coarse:** symbol bytes vs section bytes; unattributed padding vs
+  metadata (non-allocated tables) — left together, padding read as 294 bytes on a
+  file whose real padding was 13; file bytes vs memory bytes for `NOBITS`; and
+  symbols detached from any section (`SHN_ABS`, `SHN_COMMON`).
+- **Two defects that only appeared on real files, not fixtures:**
+  1. Every `.bss` symbol printed `OVERLAP` on a linked executable. `.bss` has no
+     file bytes, so comparing symbol sizes to `file_bytes` compares against zero.
+     Overlap is now against *capacity* — file size for `PROGBITS`, memory size for
+     `NOBITS` — and `NOBITS` reports no file padding by definition. The fixture
+     gained a real `NOBITS` section, and three older assertions that assumed its
+     absence were corrected rather than removed.
+  2. `kyn size --compare <old>` ran a plain `size`. The option parser maps each
+     option to a field by hand and the new one was missing from that map, so the
+     flag parsed and vanished. `--compare` is now also refused on every command
+     except `size`: an ignored option teaches a user that a build was compared
+     when it was not.
+- **Smaller lessons, same class as §60/§63/§68:** this Zig has no `{b}` format
+  spec (`{}` prints a bool); splitting a sign from its number across two format
+  arguments drifted out of sync and is now one conversion through a small
+  `signedText` helper; a printing helper's parameter named `report` shadowed the
+  existing `report()` function; and a global scratch allocator was replaced by an
+  explicit parameter once it was clear the report and the sorted rows must share
+  one arena.
+- **Gates:** `zig fmt --check` clean; `zig build test` **199/199**; integration
+  **321/0**; `zig test tools/size.zig` 22/22; attribution cross-checked against a
+  real `kyn build` artifact (`.text` 257 = 52 symbols + 205 padding, `.bss` in
+  `uninitialized`, no spurious overlap). 11 new unit tests and 11 new integration
+  checks, including "comparing a file with itself changes nothing", which is what
+  makes a comparison trustworthy.
+- **Not done, stated plainly:** no DWARF or linker-map recovery, so a stripped
+  binary yields sections and no names; no baseline file, history or growth
+  threshold; no cross-target or hardware validation.

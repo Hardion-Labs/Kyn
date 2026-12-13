@@ -45,8 +45,8 @@ wins; reconcile immediately. The long-form engineering record stays in
 | Release-readiness gate | `[DONE]` | `tools/release-check.sh` |
 | Robustness/fuzz corpus | `[DONE]` | `tests/integration/robustness.py` (902 inputs) |
 | ELF header/section/symbol inspection | `[DONE]` | `tools/elf.zig` (library, 11 tests) + `kyn-elf`; `docs/tools/elf.md`; `elf inspection` integration section |
+| Binary size analyzer (per-symbol/per-section attribution) | `[DONE]` | `tools/size.zig` (library, 11 tests); `kyn-elf size\|size-json\|compare`; `kyn size [--compare]`; `docs/tools/elf.md` §3a |
 | Project entry point (`kyn new/build/run/verify/inspect/clean`) | `[DONE]` | `tools/kyn.zig` + `tools/project.zig` (11 tests); `docs/tools/kyn.md`; `kyn entry point` integration section; shipped in release archives |
-| Binary size analyzer (per-symbol attribution, two-object comparison) | `[MISSING]` | next item; the section/symbol model it needs now exists |
 | Benchmark tool | `[MISSING]` | not started |
 | GDB/OpenOCD integration, flashing | `[MISSING]` | not started |
 | Project generator | `[MISSING]` | not started |
@@ -82,11 +82,11 @@ silently claim one. The only machine-code target exercised today is
 | Gate | Current |
 | --- | --- |
 | `zig fmt --check build.zig compiler build-system tools` | clean |
-| `zig build test` | 188/188 (165 compiler + 23 tool tests) |
-| `bash tests/integration/run.sh --no-build` | 310/0 (Debug and ReleaseSafe) |
+| `zig build test` | 199/199 (165 compiler + 34 tool tests) |
+| `bash tests/integration/run.sh --no-build` | 321/0 (Debug and ReleaseSafe) |
 | Diagnostic-documentation check | 163 codes |
 | Documentation-link check | 30 Markdown files |
-| Version metadata | `0.1.0-alpha.5` consistent |
+| Version metadata | `0.1.0-alpha.6` consistent |
 | Robustness corpus | 902 inputs, deterministic |
 | Cross-compilation | only `x86_64-linux-gnu`; nothing else is exercised |
 | Hardware | none available in this environment; every such test is unrun |

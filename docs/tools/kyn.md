@@ -11,6 +11,8 @@ kyn build            # build the project
 kyn run              # build and run it
 kyn verify           # type-check every listed source
 kyn inspect          # sections, symbols and sizes of the binary
+kyn size             # attribute the binary's bytes to symbols
+kyn size --compare build/entry/entry   # what changed since that build
 kyn clean            # remove build/
 kyn help             # everything, with `kyn help all` for the full list
 ```
@@ -42,6 +44,7 @@ runs it:
 | `run` | `kyn-build`, then the built program |
 | `verify` | `kync check`, once per listed source |
 | `inspect` | `kyn-elf` |
+| `size` | `kyn-elf size`, or `kyn-elf compare` with `--compare` |
 | `clean` | `kyn` itself — removes `build/` |
 | `check`, `emit-llvm`, `emit-obj` | `kync`, unchanged |
 
@@ -148,6 +151,26 @@ The second change is what `kyn` can do from its side; the first is a fix to the
 tools themselves, and it is what makes `tool-a > f; tool-b >> f` correct rather
 than corrupting.
 
+## 5a. `kyn size`
+
+`inspect` answers "what is in this binary"; `size` answers "**what is it made of,
+and what changed**". It resolves the project and artifact exactly as `inspect`
+does — one resolution path, two views — and then delegates:
+
+| Invocation | Runs |
+|:---|:---|
+| `kyn size` | `kyn-elf size <artifact>` |
+| `kyn size --compare <old>` | `kyn-elf compare <old> <artifact>` |
+
+The attribution itself lives in `tools/size.zig` and is described in
+[`elf.md`](elf.md) §3a. What matters here is the plumbing decision: the artifact
+is resolved once, in the same place as for `inspect`, so the two commands cannot
+disagree about *which* binary they are describing.
+
+`--compare` is rejected on every other command rather than accepted and ignored.
+An option that is silently dropped is how a user comes to believe a build was
+compared when it was not.
+
 ## 6. Layout and tests
 
 | Path | Contents |
@@ -164,14 +187,16 @@ through the reader and lists exactly one source; creation writes both files and
 reports them, and a second run keeps them; finding walks upwards, finds nothing
 at the root, and never searches for an explicit `--file`.
 
-**Integration (`tests/integration/run.sh`, section `kyn entry point`, 14
-checks).** Drives the real tools exactly as a user would, in a temporary
+**Integration (`tests/integration/run.sh`, section `kyn entry point`).** Drives the real tools exactly as a user would, in a temporary
 directory: create, build (artifact exists and both streams are checked), run,
 exit-status propagation (`return 7` → `kyn run` exits 7), argument forwarding
 (`argc=3` for two arguments), verify, inspect, finding the project from `src/`,
 clean (removes `build/` only), unknown command (exit 2), invalid project name
 (exit 2), the no-project message, the compiler diagnostic on a broken source,
-and `kyn check` still passing through to `kync`.
+and `kyn check` still passing through to `kync`. Three further checks cover
+`kyn size`: that it attributes the linked artifact and names it, that
+`--compare` against a copy of the same artifact reports no change, and that
+`--compare` on another command is refused with exit 2.
 
 ## 7. Limitations
 
@@ -183,3 +208,5 @@ and `kyn check` still passing through to `kync`.
 - `kyn new` writes one `exe` target. C and Zig sources are supported by
   `kyn-build` but are not scaffolded.
 - No `kyn add`/`kyn remove`; the build file is edited by hand.
+- `kyn size --compare` takes one previous artifact. There is no baseline file,
+  no history and no growth threshold.

@@ -19,10 +19,13 @@ to more than one area. Correctness and diagnostics outrank features.
    unit tests + 10 integration checks, and a size summary that accounts for
    every byte of the file).
 
+5. **Binary size analyzer — done** (§71): per-symbol and per-section
+   attribution in `tools/size.zig`, surfaced as `kyn-elf size`, `size-json` and
+   `compare`, and as `kyn size [--compare <old>]`. 11 unit tests + 11
+   integration checks.
+
 ## Next
 
-5. Binary size analyzer on top of (4): per-symbol and per-section attribution.
-   `kyn inspect` is its natural home now that the entry point exists (§69).
 6. Benchmark harness: repeated timed runs with a stable report format.
 7. **Project generator — done** (§69): `kyn new` writes a `kyn.build` and
    `src/main.kyn` that `kyn-build` accepts and `kyn run` executes. This arrived

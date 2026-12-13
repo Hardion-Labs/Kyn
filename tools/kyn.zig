@@ -14,9 +14,10 @@
 //!   kyn run [-- args]  build and execute it
 //!   kyn verify         type-check every source the project lists
 //!   kyn inspect        report the built artifact (`kyn-elf`)
+//!   kyn size           attribute the artifact's bytes to symbols
 //!   kyn help           list everything, including the low-level commands
 //!
-//! The first five are the *friendly* surface. They only ever do what the tools
+//! The first six are the *friendly* surface. They only ever do what the tools
 //! they delegate to already do; the raw commands stay reachable through
 //! `kyn help all` because hiding a diagnostic command such as `emit-llvm` from a
 //! compiler would not make it go away, it would only make it undiscoverable.
@@ -30,7 +31,7 @@ const std = @import("std");
 const cli = @import("kyn_cli");
 const project = @import("project.zig");
 
-const version = "0.1.0-alpha.5";
+const version = "0.1.0-alpha.6";
 
 const usage_text =
     \\kyn — build and run Kyn projects
@@ -44,6 +45,8 @@ const usage_text =
     \\  run [-- args]      Build the project and run it, forwarding args
     \\  verify             Type-check every source the project lists
     \\  inspect            Report sections and symbols of the built binary
+    \\  size [--compare <old>]
+    \\                     Attribute bytes to symbols, or diff against <old>
     \\  help [command]     Show this help, or help for one command
     \\
     \\Low-level commands:
@@ -54,6 +57,7 @@ const usage_text =
     \\  --profile <name>   debug | safe | release | fast (default: project or safe)
     \\  --target <name>    Build only this target
     \\  --file <path>      Build file (default: kyn.build, searched upwards)
+    \\  --compare <old>    kyn size: compare against a previous artifact
     \\  --force            kyn new: proceed despite an existing directory
     \\  --overwrite        kyn new: replace existing files
     \\  -h, --help         Show this help
@@ -74,6 +78,7 @@ const help_all_text =
     \\    kyn run [-- args]     kyn-build, then executes the artifact
     \\    kyn verify            kync check on every listed source
     \\    kyn inspect           kyn-elf on the built artifact
+    \\    kyn size              kyn-elf size, or size compare with --compare
     \\    kyn clean             removes the project's build directory
     \\
     \\  Compiler commands (one file, unchanged from kync)
@@ -86,6 +91,7 @@ const help_all_text =
     \\    --target <name>    Build only one target
     \\    --file <path>      Build file (default: kyn.build, searched upwards)
     \\    --cc <path>        C compiler used for assembly and linking
+    \\    --compare <old>    kyn size: compare the artifact against <old>
     \\    -o <path>          Output path (compiler commands)
     \\    --force            kyn new: proceed despite an existing directory
     \\    --overwrite        kyn new: replace existing files
@@ -105,6 +111,7 @@ const Command = enum {
     run,
     verify,
     inspect,
+    size,
     clean,
     check,
     emit_llvm,
@@ -157,6 +164,18 @@ const command_helps = [_]command_help{
     \\binary, using the same tool as `kyn-elf`. Build first.
     \\
     },
+    .{ .name = "size", .text =
+    \\kyn size [--compare <old>] [--target <name>]
+    \\\\
+    \\Attributes the bytes of the project's built artifact to the symbols and
+    \\sections that own them, largest first, and reports the bytes no symbol
+    \\claims. Names that do not appear are usually functions the compiler inlined,
+    \\not symbols it failed to account for.
+    \\\\
+    \\With --compare <old>, the current artifact is compared against a previous
+    \\one: which symbols grew, shrank, appeared or disappeared, and by how much.
+    \\\\
+    },
     .{ .name = "clean", .text =
     \\kyn clean [--file <path>]
     \\
@@ -184,6 +203,7 @@ const Opt = enum(u16) {
     file,
     cc,
     output,
+    compare,
     force,
     overwrite,
     help,
@@ -196,6 +216,7 @@ const option_specs = [_]cli.Spec{
     .{ .long = "file", .arity = .value, .id = @backingInt(Opt.file) },
     .{ .long = "cc", .arity = .value, .id = @backingInt(Opt.cc) },
     .{ .short = "o", .arity = .value, .id = @backingInt(Opt.output) },
+    .{ .long = "compare", .arity = .value, .id = @backingInt(Opt.compare) },
     .{ .long = "force", .arity = .flag, .id = @backingInt(Opt.force) },
     .{ .long = "overwrite", .arity = .flag, .id = @backingInt(Opt.overwrite) },
     .{ .short = "h", .long = "help", .arity = .flag, .id = @backingInt(Opt.help) },
@@ -211,6 +232,8 @@ const Options = struct {
     file: ?[]const u8 = null,
     cc: ?[]const u8 = null,
     output: ?[]const u8 = null,
+    /// `kyn size --compare <old>`: a previous artifact to diff against.
+    compare: ?[]const u8 = null,
     force: bool = false,
     overwrite: bool = false,
 };
@@ -294,6 +317,7 @@ fn dispatch(
         .run => runProject(arena, io, env, out, err, opts),
         .verify => verifyProject(arena, io, env, out, err, opts),
         .inspect => inspectProject(arena, io, env, out, err, opts),
+        .size => sizeProject(arena, io, env, out, err, opts),
         .clean => cleanProject(arena, io, out, opts),
         // Pass-through commands keep `kync`'s own behaviour, including its exit
         // status and its messages. Re-deriving them here would create a second
@@ -589,6 +613,61 @@ fn inspectProject(
     };
 }
 
+/// `kyn size`: the artifact's bytes, attributed to symbols and sections.
+///
+/// Delegates to `kyn-elf` the way `inspect` does. The two differ only in which
+/// view they ask for, so the resolution of project, target and artifact stays in
+/// one place instead of being reimplemented per view.
+fn sizeProject(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    env: *std.process.Environ.Map,
+    out: *std.Io.Writer,
+    err: *std.Io.Writer,
+    opts: Options,
+) !u8 {
+    const selected = (try resolveProject(arena, io, err, opts)) orelse return 2;
+    const artifact = (try artifactPath(arena, io, opts, selected)) orelse {
+        try err.print("kyn: no built executable found; run `kyn build` first\n", .{});
+        try err.flush();
+        return 2;
+    };
+
+    var arguments = std.ArrayList([]const u8).empty;
+    defer arguments.deinit(arena);
+
+    if (opts.compare) |old| {
+        try arguments.append(arena, "compare");
+        try arguments.append(arena, old);
+        try arguments.append(arena, artifact);
+    } else {
+        try arguments.append(arena, "size");
+        try arguments.append(arena, artifact);
+    }
+
+    const argv = try flatten(arena, try toolPath(arena, io, env, .kyn_elf), arguments.items);
+    try flushBeforeDelegate(out, err);
+    var child = std.process.spawn(io, .{
+        .argv = argv,
+        .stdin = .inherit,
+        .stdout = .inherit,
+        .stderr = .inherit,
+    }) catch |run_err| {
+        try err.print("kyn: cannot run the size analyzer: {s}\n", .{@errorName(run_err)});
+        try err.flush();
+        return 2;
+    };
+    const term = child.wait(io) catch |wait_err| {
+        try err.print("kyn: lost track of the size analyzer: {s}\n", .{@errorName(wait_err)});
+        try err.flush();
+        return 2;
+    };
+    return switch (term) {
+        .exited => |status| status,
+        else => 1,
+    };
+}
+
 fn cleanProject(
     arena: std.mem.Allocator,
     io: std.Io,
@@ -839,6 +918,13 @@ fn parseArgs(arena: std.mem.Allocator, args: []const []const u8) !ParseResult {
     if (parsed.value(@backingInt(Opt.file))) |value| options.file = value;
     if (parsed.value(@backingInt(Opt.cc))) |value| options.cc = value;
     if (parsed.value(@backingInt(Opt.output))) |value| options.output = value;
+    if (parsed.value(@backingInt(Opt.compare))) |value| options.compare = value;
+
+    // `--compare` only means something for `kyn size`. Accepting it elsewhere
+    // and ignoring it would let a user believe a build or a run was compared.
+    if (options.compare != null and options.command != .size) {
+        return .{ .failure = try arena.dupe(u8, "--compare is only meaningful for `kyn size`") };
+    }
 
     if (options.profile) |profile| {
         if (!std.mem.eql(u8, profile, "debug") and !std.mem.eql(u8, profile, "safe") and
@@ -858,6 +944,7 @@ fn commandByName(name: []const u8) ?Command {
     if (std.mem.eql(u8, name, "run")) return .run;
     if (std.mem.eql(u8, name, "verify")) return .verify;
     if (std.mem.eql(u8, name, "inspect")) return .inspect;
+    if (std.mem.eql(u8, name, "size")) return .size;
     if (std.mem.eql(u8, name, "clean")) return .clean;
     if (std.mem.eql(u8, name, "check")) return .check;
     if (std.mem.eql(u8, name, "emit-llvm")) return .emit_llvm;
@@ -873,6 +960,7 @@ fn commandName(command: Command) []const u8 {
         .run => "run",
         .verify => "verify",
         .inspect => "inspect",
+        .size => "size",
         .clean => "clean",
         .check => "check",
         .emit_llvm => "emit-llvm",

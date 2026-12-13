@@ -23,7 +23,7 @@ tools/release-check.sh <version> [expected-sha]
 Example:
 
 ```sh
-tools/release-check.sh 0.1.0-alpha.5 <approved-sha>
+tools/release-check.sh 0.1.0-alpha.6 <approved-sha>
 ```
 
 If `expected-sha` is omitted, the script uses the current `HEAD`.
@@ -59,8 +59,8 @@ The gate cannot authorize a release. A human still decides:
 After the gate passes and the decision is made:
 
 ```sh
-git tag -a v0.1.0-alpha.5 <approved-sha> -m "Kyn v0.1.0-alpha.5"
-git push origin v0.1.0-alpha.5
+git tag -a v0.1.0-alpha.6 <approved-sha> -m "Kyn v0.1.0-alpha.6"
+git push origin v0.1.0-alpha.6
 ```
 
 Then create the GitHub Release from the tag with notes that state:
@@ -78,9 +78,17 @@ the blocker explicitly.
 
 ## Current alpha status
 
-`v0.1.0-alpha.5` is implemented, CI-validated and published as the current
-principal release: https://github.com/Hardion-Labs/Kyn/releases/tag/v0.1.0-alpha.5
+`v0.1.0-alpha.6` is the current principal release, cut from `main` at
+`329b9b84ec7d9add9454551a46982c839b5e12ac` and gate-validated at that commit:
+https://github.com/Hardion-Labs/Kyn/releases/tag/v0.1.0-alpha.6
 
-`v0.1.0-alpha.4` and `v0.1.0-alpha.3` remain published and untouched. New work
-builds from `alpha.5`. No `beta.1` pre-release exists. The release-readiness
-gate remains enforced by `tools/release-check.sh` for any future release.
+Its archives are built and attached by `.github/workflows/release.yml`, not by a
+developer machine. The workflow refuses to publish a version that disagrees with
+`build.zig.zon`, and re-running it with `workflow_dispatch` is how a release with
+missing assets is repaired.
+
+`v0.1.0-alpha.5` refers to a commit that is not in `main`'s history and carries
+no release assets; it is kept only because tags are never moved. `v0.1.0-alpha.4`
+and `v0.1.0-alpha.3` remain published and untouched. New work builds from
+`alpha.6`. No `beta.1` pre-release exists. The release-readiness gate remains
+enforced by `tools/release-check.sh` for any future release.

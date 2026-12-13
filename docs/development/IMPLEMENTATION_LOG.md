@@ -6,6 +6,29 @@ not run.
 
 ---
 
+## 2026-12-12 — promotion to `main` and the `0.1.0-alpha.6` release
+
+- **Area:** integration and release.
+- **What happened:** `review` was promoted to `main` (PR #85, `bf978c8`); the
+  packaging defect that would have shipped two of four binaries was fixed
+  (PR #86); the version was moved to `0.1.0-alpha.6` (PR #87); and the release
+  archive workflow was added so assets are built on a runner (PR #88).
+- **Why `alpha.6`:** the tree already declared `0.1.0-alpha.5`, and that tag
+  points at `38d1849`, which is not an ancestor of `main` (history was rewritten;
+  `main` starts at `9238764`) and whose release has no assets. `alpha.4` would
+  have gone backwards; re-tagging `alpha.5` would have moved a tag.
+- **Release gate:** 17/17 on `329b9b8` — CI success for that SHA, clean-room
+  build, unit, metadata and integration all green.
+- **Published:** tag `v0.1.0-alpha.6` (annotated, on `329b9b8`) and a pre-release
+  with the Linux tarball, the Windows zip and `SHA256SUMS`, all state `uploaded`
+  with GitHub-computed digests, built and self-verified by
+  `.github/workflows/release.yml`.
+- **Not verifiable from this environment:** downloading the assets (the download
+  host is blocked). The upload, the artifact build and its self-verification all
+  succeeded; the gap is recorded in §70.1 rather than assumed away.
+
+---
+
 ## 2026-12-11 — `kyn`: one command to create, build and run a project
 
 - **Area:** CLI and tooling.
@@ -193,3 +216,55 @@ not run.
   `IMPLEMENTATION_ORDER.md` and `ARCHITECTURE_DECISIONS.md` did not exist; the
   project used `docs/continuity.md` as its single record. They are added here as
   an index into that record rather than a second source of truth.
+
+---
+
+## 2026-12-11 — item 5: binary size analyzer (per-symbol and per-section attribution)
+
+- **Chosen item:** `IMPLEMENTATION_ORDER.md` → `## Next` item 5, the size
+  analyzer on top of `tools/elf.zig`. It was unblocked (the section/symbol model
+  already existed), independently testable, and useful to more than one area:
+  every later profile, benchmark and firmware-size claim rests on being able to
+  say where bytes went.
+- **Measurement before design.** `kync emit-obj` inlines non-`export`
+  functions: a three-function source produced an object containing only `main`,
+  while the same source with `export fn` produced all three. The measured object
+  had a 65-byte `.text` and 16 + 19 + 17 = 52 bytes of symbols, i.e. 13 bytes of
+  inter-function alignment. That padding is the reason the feature exists, and it
+  set the invariant: **attribution must never invent numbers**.
+- **Implementation:** `tools/size.zig` (new library), plus `size`, `size-json`
+  and `compare` in `kyn-elf`, plus `kyn size [--compare <old>]` delegating the
+  way `kyn inspect` already did. `tools/tests.zig` aggregates the new module so
+  its tests run under `zig build test`.
+- **Two real defects found by running it on a linked executable, not a fixture:**
+  1. Every symbol in `.bss` was reported as `OVERLAP`. `.bss` is `NOBITS`: it
+     has memory bytes and no file bytes, so judging symbol sizes against
+     `file_bytes` is comparing against zero. Overlap is now judged against the
+     section's *capacity* — file size for `PROGBITS`, memory size for `NOBITS` —
+     and a `NOBITS` section reports no "unattributed" padding by definition.
+     The unit fixture gained a `NOBITS` `.bss` section and a symbol in it, and
+     a regression test pins the behaviour. Three older assertions that assumed
+     no `NOBITS` section existed were updated, not deleted.
+  2. `--compare` was accepted by `kyn` and silently dropped, so `kyn size
+     --compare <old>` ran a plain `size`. The option parser maps every option to
+     a field explicitly; the new one was missing from that list. It is also now
+     rejected on every command other than `size`, because an option that is
+     silently ignored is how a user comes to believe a build was compared when it
+     was not.
+- **Smaller corrections while building it:** `{b}` is not a valid format spec in
+  this Zig (`{}` prints a bool); `{s}{d}` with the sign pre-rendered drifted from
+  its argument list, so each signed delta now goes through one conversion and a
+  `signedText` helper with its own buffer; a global scratch allocator was
+  replaced by an explicit parameter; printing helpers named their parameter
+  `report`, shadowing the existing `report()` function.
+- **Gates (all run, none assumed):**
+  - `zig fmt --check build.zig compiler build-system tools tests` → clean.
+  - `zig build test` → **199/199** (165 compiler + 34 tool tests; 11 new).
+  - `bash tests/integration/run.sh --no-build` → **321/0** (310 before; 11 new).
+  - `zig test tools/size.zig` standalone → 22 passed (module + elf tests).
+  - Attribution checked against a real linked project built by `kyn build`:
+    `.text` 257 bytes / 52 symbol bytes / 205 padding, `.bss` 1 byte placed in
+    `uninitialized`, no `OVERLAP`.
+- **Limitations:** symbol-table based only, so a stripped binary reports sections
+  with no names; `compare` takes two paths and has no baseline file, history or
+  growth threshold; no cross-target or hardware validation was performed.
