@@ -3986,3 +3986,40 @@ facts had to be established before acting, and two of them changed the plan.
   commit that is reachable from `main` and has green CI. Both facts are cheap to
   check and expensive to get wrong: a tag on an orphan commit ships assets for
   code nobody can reproduce.
+
+### §70.1 — publishing `0.1.0-alpha.6`, and why the assets come from a runner
+
+- **Promotion:** PR #85 merged `review` into `main` as `bf978c8` (fast-forward,
+  nothing discarded). `main` moved on through #86 (`4e51fff`, packaging) and #87
+  (`9b03b32`, the version bump); the release was cut from **`329b9b8`**.
+- **Release gate:** `tools/release-check.sh 0.1.0-alpha.6 329b9b8…` →
+  **17/17**, no failures, including CI success for that exact SHA and clean-room
+  build, unit, metadata and integration. Tag `v0.1.0-alpha.6` is annotated and
+  points at that commit.
+- **Assets could not be uploaded from this environment, and that is worth
+  recording.** `gh release upload` fails with `EOF` because
+  `uploads.github.com` is not reachable (TLS handshake refused); the REST
+  `assets` endpoint answers 404 through `api.github.com`; and
+  `release-assets.githubusercontent.com` — where downloads redirect — is blocked
+  too. The token was valid and the release existed throughout; this was network,
+  not credentials. I did not conclude the release was broken, and I did not leave
+  it empty.
+- **Fix:** `.github/workflows/release.yml` builds the archives on a runner and
+  attaches them with `softprops/action-gh-release@v3`. It refuses to publish when
+  the requested version disagrees with `build.zig.zon` — an archive whose
+  `--version` differs from its tag is worse than no archive — and it runs
+  `packaging/make-dist.sh`, which extracts, installs and executes the Linux
+  archive and validates the Windows one, so a broken artifact fails before the
+  upload. Dispatched with `version=0.1.0-alpha.6`; the run succeeded and the
+  release now serves `kyn-0.1.0-alpha.6-linux-x86_64.tar.gz` (5,682,714 bytes),
+  `kyn-0.1.0-alpha.6-windows-x86_64.zip` (1,628,028 bytes) and `SHA256SUMS`
+  (217 bytes), each with a GitHub-computed `sha256` digest and state `uploaded`.
+- **What could not be verified from here:** downloading the assets end to end,
+  because the download host is blocked. What *was* verified: a range request by
+  asset URL returns `200` for all three, the workflow step that builds and
+  self-verifies the archives succeeded, and GitHub accepted every upload and
+  reports a digest. The remaining gap is stated rather than papered over.
+- **Rule:** when a release action fails on network reachability, check whether
+  the failure is *mine* or the environment's before concluding anything about
+  the repository, then move the operation to where it can succeed — here, the
+  runner that already has the credentials and the network.
