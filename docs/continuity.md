@@ -4167,3 +4167,17 @@ queue was that gap.
 - **Not done, stated plainly:** no in-process profiling, no history between
   builds (comparing two builds means running `bench` twice), and the program's
   stdout is discarded for the run.
+
+### §72.1 — integration of PR #92 into `review`
+
+- PR **#92** merged into `review` as **`d9fd722`** (merge commit), from
+  `4b84d9b`. `main` untouched at `108a81c`; nothing promoted, no release cut.
+- CI: run `49119723617`, job `151098019291`, **success**, on the exact PR head.
+  Merged only after it went green.
+- The push was a plain fast-forward (`73e9797..4b84d9b`). The shallow-clone
+  failure of §71.1 did not recur because the repository was already unshallowed
+  in this session; the fix is to check `--is-shallow-repository` before any
+  reasoning about divergence, not to rediscover it.
+- Re-validated locally before pushing: `zig fmt --check` clean, `zig build test`
+  **211/211**, integration **327/0** in Debug and ReleaseSafe, `git diff --check`
+  clean, 30 documentation links, 163 diagnostic codes.
