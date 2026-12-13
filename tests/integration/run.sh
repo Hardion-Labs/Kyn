@@ -301,6 +301,90 @@ if "$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" -o "$elf_obj" >/de
         bad "elf rejects two command words: expected exit 2" "$(cat "$TMP/elf-twocmd.err")"
     fi
 
+    # --- size attribution -------------------------------------------------
+    # The attribution must balance against the section it describes. `.text` in
+    # an emitted object holds the functions plus inter-function alignment, so
+    # symbols alone are not expected to fill it; what must hold is that they
+    # never exceed it, and that the reported split adds up.
+    size_out=$("$KYNELF" size "$elf_obj" 2>"$TMP/size.err") || true
+    size_text=$("$KYNELF" size "$elf_obj" 2>/dev/null | awk '$1 == ".text" && $4 ~ /^[0-9]+$/ {print $2, $3, $4}')
+    size_file=$(printf '%s\n' "$size_text" | awk '{print $1}')
+    size_syms=$(printf '%s\n' "$size_text" | awk '{print $2}')
+    size_unnamed=$(printf '%s\n' "$size_text" | awk '{print $3}')
+    if [ -n "$size_file" ] && [ -n "$size_syms" ] && [ -n "$size_unnamed" ] \
+        && [ $((size_syms + size_unnamed)) -eq "$size_file" ]; then
+        ok "elf size splits .text into symbols and padding"
+    else
+        bad "elf size splits .text into symbols and padding" "row=[$size_text]$("$KYNELF" size "$elf_obj" 2>&1 | head -20)"
+    fi
+
+    # `main` is the one symbol the linker needs, and its size must appear as a
+    # row under `.text` -- not only inside the section total.
+    if "$KYNELF" size "$elf_obj" | awk '$1 == "main" && $2 == ".text" && $4 > 0' | grep -q .; then
+        ok "elf size attributes main to .text"
+    else
+        bad "elf size attributes main to .text" "$("$KYNELF" size "$elf_obj" 2>&1 | head -20)"
+    fi
+
+    # The totals must be readable by a script; a hand-written JSON emitter that
+    # produces something a parser rejects is worse than no JSON at all.
+    if "$KYNELF" size-json "$elf_obj" 2>"$TMP/sizejson.err" \
+        | "${PYTHON:-python3}" -c 'import json,sys; d=json.load(sys.stdin); assert d["totals"]["code"] > 0; assert [s for s in d["symbols"] if s["name"] == "main"]' 2>>"$TMP/sizejson.err"; then
+        ok "elf size-json is valid JSON with the expected shape"
+    else
+        bad "elf size-json is valid JSON with the expected shape" "$(cat "$TMP/sizejson.err")"
+    fi
+
+    # Comparing a file with itself must show no change at all: this is the
+    # property that makes a comparison trustworthy, and an unstable sort or a
+    # keyed-on-the-wrong-field comparison would break it.
+    if "$KYNELF" compare "$elf_obj" "$elf_obj" | grep -q "0 unchanged\|unchanged" \
+        && "$KYNELF" compare "$elf_obj" "$elf_obj" | grep -qE "code +0 " \
+        && ! "$KYNELF" compare "$elf_obj" "$elf_obj" | grep -q "\[Added\]\|\[Removed\]"; then
+        ok "elf compare of a file with itself shows no change"
+    else
+        bad "elf compare of a file with itself shows no change" "$("$KYNELF" compare "$elf_obj" "$elf_obj" 2>&1 | head -10)"
+    fi
+
+    # Two different objects genuinely differ, and the report must say so rather
+    # than reporting everything as unchanged.
+    if "$KYNC" emit-obj "$ROOT/tests/integration/cases/size/other.kyn" -o "$TMP/size-other.o" >/dev/null 2>&1; then
+        if "$KYNELF" compare "$elf_obj" "$TMP/size-other.o" | grep -qE "\[Added\]|\[Removed\]|\[Grew or shrank\]"; then
+            ok "elf compare reports differences between two objects"
+        else
+            bad "elf compare reports differences between two objects" "$("$KYNELF" compare "$elf_obj" "$TMP/size-other.o" 2>&1)"
+        fi
+    else
+        bad "elf compare reports differences between two objects" "could not build the second object"
+    fi
+
+    # `compare` needs two files and must say so, with the usage exit code.
+    elf_status=0
+    "$KYNELF" compare "$elf_obj" >/dev/null 2>"$TMP/elf-compare-one.err" || elf_status=$?
+    if [ "$elf_status" -eq 2 ] && grep -q "compare needs two files" "$TMP/elf-compare-one.err"; then
+        ok "elf compare rejects a single file"
+    else
+        bad "elf compare rejects a single file: expected exit 2" "$(cat "$TMP/elf-compare-one.err")"
+    fi
+
+    # Every other command keeps rejecting a second file.
+    elf_status=0
+    "$KYNELF" size "$elf_obj" "$TMP/size-other.o" >/dev/null 2>"$TMP/elf-two.err" || elf_status=$?
+    if [ "$elf_status" -eq 2 ] && grep -q "one file is expected" "$TMP/elf-two.err"; then
+        ok "elf size rejects a second file"
+    else
+        bad "elf size rejects a second file: expected exit 2" "$(cat "$TMP/elf-two.err")"
+    fi
+
+    # A symbol in `.bss` has a size and no file bytes. Reporting it as an
+    # overlap was a real defect, found on a linked executable; this keeps it
+    # from coming back when a `.bss` symbol is present.
+    if ! "$KYNELF" size "$elf_obj" | grep -q "OVERLAP"; then
+        ok "elf size reports no spurious overlap"
+    else
+        bad "elf size reports no spurious overlap" "$("$KYNELF" size "$elf_obj" | grep OVERLAP)"
+    fi
+
     # A header-only view must not print a section table.
     if "$KYNELF" header "$elf_obj" | grep -q "^Type: REL" \
         && ! "$KYNELF" header "$elf_obj" | grep -q "\[Sections\]"; then
@@ -430,6 +514,44 @@ if [ "$kyn_status" -eq 0 ] \
     ok "kyn inspect reports the built binary"
 else
     bad "kyn inspect reports the built binary" "status=$kyn_status out=$(printf '%s' "$kyn_inspect_out" | head -4) err=$(cat "$TMP/kyn-inspect.err")"
+fi
+
+# `kyn size` must work on the linked artifact, not just on an object file, and
+# must resolve the artifact the same way `inspect` does. It runs before `clean`
+# below, which removes the build directory.
+kyn_status=0
+kyn_size_out=$(cd "$kyn_project" && "$KYN" size 2>"$TMP/kyn-size.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] \
+    && printf '%s' "$kyn_size_out" | grep -q "^File: .*build/entry/entry" \
+    && printf '%s' "$kyn_size_out" | grep -q "^\[Sections\]" \
+    && printf '%s' "$kyn_size_out" | grep -q "^\[Symbols\]" \
+    && printf '%s' "$kyn_size_out" | grep -qE "^  code \(FUNC\) +[0-9]+"; then
+    ok "kyn size attributes the built binary"
+else
+    bad "kyn size attributes the built binary" "status=$kyn_status out=$(printf '%s' "$kyn_size_out" | head -4) err=$(cat "$TMP/kyn-size.err")"
+fi
+
+# Comparing the artifact with itself, through the friendly command, must come
+# back clean: this exercises the argument plumbing from `kyn` into `kyn-elf`.
+kyn_status=0
+kyn_compare_out=$(cd "$kyn_project" && "$KYN" size --compare build/entry/entry 2>"$TMP/kyn-compare.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] \
+    && printf '%s' "$kyn_compare_out" | grep -q "^Comparing " \
+    && printf '%s' "$kyn_compare_out" | grep -qE "code +0 " \
+    && ! printf '%s' "$kyn_compare_out" | grep -q "\[Added\]"; then
+    ok "kyn size --compare compares two artifacts"
+else
+    bad "kyn size --compare compares two artifacts" "status=$kyn_status out=$(printf '%s' "$kyn_compare_out" | head -4) err=$(cat "$TMP/kyn-compare.err")"
+fi
+
+# `--compare` belongs to `size`. Silently ignoring it on another command would
+# let a user believe the build had been compared.
+kyn_status=0
+(cd "$kyn_project" && "$KYN" build --compare build/entry/entry >/dev/null 2>"$TMP/kyn-compare-misuse.err") || kyn_status=$?
+if [ "$kyn_status" -eq 2 ] && grep -q "only meaningful for" "$TMP/kyn-compare-misuse.err"; then
+    ok "kyn rejects --compare outside size"
+else
+    bad "kyn rejects --compare outside size: expected exit 2" "status=$kyn_status $(cat "$TMP/kyn-compare-misuse.err")"
 fi
 
 # The project is found from a subdirectory, which is what makes the tool usable

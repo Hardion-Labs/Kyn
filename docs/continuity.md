@@ -4023,3 +4023,59 @@ facts had to be established before acting, and two of them changed the plan.
   the failure is *mine* or the environment's before concluding anything about
   the repository, then move the operation to where it can succeed — here, the
   runner that already has the credentials and the network.
+
+## §71 — the binary size analyzer: `size`, `compare`, and `kyn size`
+
+`kyn-elf` could say how big a binary was. It could not say **what the bytes were**,
+which is the only question that helps when a binary grows: "the file is 5776
+bytes" does not tell you whether to blame a function, a string table or
+alignment. Item 5 of the queue was exactly that gap.
+
+- **Measured before designing, and it changed the design.** `kync emit-obj`
+  inlines non-`export` functions: a three-function source produced an object
+  holding only `main`, while the same source with `export fn` produced all three.
+  The real object had `.text` = 65 bytes and symbols summing to 52. So symbols
+  never fill their section, and the 13-byte remainder is alignment padding, not a
+  bug. The rule that follows is the whole feature: **attribution must never
+  invent numbers.** A symbol claims its own `st_size`; whatever is left over in
+  the section is reported as *unattributed* rather than redistributed or dropped.
+- **Shape:** `tools/size.zig` is a library over `tools/elf.zig` — no second ELF
+  parser. It returns a `Report` of `SectionReport`s plus detached symbols, with
+  `totals()`, `compare()` keyed by `(section, name)`, and `delta()`. The views are
+  `kyn-elf size`, `kyn-elf size-json` and `kyn-elf compare before after`; the
+  friendly surface is `kyn size [--compare <old>]`, which resolves the artifact
+  through the same path `kyn inspect` uses so the two can never disagree about
+  which binary they describe.
+- **Four distinctions kept apart, each because merging them would be wrong rather
+  than merely coarse:** symbol bytes vs section bytes; unattributed padding vs
+  metadata (non-allocated tables) — left together, padding read as 294 bytes on a
+  file whose real padding was 13; file bytes vs memory bytes for `NOBITS`; and
+  symbols detached from any section (`SHN_ABS`, `SHN_COMMON`).
+- **Two defects that only appeared on real files, not fixtures:**
+  1. Every `.bss` symbol printed `OVERLAP` on a linked executable. `.bss` has no
+     file bytes, so comparing symbol sizes to `file_bytes` compares against zero.
+     Overlap is now against *capacity* — file size for `PROGBITS`, memory size for
+     `NOBITS` — and `NOBITS` reports no file padding by definition. The fixture
+     gained a real `NOBITS` section, and three older assertions that assumed its
+     absence were corrected rather than removed.
+  2. `kyn size --compare <old>` ran a plain `size`. The option parser maps each
+     option to a field by hand and the new one was missing from that map, so the
+     flag parsed and vanished. `--compare` is now also refused on every command
+     except `size`: an ignored option teaches a user that a build was compared
+     when it was not.
+- **Smaller lessons, same class as §60/§63/§68:** this Zig has no `{b}` format
+  spec (`{}` prints a bool); splitting a sign from its number across two format
+  arguments drifted out of sync and is now one conversion through a small
+  `signedText` helper; a printing helper's parameter named `report` shadowed the
+  existing `report()` function; and a global scratch allocator was replaced by an
+  explicit parameter once it was clear the report and the sorted rows must share
+  one arena.
+- **Gates:** `zig fmt --check` clean; `zig build test` **199/199**; integration
+  **321/0**; `zig test tools/size.zig` 22/22; attribution cross-checked against a
+  real `kyn build` artifact (`.text` 257 = 52 symbols + 205 padding, `.bss` in
+  `uninitialized`, no spurious overlap). 11 new unit tests and 11 new integration
+  checks, including "comparing a file with itself changes nothing", which is what
+  makes a comparison trustworthy.
+- **Not done, stated plainly:** no DWARF or linker-map recovery, so a stripped
+  binary yields sections and no names; no baseline file, history or growth
+  threshold; no cross-target or hardware validation.

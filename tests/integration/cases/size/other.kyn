@@ -1,0 +1,14 @@
+// A deliberate counterpart to hello.kyn: one extra exported function, so
+// `kyn-elf compare` has a symbol that exists only in this object. The size
+// feature is about telling two build outputs apart, and an object that differs
+// by exactly one function is the smallest honest case of that.
+extern fn puts(s: *const u8) i32;
+
+export fn extra_work(seed: i32) i32 {
+    return seed * 3 + 1;
+}
+
+fn main() i32 {
+    puts("Sized.");
+    return extra_work(2);
+}
