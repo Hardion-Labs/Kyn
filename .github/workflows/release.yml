@@ -1,0 +1,86 @@
+name: Release archive
+
+# Builds the release archives on a runner and attaches them to the release for
+# that tag.
+#
+# Why this exists: the archives have to be produced from the tagged commit, and
+# `packaging/make-dist.sh` already verifies them end to end. Doing it here means
+# the artifacts come from a clean, reproducible runner rather than from a
+# developer's machine, and re-running it is how a release is repaired if its
+# assets are missing.
+
+on:
+  push:
+    # Tags are pushed once, at release time. `v*` includes the pre-release tags
+    # this project uses (`v0.1.0-alpha.6`).
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build, without the leading v (e.g. 0.1.0-alpha.6)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  archive:
+    name: Build and attach archives
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          # Same pin as CI: the archive must be built by the toolchain the
+          # project validates against.
+          version: 0.17.0
+
+      - name: Install native toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang zip
+
+      # A dispatch may target any version, but a tag push must agree with the
+      # tree: shipping an archive whose `--version` differs from its tag is
+      # worse than shipping no archive.
+      - name: Resolve version
+        id: version
+        run: |
+          version="${{ inputs.version }}"
+          if [ -z "$version" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          tree_version=$(grep -oP '\.version\s*=\s*"\K[^"]+' build.zig.zon)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tree=$tree_version" >> "$GITHUB_OUTPUT"
+          if [ "$version" != "$tree_version" ]; then
+            echo "::error::tag/dispatch version '$version' does not match build.zig.zon '$tree_version'"
+            exit 1
+          fi
+
+      - name: Build archives
+        env:
+          CC: clang
+        run: bash packaging/make-dist.sh "${{ steps.version.outputs.version }}"
+
+      # The script itself extracts, installs and runs the Linux archive and
+      # validates the Windows one, so a broken archive fails before this point.
+      - name: Show artifacts
+        run: |
+          ls -l dist/
+          sha256sum dist/*.tar.gz dist/*.zip | tee dist/SHA256SUMS
+
+      - name: Attach to release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          prerelease: true
+          files: |
+            dist/kyn-*-linux-x86_64.tar.gz
+            dist/kyn-*-windows-x86_64.zip
+            dist/SHA256SUMS
