@@ -9,6 +9,7 @@ const std = @import("std");
 test {
     _ = @import("elf.zig");
     _ = @import("size.zig");
+    _ = @import("bench.zig");
     _ = @import("project.zig");
     _ = @import("kyn_cli");
 }

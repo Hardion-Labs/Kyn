@@ -45,6 +45,7 @@ runs it:
 | `verify` | `kync check`, once per listed source |
 | `inspect` | `kyn-elf` |
 | `size` | `kyn-elf size`, or `kyn-elf compare` with `--compare` |
+| `bench` | nothing — runs the artifact itself and times it |
 | `clean` | `kyn` itself — removes `build/` |
 | `check`, `emit-llvm`, `emit-obj` | `kync`, unchanged |
 
@@ -171,12 +172,58 @@ disagree about *which* binary they are describing.
 An option that is silently dropped is how a user comes to believe a build was
 compared when it was not.
 
+## 5b. `kyn bench`
+
+`inspect` and `size` describe a binary; `bench` runs it. The build is *not*
+timed: including compilation would answer "how long does it take to build and
+run", a much less stable question, and would bury the program's cost in the
+linker's.
+
+```
+$ kyn bench
+Bench: bp (10 runs)
+  wall    min     1.050 ms  median     1.081 ms  mean     1.118 ms  max     1.255 ms
+  cpu     min     0.884 ms  median     0.921 ms
+  spread  0.204 ms (18% of median)
+```
+
+The report is a distribution because a single timing is almost never the answer
+to a performance question. Three numbers do the work:
+
+- **`min`** is the closest thing to the cost of the work: it is the run where
+  nothing else interfered.
+- **`median`** is what a typical run costs, and it does not move when one run is
+  preempted — which is exactly why it is printed next to `mean`, which does.
+- **`spread`**, as a percentage of the median, says how much the machine
+  interfered. A large spread means the numbers describe the environment more
+  than the program, and a performance claim based on them is not worth much.
+
+`cpu` is the child's own user + system time from `wait4`'s `rusage`, printed
+where the platform reports it. Wall time includes time the process was not
+running; CPU time does not. Seeing them diverge is how a noisy machine becomes
+visible instead of merely disappointing. Where the platform does not report it,
+the line says `unavailable` — never `0`, which would read as "this program used
+no CPU".
+
+Two refusals, both deliberate:
+
+- **A failing run is not a measurement.** If the program exits non-zero or dies
+  on a signal, `bench` stops and says so, because timing it would report the
+  cost of dying.
+- **`--runs` is bounded** (default 10, maximum 10000). A bare `kyn bench` is
+  useful and quick; a longer measurement than that is a soak test, not a bench.
+
+The program's stdout is discarded for the duration of the run: it is not the
+measurement, and a chatty program would bury the report. `kyn run` remains the
+command that shows output.
+
 ## 6. Layout and tests
 
 | Path | Contents |
 |:---|:---|
 | `tools/kyn.zig` | The command line, delegation and project commands. |
 | `tools/project.zig` | Finding, reading and creating projects: 11 unit tests. |
+| `tools/bench.zig` | The timing model: statistics, unit scaling and the report. No clock reads and no spawning, which is what makes it testable. 12 unit tests. |
 
 **Unit (`tools/project.zig`, 11 tests, part of `zig build test`).** Project name
 and every target name; comments after a name (and `#` inside a name); keyword
@@ -187,6 +234,15 @@ through the reader and lists exactly one source; creation writes both files and
 reports them, and a second run keeps them; finding walks upwards, finds nothing
 at the root, and never searches for an explicit `--file`.
 
+**Unit (`tools/bench.zig`, 12 tests, part of `zig build test`).** Because the
+module takes samples rather than reading a clock, every statistic is tested
+exactly: min/median/mean/spread from unsorted input, the median staying put
+while the mean moves under one outlier, CPU statistics computed only from
+samples that carried CPU time and staying `null` (not zero) when none did, a
+single sample having no spread, an empty batch being an error rather than a zero
+report, the caller's run order surviving untouched, unit scaling and boundary
+selection, and the report shape including the `unavailable` CPU line.
+
 **Integration (`tests/integration/run.sh`, section `kyn entry point`).** Drives the real tools exactly as a user would, in a temporary
 directory: create, build (artifact exists and both streams are checked), run,
 exit-status propagation (`return 7` → `kyn run` exits 7), argument forwarding
@@ -196,7 +252,10 @@ clean (removes `build/` only), unknown command (exit 2), invalid project name
 and `kyn check` still passing through to `kync`. Three further checks cover
 `kyn size`: that it attributes the linked artifact and names it, that
 `--compare` against a copy of the same artifact reports no change, and that
-`--compare` on another command is refused with exit 2.
+`--compare` on another command is refused with exit 2. Six more cover `kyn
+bench`: the reported run count matching `--runs`, the distribution lines being
+present, `--runs 0` and `--runs nope` rejected with exit 2, `--runs` refused
+outside `bench`, and a program that exits 5 refused rather than timed.
 
 ## 7. Limitations
 
@@ -210,3 +269,8 @@ and `kyn check` still passing through to `kync`. Three further checks cover
 - No `kyn add`/`kyn remove`; the build file is edited by hand.
 - `kyn size --compare` takes one previous artifact. There is no baseline file,
   no history and no growth threshold.
+- `kyn bench` measures wall and CPU time of the artifact as a whole. It does not
+  profile inside the program, and it keeps no history: comparing two builds
+  means running `bench` twice and reading the numbers.
+- `kyn bench` discards the program's stdout for the run. A benchmark whose
+  program must write output to make progress would need that changed.

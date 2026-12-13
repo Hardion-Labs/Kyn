@@ -554,6 +554,77 @@ else
     bad "kyn rejects --compare outside size: expected exit 2" "status=$kyn_status $(cat "$TMP/kyn-compare-misuse.err")"
 fi
 
+# `kyn bench` times the artifact. The assertions are about the report's shape
+# and about the plumbing, not about the numbers: wall times depend on the
+# machine, and a test that pins them would fail on every slower runner.
+kyn_status=0
+kyn_bench_out=$(cd "$kyn_project" && "$KYN" bench --runs 3 2>"$TMP/kyn-bench.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] \
+    && printf '%s' "$kyn_bench_out" | grep -qE "^Bench: .* \(3 runs\)$" \
+    && printf '%s' "$kyn_bench_out" | grep -qE "^  wall +min .* median .* mean .* max" \
+    && printf '%s' "$kyn_bench_out" | grep -qE "^  spread .*\([0-9]+% of median\)$"; then
+    ok "kyn bench reports a distribution over the requested runs"
+else
+    bad "kyn bench reports a distribution over the requested runs" "status=$kyn_status out=$(printf '%s' "$kyn_bench_out" | head -4) err=$(cat "$TMP/kyn-bench.err")"
+fi
+
+# `--runs` must actually change the run count. Asserting only that the report
+# exists would pass even if the flag were parsed and dropped, which is exactly
+# the defect `--compare` had in the previous cycle.
+kyn_status=0
+kyn_bench_one=$(cd "$kyn_project" && "$KYN" bench --runs 1 2>/dev/null) || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] && printf '%s' "$kyn_bench_one" | grep -qE "^Bench: .* \(1 run\)$"; then
+    ok "kyn bench honours --runs"
+else
+    bad "kyn bench honours --runs" "status=$kyn_status out=$(printf '%s' "$kyn_bench_one" | head -2)"
+fi
+
+# A rejected iteration count is a usage error, and the message names the value.
+kyn_status=0
+(cd "$kyn_project" && "$KYN" bench --runs 0 >/dev/null 2>"$TMP/kyn-runs0.err") || kyn_status=$?
+if [ "$kyn_status" -eq 2 ] && grep -q "must be at least 1" "$TMP/kyn-runs0.err"; then
+    ok "kyn bench rejects zero runs"
+else
+    bad "kyn bench rejects zero runs: expected exit 2" "status=$kyn_status $(cat "$TMP/kyn-runs0.err")"
+fi
+
+kyn_status=0
+(cd "$kyn_project" && "$KYN" bench --runs nope >/dev/null 2>"$TMP/kyn-runsbad.err") || kyn_status=$?
+if [ "$kyn_status" -eq 2 ] && grep -q "positive whole number" "$TMP/kyn-runsbad.err"; then
+    ok "kyn bench rejects a non-numeric run count"
+else
+    bad "kyn bench rejects a non-numeric run count: expected exit 2" "status=$kyn_status $(cat "$TMP/kyn-runsbad.err")"
+fi
+
+# `--runs` belongs to `bench`, for the same reason `--compare` belongs to `size`.
+kyn_status=0
+(cd "$kyn_project" && "$KYN" build --runs 5 >/dev/null 2>"$TMP/kyn-runs-misuse.err") || kyn_status=$?
+if [ "$kyn_status" -eq 2 ] && grep -q "only meaningful for" "$TMP/kyn-runs-misuse.err"; then
+    ok "kyn rejects --runs outside bench"
+else
+    bad "kyn rejects --runs outside bench: expected exit 2" "status=$kyn_status $(cat "$TMP/kyn-runs-misuse.err")"
+fi
+
+# Timing a program that fails would report the cost of dying, so it is refused
+# rather than measured.
+# `kyn new` takes a project *name*, not a path, so the fixture is created from
+# its parent directory under a plain name.
+kyn_fail="$TMP/kyn-bench-fail"
+if (cd "$TMP" && "$KYN" new kyn-bench-fail >/dev/null 2>&1); then
+    printf 'fn main() i32 {\n    return 5;\n}\n' >"$kyn_fail/src/main.kyn"
+fi
+if [ -f "$kyn_fail/src/main.kyn" ] && (cd "$kyn_fail" && "$KYN" build >/dev/null 2>&1); then
+    kyn_status=0
+    (cd "$kyn_fail" && "$KYN" bench --runs 2 >/dev/null 2>"$TMP/kyn-bench-fail.err") || kyn_status=$?
+    if [ "$kyn_status" -eq 1 ] && grep -q "exited with 5" "$TMP/kyn-bench-fail.err"; then
+        ok "kyn bench refuses to time a failing program"
+    else
+        bad "kyn bench refuses to time a failing program: expected exit 1" "status=$kyn_status $(cat "$TMP/kyn-bench-fail.err")"
+    fi
+else
+    bad "kyn bench refuses to time a failing program" "could not build the failing project"
+fi
+
 # The project is found from a subdirectory, which is what makes the tool usable
 # inside an editor or a nested shell.
 kyn_status=0

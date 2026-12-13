@@ -15,6 +15,7 @@
 //!   kyn verify         type-check every source the project lists
 //!   kyn inspect        report the built artifact (`kyn-elf`)
 //!   kyn size           attribute the artifact's bytes to symbols
+//!   kyn bench          time the built program over repeated runs
 //!   kyn help           list everything, including the low-level commands
 //!
 //! The first six are the *friendly* surface. They only ever do what the tools
@@ -30,6 +31,7 @@
 const std = @import("std");
 const cli = @import("kyn_cli");
 const project = @import("project.zig");
+const bench = @import("bench.zig");
 
 const version = "0.1.0-alpha.6";
 
@@ -47,6 +49,7 @@ const usage_text =
     \\  inspect            Report sections and symbols of the built binary
     \\  size [--compare <old>]
     \\                     Attribute bytes to symbols, or diff against <old>
+    \\  bench [--runs <n>] Time the built program and report the distribution
     \\  help [command]     Show this help, or help for one command
     \\
     \\Low-level commands:
@@ -58,6 +61,7 @@ const usage_text =
     \\  --target <name>    Build only this target
     \\  --file <path>      Build file (default: kyn.build, searched upwards)
     \\  --compare <old>    kyn size: compare against a previous artifact
+    \\  --runs <n>         kyn bench: how many timed runs (default: 10)
     \\  --force            kyn new: proceed despite an existing directory
     \\  --overwrite        kyn new: replace existing files
     \\  -h, --help         Show this help
@@ -79,6 +83,7 @@ const help_all_text =
     \\    kyn verify            kync check on every listed source
     \\    kyn inspect           kyn-elf on the built artifact
     \\    kyn size              kyn-elf size, or size compare with --compare
+    \\    kyn bench             runs the artifact and reports the timings
     \\    kyn clean             removes the project's build directory
     \\
     \\  Compiler commands (one file, unchanged from kync)
@@ -92,6 +97,7 @@ const help_all_text =
     \\    --file <path>      Build file (default: kyn.build, searched upwards)
     \\    --cc <path>        C compiler used for assembly and linking
     \\    --compare <old>    kyn size: compare the artifact against <old>
+    \\    --runs <n>         kyn bench: number of timed runs (default: 10)
     \\    -o <path>          Output path (compiler commands)
     \\    --force            kyn new: proceed despite an existing directory
     \\    --overwrite        kyn new: replace existing files
@@ -112,6 +118,7 @@ const Command = enum {
     verify,
     inspect,
     size,
+    bench,
     clean,
     check,
     emit_llvm,
@@ -176,6 +183,23 @@ const command_helps = [_]command_help{
     \\one: which symbols grew, shrank, appeared or disappeared, and by how much.
     \\\\
     },
+    .{ .name = "bench", .text =
+    \\kyn bench [--runs <n>] [--target <name>] [-- <program args>]
+    \\
+    \\Runs the project's built artifact several times and reports the timing
+    \\distribution: minimum, median, mean and maximum wall time, the child's
+    \\own CPU time where the platform reports it, and the spread as a
+    \\percentage of the median.
+    \\
+    \\A single timing is almost never the answer to a performance question: the
+    \\first run pays for cold caches, and one preempted run moves the mean
+    \\without the program having changed. The minimum is the closest thing to
+    \\the cost of the work; the spread says how much the machine interfered.
+    \\
+    \\The program's output goes to the terminal as it runs, so redirect it if a
+    \\noisy program would bury the report.
+    \\
+    },
     .{ .name = "clean", .text =
     \\kyn clean [--file <path>]
     \\
@@ -204,6 +228,7 @@ const Opt = enum(u16) {
     cc,
     output,
     compare,
+    runs,
     force,
     overwrite,
     help,
@@ -217,6 +242,7 @@ const option_specs = [_]cli.Spec{
     .{ .long = "cc", .arity = .value, .id = @backingInt(Opt.cc) },
     .{ .short = "o", .arity = .value, .id = @backingInt(Opt.output) },
     .{ .long = "compare", .arity = .value, .id = @backingInt(Opt.compare) },
+    .{ .long = "runs", .arity = .value, .id = @backingInt(Opt.runs) },
     .{ .long = "force", .arity = .flag, .id = @backingInt(Opt.force) },
     .{ .long = "overwrite", .arity = .flag, .id = @backingInt(Opt.overwrite) },
     .{ .short = "h", .long = "help", .arity = .flag, .id = @backingInt(Opt.help) },
@@ -234,6 +260,8 @@ const Options = struct {
     output: ?[]const u8 = null,
     /// `kyn size --compare <old>`: a previous artifact to diff against.
     compare: ?[]const u8 = null,
+    /// `kyn bench --runs <n>`: how many timed runs to take.
+    runs: ?[]const u8 = null,
     force: bool = false,
     overwrite: bool = false,
 };
@@ -318,6 +346,7 @@ fn dispatch(
         .verify => verifyProject(arena, io, env, out, err, opts),
         .inspect => inspectProject(arena, io, env, out, err, opts),
         .size => sizeProject(arena, io, env, out, err, opts),
+        .bench => benchProject(arena, io, out, err, opts),
         .clean => cleanProject(arena, io, out, opts),
         // Pass-through commands keep `kync`'s own behaviour, including its exit
         // status and its messages. Re-deriving them here would create a second
@@ -668,6 +697,163 @@ fn sizeProject(
     };
 }
 
+/// `kyn bench`: time the built artifact over repeated runs.
+///
+/// The build itself is not timed. A benchmark that includes compilation would
+/// answer "how long does it take to build and run", which is a different and
+/// much less stable number, and would drown the program's cost in the linker's.
+fn benchProject(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    out: *std.Io.Writer,
+    err: *std.Io.Writer,
+    opts: Options,
+) !u8 {
+    const runs = try parseRuns(err, opts.runs);
+    if (runs == 0) return 2;
+
+    const selected = (try resolveProject(arena, io, err, opts)) orelse return 2;
+    const artifact = (try artifactPath(arena, io, opts, selected)) orelse {
+        try err.print("kyn: no built executable found; run `kyn build` first\n", .{});
+        try err.flush();
+        return 2;
+    };
+
+    const samples = try arena.alloc(bench.Sample, runs);
+
+    var run: usize = 0;
+    while (run < runs) : (run += 1) {
+        // Wall time is measured around the spawn and the wait, so it includes
+        // process creation -- which is real cost the user pays, and which a
+        // measurement started inside the child could not see.
+        const started = std.Io.Clock.Timestamp.now(io, .awake);
+        var child = std.process.spawn(io, .{
+            .argv = try flatten(arena, artifact, opts.trailing),
+            .stdin = .inherit,
+            // The program's own output is hidden: it is not the measurement,
+            // and letting it through makes the report unreadable for anything
+            // that prints. `kyn run` remains the command that shows output.
+            .stdout = .ignore,
+            .stderr = .inherit,
+            .request_resource_usage_statistics = true,
+        }) catch |run_err| {
+            try err.print("kyn: cannot execute '{s}': {s}\n", .{ artifact, @errorName(run_err) });
+            try err.flush();
+            return 2;
+        };
+        const term = child.wait(io) catch |wait_err| {
+            try err.print("kyn: lost track of '{s}': {s}\n", .{ artifact, @errorName(wait_err) });
+            try err.flush();
+            return 2;
+        };
+        const elapsed = started.durationTo(std.Io.Clock.Timestamp.now(io, .awake)).raw;
+
+        // A run that failed is not a measurement. Timing a program that exited
+        // with an error would report the cost of dying.
+        switch (term) {
+            .exited => |status| if (status != 0) {
+                try err.print("kyn: '{s}' exited with {d} on run {d}; timings would describe a failing run\n", .{ artifact, status, run + 1 });
+                try err.flush();
+                return 1;
+            },
+            else => {
+                try err.print("kyn: '{s}' terminated abnormally on run {d}\n", .{ artifact, run + 1 });
+                try err.flush();
+                return 1;
+            },
+        }
+
+        samples[run] = .{
+            .wall_ns = nanoseconds(elapsed),
+            // `rusage` reports user + system time for the child. Where the
+            // platform does not fill it in, `null` -- never a fabricated zero.
+            .cpu_ns = childCpu(child.resource_usage_statistics),
+        };
+    }
+
+    const stats = bench.summarize(arena, samples) catch |summarize_err| {
+        try err.print("kyn: cannot summarize the timings: {s}\n", .{@errorName(summarize_err)});
+        try err.flush();
+        return 2;
+    };
+
+    try bench.printReport(out, selected.name, stats);
+    try out.flush();
+    return 0;
+}
+
+/// Converts the duration type to nanoseconds, rejecting a negative value
+/// instead of silently wrapping it into a huge positive one.
+fn nanoseconds(duration: std.Io.Duration) u64 {
+    const ns = duration.toNanoseconds();
+    if (ns <= 0) return 0;
+    return @intCast(ns);
+}
+
+/// User + system CPU time of the child, if the platform reported it.
+///
+/// The field names differ between platforms by design: POSIX `rusage` spells the
+/// CPU fields `utime`/`stime` on Linux, other bindings use `ru_utime`/`ru_stime`,
+/// and the Windows record is a different struct entirely. Rather than guess, the
+/// shape is detected with `@hasField` at comptime, and a record that is not
+/// understood reports "not available" instead of a made-up number.
+fn childCpu(stats: std.process.Child.ResourceUsageStatistics) ?u64 {
+    const usage = stats.rusage orelse return null;
+    const Info = @typeInfo(@TypeOf(usage));
+    if (Info != .@"struct") return null;
+
+    const User = @TypeOf(usage);
+    const total = if (comptime @hasField(User, "utime") and @hasField(User, "stime"))
+        timevalNanoseconds(usage.utime) + timevalNanoseconds(usage.stime)
+    else if (comptime @hasField(User, "ru_utime") and @hasField(User, "ru_stime"))
+        timevalNanoseconds(usage.ru_utime) + timevalNanoseconds(usage.ru_stime)
+    else
+        return null;
+
+    return if (total < 0) null else @intCast(total);
+}
+
+/// Nanoseconds in a `timeval`-like record, tolerating both spellings of its
+/// fields. A record without them contributes nothing rather than aborting.
+fn timevalNanoseconds(value: anytype) i64 {
+    const Timeval = @TypeOf(value);
+    if (comptime !@hasField(Timeval, "sec") and !@hasField(Timeval, "tv_sec")) return 0;
+
+    const seconds: i64 = if (comptime @hasField(Timeval, "sec"))
+        @intCast(value.sec)
+    else
+        @intCast(value.tv_sec);
+    const micros: i64 = if (comptime @hasField(Timeval, "usec"))
+        @intCast(value.usec)
+    else
+        @intCast(value.tv_usec);
+    return seconds * std.time.ns_per_s + micros * std.time.ns_per_us;
+}
+
+/// Parses `--runs <n>`, with a bounded default so a bare `kyn bench` is useful
+/// and cannot take forever.
+fn parseRuns(err: *std.Io.Writer, text: ?[]const u8) !usize {
+    const default_runs: usize = 10;
+    const max_runs: usize = 10_000;
+    const raw = text orelse return default_runs;
+    const value = std.fmt.parseInt(usize, raw, 10) catch {
+        try err.print("kyn: --runs expects a positive whole number, got '{s}'\n", .{raw});
+        try err.flush();
+        return 0;
+    };
+    if (value == 0) {
+        try err.print("kyn: --runs must be at least 1\n", .{});
+        try err.flush();
+        return 0;
+    }
+    if (value > max_runs) {
+        try err.print("kyn: --runs is capped at {d}; a benchmark longer than that is a soak test\n", .{max_runs});
+        try err.flush();
+        return 0;
+    }
+    return value;
+}
+
 fn cleanProject(
     arena: std.mem.Allocator,
     io: std.Io,
@@ -919,11 +1105,17 @@ fn parseArgs(arena: std.mem.Allocator, args: []const []const u8) !ParseResult {
     if (parsed.value(@backingInt(Opt.cc))) |value| options.cc = value;
     if (parsed.value(@backingInt(Opt.output))) |value| options.output = value;
     if (parsed.value(@backingInt(Opt.compare))) |value| options.compare = value;
+    if (parsed.value(@backingInt(Opt.runs))) |value| options.runs = value;
 
     // `--compare` only means something for `kyn size`. Accepting it elsewhere
     // and ignoring it would let a user believe a build or a run was compared.
     if (options.compare != null and options.command != .size) {
         return .{ .failure = try arena.dupe(u8, "--compare is only meaningful for `kyn size`") };
+    }
+    // Same rule for `--runs`: it reuses the identical name `bench` sets, so a
+    // missing wiring here is silent -- the flag parses and then evaporates.
+    if (options.runs != null and options.command != .bench) {
+        return .{ .failure = try arena.dupe(u8, "--runs is only meaningful for `kyn bench`") };
     }
 
     if (options.profile) |profile| {
@@ -945,6 +1137,7 @@ fn commandByName(name: []const u8) ?Command {
     if (std.mem.eql(u8, name, "verify")) return .verify;
     if (std.mem.eql(u8, name, "inspect")) return .inspect;
     if (std.mem.eql(u8, name, "size")) return .size;
+    if (std.mem.eql(u8, name, "bench")) return .bench;
     if (std.mem.eql(u8, name, "clean")) return .clean;
     if (std.mem.eql(u8, name, "check")) return .check;
     if (std.mem.eql(u8, name, "emit-llvm")) return .emit_llvm;
@@ -961,6 +1154,7 @@ fn commandName(command: Command) []const u8 {
         .verify => "verify",
         .inspect => "inspect",
         .size => "size",
+        .bench => "bench",
         .clean => "clean",
         .check => "check",
         .emit_llvm => "emit-llvm",
