@@ -4079,3 +4079,33 @@ alignment. Item 5 of the queue was exactly that gap.
 - **Not done, stated plainly:** no DWARF or linker-map recovery, so a stripped
   binary yields sections and no names; no baseline file, history or growth
   threshold; no cross-target or hardware validation.
+
+### §71.1 — integration of PR #90 into `review`
+
+- PR **#90** merged into `review` as **`aa977d7`** (merge commit), from
+  `6bcea79`. `main` untouched at `108a81c`; nothing was promoted and no release
+  was cut.
+- **The push was rejected the first time, and the cause was the clone, not the
+  work.** `git push` answered `non-fast-forward`; `git merge` of the remote
+  branch then refused with *"unrelated histories"*. The remote branch tip was
+  `2bdf6e8`, an older commit of the previous release cycle, which made it look as
+  though the branch had diverged and as though something would be discarded.
+  Neither was true: this checkout was **shallow** (`--is-shallow-repository`
+  reported `true`), and a shallow clone cannot see the common ancestor, so git
+  treated two related histories as unrelated.
+- **Fix:** `git fetch --unshallow origin`, after which
+  `git merge-base --is-ancestor origin/arena/0376a18d-kyn HEAD` succeeded and the
+  push was a plain fast-forward `2bdf6e8..6bcea79`. No force, no reset, and
+  nothing of the remote was dropped — the merge-check that had "failed" was
+  never needed.
+- **Lesson, and the third form of the rule from §68.1 and §69.1:** before
+  concluding that a branch diverged, or that a remote change would be lost,
+  verify that the repository can *see* the history it is reasoning about. A
+  shallow clone manufactures a divergence that does not exist, and the
+  non-destructive fix (`--unshallow`) is cheaper than any history rewrite it
+  might provoke.
+- **CI:** run `49113203101`, job `151077543684`, **success** (2m6s) on the exact
+  PR head. Merged only after it went green.
+- Re-validated locally before pushing: `zig fmt --check` clean, `zig build test`
+  **199/199**, integration **321/0** in Debug and ReleaseSafe, docs links across
+  30 files, 163 diagnostic codes, `--version` `0.1.0-alpha.6` in both binaries.
