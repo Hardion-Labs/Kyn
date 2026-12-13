@@ -4109,3 +4109,61 @@ alignment. Item 5 of the queue was exactly that gap.
 - Re-validated locally before pushing: `zig fmt --check` clean, `zig build test`
   **199/199**, integration **321/0** in Debug and ReleaseSafe, docs links across
   30 files, 163 diagnostic codes, `--version` `0.1.0-alpha.6` in both binaries.
+
+## §72 — the benchmark harness: repeated runs and a report worth reading
+
+The toolchain could build and run a program and say how big it was. It could not
+say **what running it costs**, and the obvious answer — time it once — is almost
+always wrong. The first run pays for cold caches and page faults; a single
+preempted run moves the mean without the program having changed. Item 6 of the
+queue was that gap.
+
+- **Shape:** `tools/bench.zig` holds the whole model — statistics, unit scaling
+  and report formatting — and reads no clock and spawns no process. It takes the
+  samples it is given. That is not tidiness for its own sake: it is what lets the
+  statistics be tested *exactly* rather than approximately, and it is why the
+  twelve unit tests can assert a specific median instead of a range.
+  `kyn bench [--runs <n>] [-- <program args>]` does the measuring.
+- **The report is a distribution, and each number earns its place:** `min` is the
+  cost of the work when nothing interfered; `median` stays put when one run is
+  preempted, which is precisely why it is printed beside `mean`, which does not;
+  `spread` as a *percentage of the median* is the honesty line — a large spread
+  means the numbers describe the machine more than the program.
+- **Wall time next to CPU time.** The child is spawned with
+  `request_resource_usage_statistics`, so `wait4`'s `rusage` yields the child's
+  own user + system time. Wall time includes time the process was not scheduled;
+  CPU time does not, so seeing them diverge is how a noisy machine becomes
+  visible rather than merely disappointing. Where the platform does not report
+  it the line reads `unavailable` — `0` would be a lie with a number on it.
+- **Two refusals, both deliberate.** The build is not timed (including it answers
+  "how long to build and run", a far noisier question, and drowns the program in
+  the linker). And a failing run is not a measurement: a program exiting
+  non-zero or dying on a signal stops the bench, because timing it would report
+  the cost of dying.
+- **The defect worth recording: `--runs` parsed and vanished.** `kyn bench
+  --runs 3` ran 10 runs. The cause is the same one as `--compare` in §71 — the
+  option-to-field map in `kyn.zig` is written by hand, and a new option that is
+  not added to it is accepted by the parser and then dropped. The fix is the same
+  two-part one: wire the field, and refuse the flag on commands where it means
+  nothing. The *test* lesson is the sharper one: the integration check asserts the
+  reported run count, not that a report appeared. A shape-only assertion would
+  have passed with the bug in place, which is how this class of defect survives.
+- **Two mistakes of mine, both caught by running the tests rather than reading
+  them:** `summarize` sorted the wall-time array before filling it, so it sorted
+  uninitialized memory and then overwrote it — an integer-overflow panic in a
+  test was the only reason it surfaced. And one report assertion expected the
+  median column to carry the mean's value for two samples; the code was right and
+  the expectation was wrong, which is exactly the median/mean confusion the report
+  exists to prevent.
+- **Environment, recorded because it cost time:** this sandbox has no `clang`,
+  and `gcc` cannot stand in — the driver emits clang-only flags and hands the
+  tool an LLVM IR file to assemble. `zig cc` in the installed toolchain *is*
+  clang 22.1.8, so `/tmp/clang/clang` now execs it. The earlier shim pointed at a
+  `/usr/bin/clang` that does not exist.
+- **Gates:** `zig fmt --check` clean; `zig build test` **211/211**; integration
+  **327/0** in Debug and ReleaseSafe; `zig test tools/bench.zig` 12/12; a real
+  project measured at wall 1.05/1.08/1.12/1.26 ms and CPU 0.88/0.92 ms over 10
+  runs with an 18% spread; docs links across 30 files, 163 diagnostic codes.
+- **Not done, stated plainly:** no in-process profiling, no history between
+  builds (comparing two builds means running `bench` twice), and the program's
+  stdout is discarded for the run.

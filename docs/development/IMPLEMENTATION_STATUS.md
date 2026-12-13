@@ -47,7 +47,7 @@ wins; reconcile immediately. The long-form engineering record stays in
 | ELF header/section/symbol inspection | `[DONE]` | `tools/elf.zig` (library, 11 tests) + `kyn-elf`; `docs/tools/elf.md`; `elf inspection` integration section |
 | Binary size analyzer (per-symbol/per-section attribution) | `[DONE]` | `tools/size.zig` (library, 11 tests); `kyn-elf size\|size-json\|compare`; `kyn size [--compare]`; `docs/tools/elf.md` §3a |
 | Project entry point (`kyn new/build/run/verify/inspect/clean`) | `[DONE]` | `tools/kyn.zig` + `tools/project.zig` (11 tests); `docs/tools/kyn.md`; `kyn entry point` integration section; shipped in release archives |
-| Benchmark tool | `[MISSING]` | not started |
+| Benchmark harness | `[DONE]` | `tools/bench.zig` (library, 12 tests); `kyn bench [--runs <n>]`; `docs/tools/kyn.md` §5b; `kyn entry point` integration section |
 | GDB/OpenOCD integration, flashing | `[MISSING]` | not started |
 | Project generator | `[MISSING]` | not started |
 | Shared option parser | `[DONE]` | `compiler/cli.zig`, exported as `kyn_compiler_frontend.cli`; used by both tools; 13 unit tests and a `command line` integration section |
@@ -82,8 +82,8 @@ silently claim one. The only machine-code target exercised today is
 | Gate | Current |
 | --- | --- |
 | `zig fmt --check build.zig compiler build-system tools` | clean |
-| `zig build test` | 199/199 (165 compiler + 34 tool tests) |
-| `bash tests/integration/run.sh --no-build` | 321/0 (Debug and ReleaseSafe) |
+| `zig build test` | 211/211 (165 compiler + 46 tool tests) |
+| `bash tests/integration/run.sh --no-build` | 327/0 (Debug and ReleaseSafe) |
 | Diagnostic-documentation check | 163 codes |
 | Documentation-link check | 30 Markdown files |
 | Version metadata | `0.1.0-alpha.6` consistent |

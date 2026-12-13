@@ -268,3 +268,60 @@ not run.
 - **Limitations:** symbol-table based only, so a stripped binary reports sections
   with no names; `compare` takes two paths and has no baseline file, history or
   growth threshold; no cross-target or hardware validation was performed.
+
+---
+
+## 2026-12-11 — item 6: benchmark harness (repeated timed runs, stable report)
+
+- **Chosen item:** `IMPLEMENTATION_ORDER.md` → `## Next` item 6. It was
+  unblocked, independently testable, and the natural successor to the size
+  analyzer: the last cycle answered "what is the binary made of", this one
+  answers "what does it cost to run".
+- **Implementation:** `tools/bench.zig` (statistics, unit scaling, report) and
+  `kyn bench [--runs <n>] [-- <program args>]` in `tools/kyn.zig`. The module
+  takes samples rather than reading a clock, which is what makes the statistics
+  testable exactly instead of approximately. `tools/tests.zig` aggregates it.
+- **Design decisions, each with a reason:**
+  - **Distribution, not one number.** `min` is the cost of the work when nothing
+    interfered; `median` does not move when one run is preempted, which is why it
+    is printed next to `mean`, which does; `spread` as a percentage of the median
+    says how much the machine interfered.
+  - **CPU time next to wall time.** `request_resource_usage_statistics` fills
+    `rusage` from `wait4`, so the child's own user + system time is measured.
+    Wall time includes time the process was not scheduled; CPU time does not.
+    Where the platform does not report it the line says `unavailable`, never `0`.
+  - **The build is not timed.** Including compilation would answer a different,
+    much noisier question and bury the program's cost in the linker's.
+  - **A failing run is not a measurement.** A program exiting non-zero stops the
+    bench: timing it would report the cost of dying.
+- **Defect found by testing the flag rather than the report:** `--runs` was
+  parsed and silently dropped, so `kyn bench --runs 3` ran 10 runs. Identical in
+  kind to the `--compare` defect of the previous cycle — the option-to-field map
+  is written by hand and the new field was missing from it. Fixed, and the flag is
+  now refused on every command except `bench`. The integration suite pins the
+  behaviour by asserting the *run count*, not merely that a report appeared,
+  because a shape-only assertion would have passed with the bug present.
+- **Two defects in my own tests, both caught by running them:**
+  1. `summarize` sorted the wall-time array *before* filling it, so it sorted
+     uninitialized memory and then overwrote it. A panic on integer overflow in a
+     test exposed it; the "maximum" had been whatever garbage was in the
+     allocation.
+  2. A report assertion expected the median column to hold the mean's value for
+     two samples. The code was right and the expectation was wrong — which is the
+     exact confusion between median and mean the report exists to prevent.
+- **Environment note:** this sandbox has no clang. `zig cc` in the installed
+  toolchain *is* clang 22.1.8, so the shim at `/tmp/clang/clang` now execs it;
+  the `-target` flag the Kyn driver passes is then accepted normally. Recorded
+  because gcc cannot substitute: the driver emits clang-only flags and consumes
+  LLVM IR text.
+- **Gates (all run, none assumed):**
+  - `zig fmt --check build.zig compiler build-system tools tests` → clean.
+  - `zig build test` → **211/211** (165 compiler + 46 tool tests; 12 new).
+  - `zig test tools/bench.zig` standalone → 12 passed.
+  - `bash tests/integration/run.sh --no-build` → **327/0** (321 before; 6 new),
+    in Debug and in ReleaseSafe.
+  - A real project built with `kyn build` then measured: wall 1.05/1.08/1.12/1.26
+    ms and CPU 0.88/0.92 ms over 10 runs, spread 18% of the median.
+  - `check_docs_links.py` (30 files) and `check_diagnostic_docs.py` (163 codes).
+- **Limitations:** no in-process profiling, no history between builds, and the
+  program's stdout is discarded for the run.

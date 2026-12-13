@@ -24,9 +24,12 @@ to more than one area. Correctness and diagnostics outrank features.
    `compare`, and as `kyn size [--compare <old>]`. 11 unit tests + 11
    integration checks.
 
-## Next
+6. **Benchmark harness — done** (§72): repeated timed runs with a stable report
+   format, `tools/bench.zig` on the statistics side and `kyn bench [--runs <n>]`
+   on the command side. Wall and child CPU time, min/median/mean/max and spread.
+   12 unit tests + 6 integration checks.
 
-6. Benchmark harness: repeated timed runs with a stable report format.
+## Next
 7. **Project generator — done** (§69): `kyn new` writes a `kyn.build` and
    `src/main.kyn` that `kyn-build` accepts and `kyn run` executes. This arrived
    earlier than planned because it was the request that made the toolchain
