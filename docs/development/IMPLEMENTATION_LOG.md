@@ -6,6 +6,29 @@ not run.
 
 ---
 
+## 2026-12-12 — promotion to `main` and the `0.1.0-alpha.6` release
+
+- **Area:** integration and release.
+- **What happened:** `review` was promoted to `main` (PR #85, `bf978c8`); the
+  packaging defect that would have shipped two of four binaries was fixed
+  (PR #86); the version was moved to `0.1.0-alpha.6` (PR #87); and the release
+  archive workflow was added so assets are built on a runner (PR #88).
+- **Why `alpha.6`:** the tree already declared `0.1.0-alpha.5`, and that tag
+  points at `38d1849`, which is not an ancestor of `main` (history was rewritten;
+  `main` starts at `9238764`) and whose release has no assets. `alpha.4` would
+  have gone backwards; re-tagging `alpha.5` would have moved a tag.
+- **Release gate:** 17/17 on `329b9b8` — CI success for that SHA, clean-room
+  build, unit, metadata and integration all green.
+- **Published:** tag `v0.1.0-alpha.6` (annotated, on `329b9b8`) and a pre-release
+  with the Linux tarball, the Windows zip and `SHA256SUMS`, all state `uploaded`
+  with GitHub-computed digests, built and self-verified by
+  `.github/workflows/release.yml`.
+- **Not verifiable from this environment:** downloading the assets (the download
+  host is blocked). The upload, the artifact build and its self-verification all
+  succeeded; the gap is recorded in §70.1 rather than assumed away.
+
+---
+
 ## 2026-12-11 — `kyn`: one command to create, build and run a project
 
 - **Area:** CLI and tooling.

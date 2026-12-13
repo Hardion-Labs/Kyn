@@ -78,9 +78,14 @@ the blocker explicitly.
 
 ## Current alpha status
 
-`v0.1.0-alpha.6` is the current principal release, cut from `main` and
-CI-validated at its exact commit:
+`v0.1.0-alpha.6` is the current principal release, cut from `main` at
+`329b9b84ec7d9add9454551a46982c839b5e12ac` and gate-validated at that commit:
 https://github.com/Hardion-Labs/Kyn/releases/tag/v0.1.0-alpha.6
+
+Its archives are built and attached by `.github/workflows/release.yml`, not by a
+developer machine. The workflow refuses to publish a version that disagrees with
+`build.zig.zon`, and re-running it with `workflow_dispatch` is how a release with
+missing assets is repaired.
 
 `v0.1.0-alpha.5` refers to a commit that is not in `main`'s history and carries
 no release assets; it is kept only because tags are never moved. `v0.1.0-alpha.4`
