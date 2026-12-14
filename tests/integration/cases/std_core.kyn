@@ -1,0 +1,46 @@
+// Behaviour of std/core: byte copy/fill/equal and checked alignment.
+import "../../../std/core/mem.kyn" as mem;
+import "../../../std/core/math.kyn" as math;
+
+fn main() i32 {
+    var source: [4]u8 = [1, 2, 3, 4];
+    var target: [4]u8 = [0, 0, 0, 0];
+
+    // copy: returns min(dst.len, src.len) and leaves the tail alone.
+    let copied: usize = mem.copy(target[..], source[..]);
+    if (copied != 4 || target[0] != 1 || target[3] != 4) { return 1; }
+    var short: [2]u8 = [0, 0];
+    let partial: usize = mem.copy(short[..], source[..]);
+    if (partial != 2 || short[1] != 2) { return 2; }
+    var untouched: [3]u8 = [9, 9, 9];
+    let none: usize = mem.copy(untouched[..0], source[..]);
+    if (none != 0 || untouched[0] != 9) { return 3; }
+
+    // equal: length first, then every byte.
+    if (!mem.equal(target[..], source[..])) { return 4; }
+    if (mem.equal(short[..], source[..])) { return 5; }
+    if (mem.equal(target[..2], source[..])) { return 6; }
+    target[2] = 7;
+    if (mem.equal(target[..], source[..])) { return 7; }
+
+    // fill sets every byte.
+    mem.fill(target[..], 5);
+    if (target[0] != 5 || target[3] != 5) { return 8; }
+    mem.fill(target[..0], 0);
+
+    // math: min/max and power-of-two.
+    if (math.min_usize(3, 8) != 3 || math.max_usize(3, 8) != 8) { return 9; }
+    if (!math.is_power_of_two(1) || !math.is_power_of_two(64)) { return 10; }
+    if (math.is_power_of_two(0) || math.is_power_of_two(12)) { return 11; }
+
+    // align_up: rounds up, rejects bad alignment, and reports overflow.
+    var out: usize = 77;
+    if (!math.align_up(5, 4, &out) || out != 8) { return 12; }
+    if (!math.align_up(8, 4, &out) || out != 8) { return 13; }
+    if (math.align_up(5, 3, &out) || out != 8) { return 14; }
+    if (math.align_up(5, 0, &out)) { return 15; }
+    let top: usize = ~(0 as usize);
+    if (math.align_up(top, 2, &out) || out != 8) { return 16; }
+    if (!math.align_up(top - 1, 1, &out) || out != top - 1) { return 17; }
+    return 0;
+}

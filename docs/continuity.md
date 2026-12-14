@@ -4458,3 +4458,41 @@ Before any edit, the baseline (`f879697`) was measured rather than described:
   the matrix. The matrix is a classification only — no linking story, no
   emulator and no per-target C ABI classifier exist yet, and must not be
   claimed.
+
+### §76. Item 8 first slice: `std/core` for freestanding targets
+
+#### 76.1 — Measurement
+
+- `kync emit-obj --target {x86_64,aarch64,riscv64}-freestanding` on an exported
+  slice-based function: no undefined symbol on x86_64 or aarch64. On riscv64
+  the byte loop in `fill` becomes a call to `memset`, an undefined global.
+- Slices cannot cross `export` (`E0473`), and a raw pointer cannot be sliced
+  (`E0455`); the C-free exports therefore take `*[16]u8`.
+- `0 as usize` failed with an internal `E0605`, although `language-reference.md`
+  §5.7 lists integer-to-integer casts as allowed. Root cause: `castKind` does
+  not handle a `comptime_int` source, which the backend lowers as i64.
+
+#### 76.2 — What changed
+
+- `std/core/math.kyn`, `std/core/mem.kyn` — the slice, see `std/README.md`.
+- `compiler/backend/llvm.zig` — `castSourceType` lowers an unfolded literal
+  operand as `i64` or `f64`; regression case `cases/cast_literal.kyn`.
+- `tests/integration/cases/std_core.kyn` (+ `.exit`) — behaviour, both profiles.
+- `tests/integration/freestanding/core_exports.kyn` and six `run.sh` checks.
+- Docs: `std/README.md`, `abi.md` §8.2, AD-13, IMPLEMENTATION_LOG, STATUS,
+  ORDER (item 8 first slice), roadmap, CHANGELOG.
+
+#### 76.3 — Tests
+
+- `zig build test`: 171 + 50 = **221/221**.
+- `run.sh` Debug and ReleaseSafe: **355/0** each (was 348/0).
+- Mutation: breaking `min_usize` makes `std_core` fail.
+
+#### 76.4 — Not done, stated plainly
+
+- No allocator interface, formatting, OS abstraction, collections, or startup
+  contract. Item 8 is partially done, not closed.
+- Freestanding objects are checked by symbol table only. Nothing runs on
+  hardware or an emulator.
+- `memset`/`memcpy`/`memmove`/`memcmp` must be provided by the freestanding
+  environment; no runtime in the repository supplies them.

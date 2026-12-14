@@ -969,6 +969,40 @@ else
     bad "cross-compiles to riscv64-freestanding" "$(cat "$TMP/target-freestanding.stderr")"
 fi
 
+echo "freestanding std/core"
+
+# std/core must build for freestanding targets and export its entry points. The
+# only undefined globals allowed are the four memory functions a freestanding
+# environment must provide (C freestanding rules). LLVM may turn the byte loop in
+# `fill` into a `memset` call, as seen on riscv64; nothing else (libc, runtime
+# helpers, OS calls) may be referenced.
+core_exports="$ROOT/tests/integration/freestanding/core_exports.kyn"
+for fs_target in x86_64-freestanding aarch64-freestanding riscv64-freestanding; do
+    fs_obj="$TMP/core-$fs_target.o"
+    if ! "$KYNC" emit-obj "$core_exports" --target "$fs_target" -o "$fs_obj" >/dev/null 2>"$TMP/core-$fs_target.stderr" || [ ! -s "$fs_obj" ]; then
+        bad "emits std/core for $fs_target" "$(cat "$TMP/core-$fs_target.stderr")"
+        continue
+    fi
+    fs_symbols=$("$KYNELF" symbols "$fs_obj")
+    unexpected=$(printf '%s\n' "$fs_symbols" | awk '$3 == "GLOBAL" && $4 == "UND" { print $1 }' | grep -vxE 'memset|memcpy|memmove|memcmp' || true)
+    if [ -z "$unexpected" ]; then
+        ok "std/core links no undefined symbol beyond the freestanding memory set ($fs_target)"
+    else
+        bad "std/core links no undefined symbol beyond the freestanding memory set ($fs_target)" "$unexpected"
+    fi
+    exported=0
+    for fn_name in kyn_core_copy16 kyn_core_fill16 kyn_core_equal16 kyn_core_align_up; do
+        if printf '%s\n' "$fs_symbols" | awk -v n="$fn_name" '$1 == n && $2 == "FUNC" && $3 == "GLOBAL"' | grep -q .; then
+            exported=$((exported + 1))
+        fi
+    done
+    if [ "$exported" -eq 4 ]; then
+        ok "std/core exports its four entry points ($fs_target)"
+    else
+        bad "std/core exports its four entry points ($fs_target)" "exported: $exported of 4"
+    fi
+done
+
 echo "interop (Kyn + C + Zig)"
 
 fixture_dir="$ROOT/tests/integration/abi"

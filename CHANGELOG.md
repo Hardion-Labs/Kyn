@@ -20,6 +20,22 @@ promised between alpha releases.
   freestanding `std` item was waiting on; the system V aggregate ABI guard
   (`E0473`) is unchanged.
 
+### Standard library
+
+- **`std/core` — the first freestanding slice.** `core/math.kyn` (`min_usize`,
+  `max_usize`, `is_power_of_two`, checked `align_up`) and `core/mem.kyn`
+  (`copy`, `fill`, `equal` over byte slices). No allocation, no global state, no
+  OS call. Built for `x86_64`, `aarch64` and `riscv64` freestanding; the only
+  undefined globals allowed are `memset`, `memcpy`, `memmove` and `memcmp`.
+
+### Fixed
+
+- **Casts of an unfolded literal.** `0 as usize`, `300 as u8`, `2 as f64` and
+  `1.5 as f32` failed with an internal diagnostic `E0605` because the backend
+  saw a `comptime_int`/`comptime_float` source it does not cast. A literal is
+  now lowered as the `i64` or `f64` it already is, so the documented numeric
+  casts work.
+
 ### C ABI
 
 - **Fallible signatures cross the C boundary.** `extern fn` and `export fn` may

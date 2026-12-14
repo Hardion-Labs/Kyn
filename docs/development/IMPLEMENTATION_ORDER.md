@@ -38,11 +38,12 @@ to more than one area. Correctness and diagnostics outrank features.
    language, wire it into the build file and call it from the generated
    `main.kyn`; the generated project builds and runs as written. 15 unit tests
    for `project.zig`, 5 new integration checks.
-8. Minimal freestanding `std` primitives — only after the target matrix exists.
-   **Unblocked:** the target matrix landed (§75, `compiler/target.zig`,
-   `abi.md` §8.1), so freestanding targets are now classified (supported,
-   pointer-width, endianness, wasm, outside the matrix). This item is the next
-   one.
+8. Minimal freestanding `std` primitives — **first slice done** (§76,
+   `std/core/`: `math` and `mem`, built for three freestanding targets with no
+   undefined symbol beyond `memset`/`memcpy`/`memmove`/`memcmp`). Still open
+   inside this item: a byte-string/formatting slice that needs no allocator, and
+   a documented startup contract. The OS-dependent pieces stay out of it by
+   design.
 
 ## Blocked
 

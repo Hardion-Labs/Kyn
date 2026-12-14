@@ -57,7 +57,7 @@ wins; reconcile immediately. The long-form engineering record stays in
 
 | Item | Status | Evidence |
 | --- | --- | --- |
-| `std/` | `[MISSING]` | only a README describing intent |
+| `std/` | `[PARTIAL]` | `std/core` (`math`, `mem`) is the freestanding slice; no allocator, OS, collections or formatting yet |
 | `runtime/` | `[MISSING]` | only a README describing intent; the language has no hidden runtime |
 
 ## 4. Firmware, drivers, HAL/BSP, SDK, RTOS
@@ -69,7 +69,7 @@ wins; reconcile immediately. The long-form engineering record stays in
 | Drivers (GPIO, UART, SPI, I2C, PWM) | `[MISSING]` |
 | HAL / BSP | `[MISSING]` |
 | Device definitions, memory maps, linker-script generator | `[MISSING]` |
-| Bare-metal / freestanding targets | `[BLOCKED]` — the target matrix exists (§75); still needs `std` and a linking story |
+| Bare-metal / freestanding targets | `[BLOCKED]` — the target matrix (§75) and `std/core` (§76) exist; still needs a linking story and a startup/runtime story |
 | RTOS integration | `[BLOCKED]` — needs bare-metal first |
 | Debugging integration for embedded | `[MISSING]` |
 
@@ -84,7 +84,7 @@ silently claim one. The only machine-code target exercised today is
 | --- | --- |
 | `zig fmt --check build.zig compiler build-system tools` | clean |
 | `zig build test` | 221/221 (171 compiler + 50 tool tests) |
-| `bash tests/integration/run.sh --no-build` | 348/0 (Debug and ReleaseSafe) |
+| `bash tests/integration/run.sh --no-build` | 355/0 (Debug and ReleaseSafe) |
 | Diagnostic-documentation check | 163 codes |
 | Documentation-link check | 30 Markdown files |
 | Version metadata | `0.1.0-alpha.6` consistent |

@@ -2487,9 +2487,21 @@ pub const Lowering = struct {
         return .{ .reg = data };
     }
 
+    /// The type a cast operand is lowered with. An unfolded literal has no width
+    /// in the type system: `comptime_int` is a signed 64-bit value and
+    /// `comptime_float` a `double`, as `loweredIntInfo` and the float lowering
+    /// already treat them. Without this, `0 as usize` reached `castKind` with a
+    /// `comptime_int` source and failed with an internal E0605.
+    fn castSourceType(self: *Lowering, ty: *types.Type) Error!*types.Type {
+        if (ty.* != .comptime_int and ty.* != .comptime_float) return ty;
+        const concrete = try self.allocator.create(types.Type);
+        concrete.* = if (ty.* == .comptime_int) .{ .int = .{ .bits = 64, .signed = true } } else .{ .float = 64 };
+        return concrete;
+    }
+
     fn lowerCast(self: *Lowering, expr: *ast.Expr, cast: ast.Expr.Kind.Cast) Error!ir.Value {
         const target = cast.target.resolved orelse return .none;
-        const source = cast.operand.ty orelse return .none;
+        const source = try self.castSourceType(cast.operand.ty orelse return .none);
         const value = try self.lowerExpr(cast.operand);
         if (source.* == .null_type or target.* == .invalid) return value;
         if (source.* == .slice and target.* == .slice) return value;
