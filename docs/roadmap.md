@@ -222,10 +222,16 @@ is selected. Milestones below are directions, not release promises.
   code-generation level: `kync --target <triple>` reaches the external
   assembler, which is what selects the machine code, and the type checker
   refuses to lower a C aggregate boundary for a target whose ABI it does not
-  know (`E0473`) instead of silently applying the host convention. What is not
-  yet specified: linking a cross-compiled object into a full executable for
-  another platform (that needs a target sysroot and linker), and per-target
-  variations of the C ABI, which would be a new classifier rather than a flag. Implemented subsets: one direct `f32`/`f64` field
+  know (`E0473`) instead of silently applying the host convention. The **target
+  matrix** (`compiler/target.zig`, `abi.md` §8.1) closes the gap the layout
+  model left: a triple is accepted only when it is a 64-bit little-endian
+  target with 8-byte pointers; 32-bit targets, big-endian targets, wasm and
+  triples outside the table are refused at option resolution with the reason
+  named, because lowering them would emit a layout that disagrees with the
+  target. What is not yet specified: linking a cross-compiled object into a
+  full executable for another platform (that needs a target sysroot and
+  linker), and per-target variations of the C ABI, which would be a new
+  classifier rather than a flag. Implemented subsets: one direct `f32`/`f64` field
   via scalar SSE, exactly two direct `f32` fields via `<2 x float>`, exactly
   three adjacent direct `f32` fields via `<2 x float>, float` with a
   `{ <2 x float>, float }` return, exactly four adjacent direct `f32` fields

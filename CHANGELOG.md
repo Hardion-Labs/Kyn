@@ -6,6 +6,20 @@ promised between alpha releases.
 
 ## [Unreleased]
 
+### Targets
+
+- **The target matrix.** `--target` now accepts only triples the compiler's
+  layout model represents: 64-bit little-endian targets with 8-byte pointers
+  (`x86_64-linux-gnu`/`-musl`, `aarch64-linux-gnu`, `riscv64-linux-gnu`,
+  `powerpc64le-linux-gnu`, `x86_64-macos-none`, `x86_64-windows-gnu`,
+  `riscv64`/`aarch64`/`x86_64`-`freestanding`). 32-bit targets (`arm-linux-gnueabi`,
+  `riscv32-*`, `x86_64-linux-gnux32`), big-endian targets (`s390x-linux-gnu`,
+  …), wasm and triples outside the matrix are refused with exit 2 and the
+  reason named, rather than emitting an object whose pointer width or byte
+  order silently disagrees with the target. This is the target matrix the
+  freestanding `std` item was waiting on; the system V aggregate ABI guard
+  (`E0473`) is unchanged.
+
 ### C ABI
 
 - **Fallible signatures cross the C boundary.** `extern fn` and `export fn` may

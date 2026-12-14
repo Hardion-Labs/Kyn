@@ -30,6 +30,7 @@ wins; reconcile immediately. The long-form engineering record stays in
 | Variadics: `extern` out, `export` in with `va_arg()` | `[DONE]` | §40, §52; `cabi_variadic*` |
 | First-class function values and indirect calls | `[DONE]` | §41; `errors_fn_ptr`, `cabi_function_pointer*` |
 | Explicit code-generation targets (`--target`) | `[DONE]` | §39; `target.zig`; non-SysV targets reject aggregates (`E0473`) |
+| Target matrix (LP64 little-endian only; ILP32, big-endian and wasm refused with the reason) | `[DONE]` | §75; `target.zig` (`matrix`, `matrixLookup`); `abi.md` §8.1; 3 unit tests + 4 integration checks |
 | Fallible signatures at a C boundary | `[DONE]` | §74; `design-errors.md` §9, `abi.md` §12; `errors_cabi_fallible*` interop fixtures; only `main` rejected by `E0513` |
 | Closures, lambdas | `[MISSING]` | needs an allocation/ownership story |
 | Generics, traits, operator overloading | `[MISSING]` | out of scope for v0.1 |
@@ -68,7 +69,7 @@ wins; reconcile immediately. The long-form engineering record stays in
 | Drivers (GPIO, UART, SPI, I2C, PWM) | `[MISSING]` |
 | HAL / BSP | `[MISSING]` |
 | Device definitions, memory maps, linker-script generator | `[MISSING]` |
-| Bare-metal / freestanding targets | `[BLOCKED]` — needs a target matrix, `std` and a linking story |
+| Bare-metal / freestanding targets | `[BLOCKED]` — the target matrix exists (§75); still needs `std` and a linking story |
 | RTOS integration | `[BLOCKED]` — needs bare-metal first |
 | Debugging integration for embedded | `[MISSING]` |
 
@@ -82,11 +83,11 @@ silently claim one. The only machine-code target exercised today is
 | Gate | Current |
 | --- | --- |
 | `zig fmt --check build.zig compiler build-system tools` | clean |
-| `zig build test` | 218/218 (168 compiler + 50 tool tests) |
-| `bash tests/integration/run.sh --no-build` | 338/0 (Debug and ReleaseSafe) |
+| `zig build test` | 221/221 (171 compiler + 50 tool tests) |
+| `bash tests/integration/run.sh --no-build` | 348/0 (Debug and ReleaseSafe) |
 | Diagnostic-documentation check | 163 codes |
 | Documentation-link check | 30 Markdown files |
 | Version metadata | `0.1.0-alpha.6` consistent |
 | Robustness corpus | 902 inputs, deterministic |
-| Cross-compilation | only `x86_64-linux-gnu`; nothing else is exercised |
+| Cross-compilation | object generation verified for supported targets by `e_machine`/class; ILP32, big-endian, wasm and unlisted triples are refused; no emulator, so cross objects are inspected, not executed |
 | Hardware | none available in this environment; every such test is unrun |

@@ -431,3 +431,39 @@ not run.
   163 diagnostic codes.
 - **Not done:** merged-eightbyte pointer spelling; function pointers to
   aggregate boundary functions; no release, `main` untouched.
+
+---
+
+## 2026-12-11 — target matrix, and fixed-width C enum fixtures
+
+- **Area:** compiler targets, C interop fixtures.
+- **Item:** the target matrix (the prerequisite recorded for freestanding `std`
+  in `IMPLEMENTATION_ORDER.md`), plus the C-side enum backing-width correction.
+- **What changed:**
+  - `compiler/target.zig` — `Support` (`supported`, `pointer_width`,
+    `endianness`, `wasm`), `MatrixEntry`, the 24-entry `matrix` and
+    `matrixLookup`; 3 new unit tests.
+  - `compiler/main.zig` — `--target` is resolved against the matrix: an entry
+    outside it or not `.supported` is exit 2 with the reason; usage text
+    updated.
+  - `tests/integration/run.sh` — four matrix checks (ILP32, big-endian, outside
+    the matrix, `riscv64-freestanding` `e_machine` 0xf3) and the three enum
+    fixtures added to the Debug+safe loop.
+  - `tests/integration/abi/cabi_enum_e8_f64.c`, `cabi_enum_e64_f64.c`,
+    `cabi_enum_e8_f32f32.c` — the C enum declares the same fixed backing width
+    as the Kyn `enum Color8: u8` / `enum WideType: u64` (`: uint8_t`,
+    `: uint64_t`). Without it C makes the enum an `int` and the two sides
+    disagree; `-O2` masked it, `--profile debug` did not.
+- **Measured before implementing:** Clang predefined macros for 16 triples gave
+  `__SIZEOF_POINTER__` 8/little-endian on the supported set, 4 on the ILP32 set
+  and big-endian on the big-endian set; layout `_Static_assert`s
+  (`_Alignof(unsigned __int128) == 16`, `sizeof(struct { u8; u128; }) == 32`)
+  hold on every supported entry; `s390x-linux-gnu` `struct B { unsigned a:3;
+  unsigned b:5; }` writes the bytes in the opposite order from x86_64. The
+  baseline accepted `arm-linux-gnueabi` and emitted `usize`/pointer/slice as
+  8 bytes with no diagnostic.
+- **Gates:** `zig fmt --check` clean; `zig build test` **221/221**; integration
+  **348/0** in Debug and **348/0** in ReleaseSafe; 30 documentation links; 163
+  diagnostic codes.
+- **Not done:** no linking story and no emulator, so a cross object is inspected
+  by header, not executed; no per-target C ABI classifier (`E0473` unchanged).

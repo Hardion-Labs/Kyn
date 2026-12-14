@@ -433,6 +433,7 @@ build.zig            Builds the toolchain and wires test steps
 | `v0.1.0-alpha.6` — current principal preview | ✅ [Published](https://github.com/Hardion-Labs/Kyn/releases/tag/v0.1.0-alpha.6) |
 | `v0.1.0-alpha.4` — previous preview | ✅ [Published](https://github.com/Hardion-Labs/Kyn/releases/tag/v0.1.0-alpha.4) |
 | Explicit code-generation targets (`kync --target`) with the `E0473` ABI guard | ✅ Shipped in `v0.1.0-alpha.6` |
+| Target matrix: LP64 little-endian only; ILP32, big-endian and wasm refused with the reason | ✅ Unreleased (this branch) |
 | Variadic `extern` declarations with C default argument promotions | ✅ Shipped in `v0.1.0-alpha.6` |
 | Variadic `export` definitions with context-typed `va_arg()` | ✅ Unreleased (this branch) |
 | First-class function values and indirect calls | ✅ Shipped in `v0.1.0-alpha.6` |

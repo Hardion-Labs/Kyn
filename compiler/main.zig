@@ -45,6 +45,7 @@ const usage_text =
     \\  --profile <name>   debug | safe | release | fast (default: safe)
     \\  --cc <path>        C compiler used for assembly/linking (default: clang)
     \\  --target <triple>  Code-generation target, e.g. x86_64-linux-gnu (default: native).
+    \\                     Only confirmed 64-bit little-endian targets are accepted.
     \\                     Only x86_64 Linux lowers aggregate C ABI boundaries.
     \\  --keep-ir          Keep the generated .ll file
     \\  --                 Pass the remaining arguments to the program (run)
@@ -109,27 +110,42 @@ pub fn main(init: std.process.Init) !u8 {
     }
 
     // Resolve the target once, so an unusable triple is a clean CLI error
-    // rather than a confusing failure from the external assembler.
+    // rather than a confusing failure from the external assembler. The target
+    // matrix decides whether the compiler's layout model represents the triple:
+    // a target outside it, or one marked unsupported, is refused here with the
+    // reason instead of being lowered with the host's assumptions.
     const target = blk: {
-        if (opts.target) |text| {
-            break :blk target_mod.parse(arena, text) catch |err| {
-                var err_buffer: [512]u8 = undefined;
-                var err_writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &err_buffer);
-                switch (err) {
-                    error.InvalidTarget => try err_writer.interface.print("kyn: unknown target '{s}'; expected a triple such as x86_64-linux-gnu\n", .{text}),
-                    else => try err_writer.interface.print("kyn: cannot use target '{s}': {s}\n", .{ text, @errorName(err) }),
-                }
-                try err_writer.interface.flush();
-                return 2;
-            };
-        }
-        break :blk target_mod.native(arena) catch |err| {
+        const resolved: target_mod.Target = if (opts.target) |text| (target_mod.parse(arena, text) catch |err| {
+            var err_buffer: [512]u8 = undefined;
+            var err_writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &err_buffer);
+            switch (err) {
+                error.InvalidTarget => try err_writer.interface.print("kyn: unknown target '{s}'; expected a triple such as x86_64-linux-gnu\n", .{text}),
+                else => try err_writer.interface.print("kyn: cannot use target '{s}': {s}\n", .{ text, @errorName(err) }),
+            }
+            try err_writer.interface.flush();
+            return 2;
+        }) else (target_mod.native(arena) catch |err| {
             var err_buffer: [512]u8 = undefined;
             var err_writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &err_buffer);
             try err_writer.interface.print("kyn: cannot determine the native target: {s}\n", .{@errorName(err)});
             try err_writer.interface.flush();
             return 2;
+        });
+        const entry = target_mod.matrixLookup(resolved) orelse {
+            var err_buffer: [512]u8 = undefined;
+            var err_writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &err_buffer);
+            try err_writer.interface.print("kyn: unsupported target '{s}': not in the target matrix; supported targets are 64-bit little-endian with 8-byte pointers (for example x86_64-linux-gnu, aarch64-linux-gnu, riscv64-freestanding)\n", .{resolved.triple});
+            try err_writer.interface.flush();
+            return 2;
         };
+        if (entry.support != .supported) {
+            var err_buffer: [512]u8 = undefined;
+            var err_writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &err_buffer);
+            try err_writer.interface.print("kyn: unsupported target '{s}': {s}\n", .{ resolved.triple, entry.reason });
+            try err_writer.interface.flush();
+            return 2;
+        }
+        break :blk resolved;
     };
 
     const path = opts.file.?;

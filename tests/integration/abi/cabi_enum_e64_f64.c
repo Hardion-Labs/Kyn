@@ -1,7 +1,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-enum WideType { Big = 7, Huge = 9 };
+enum WideType : uint64_t { Big = 7, Huge = 9 };
 
 struct EnumWide { enum WideType id; double ratio; };
 
