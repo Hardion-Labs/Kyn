@@ -324,8 +324,11 @@ fn open_config() *u8 throws FileError {
   including `void`. `fn f() throws E` is a fallible `void` function.
 - Function *types* carry the clause too, so an indirect call has the same
   rules as a direct one: `fn(i32) i32 throws NetError`.
-- `throws` is rejected on `extern`, `export` and entry-point functions
-  (`E0513`): errors have no measured C ABI representation in this increment.
+- `throws` is accepted on `extern` and `export` functions: the signature crosses
+  C as the outcome transport `{ u8 tag; union { Ok: T; Err: E } }`, classified
+  by the ordinary aggregate rules ([the C ABI](abi.md#12-fallible-signatures-at-the-boundary)).
+  The entry point `main` stays infallible (`E0513`): the C runtime calls it and
+  reads its declared `i32`.
 - A call to a fallible function is *internal transport*, not a source value.
   It must be consumed immediately by `try` or `catch`; any other use is
   `E0521`. It cannot be stored in a local, a field, an array element or a

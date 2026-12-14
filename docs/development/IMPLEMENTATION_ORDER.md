@@ -9,10 +9,12 @@ to more than one area. Correctness and diagnostics outrank features.
 1. **Validated error handling — landed and merged** (PRs #77, #78 → `review`).
    `throws`/`raise`/`try`/`catch`/`errdefer`, with the transport-identity and
    handler-typing fixes from §66.
-2. **C representation for fallible signatures** — `design-errors.md` §8. It is
-   the one part of that feature deliberately left out, and it gates `extern`/
-   `export` interop for any API that can fail. It needs a measured Clang
-   comparison before any compiler code, exactly as the ABI increments did.
+2. **C representation for fallible signatures — done** (§74, `design-errors.md`
+   §9, `abi.md` §12): measured against Clang first, then implemented. A fallible
+   signature crosses C as the outcome transport classified by the existing
+   eightbyte rules; `extern`/`export` accept `throws`, only `main` stays
+   infallible (`E0513`). 3 sema tests + 2 C↔Kyn round-trip fixtures held at Debug
+   and ReleaseSafe + 1 negative fixture.
 3. **A reusable CLI argument parser — done** (§67, `compiler/cli.zig`, shared
    by both tools, 13 unit tests + 9 integration checks).
 4. **ELF symbol/map inspection — done** (§68, `tools/elf.zig` + `kyn-elf`, 11

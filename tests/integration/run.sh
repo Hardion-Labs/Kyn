@@ -965,6 +965,41 @@ for case_file in "$fixture_dir"/*.kyn; do
     fi
 done
 
+# The C<->Kyn round trips of a fallible signature (the outcome transport,
+# docs/design-errors.md §9) run under both checked profiles, because the
+# boundary transport has to be the same code path with and without the runtime
+# checks enabled. The rest of the interop fixtures are built unprofiled, which
+# is the tool's default.
+for profile in debug safe; do
+    for name in errors_cabi_fallible errors_cabi_fallible_shapes; do
+        case_file="$fixture_dir/$name.kyn"
+        c_file="$fixture_dir/$name.c"
+        expected_exit=$(tr -d '[:space:]' <"$fixture_dir/$name.exit")
+        kyn_obj="$TMP/$name-$profile-kyn.o"
+        c_obj="$TMP/$name-c.o"
+        executable="$TMP/$name-$profile-fixture"
+        fixture_status=0
+        "$KYNC" emit-obj "$case_file" --profile "$profile" -o "$kyn_obj" >/dev/null 2>"$TMP/$name-$profile-kyn.stderr" || fixture_status=$?
+        if [ "$fixture_status" -eq 0 ]; then
+            "$CC" -c "$c_file" -o "$c_obj" 2>"$TMP/$name-c.stderr" || fixture_status=$?
+        fi
+        if [ "$fixture_status" -eq 0 ]; then
+            "$CC" "$kyn_obj" "$c_obj" -o "$executable" 2>"$TMP/$name-$profile-link.stderr" || fixture_status=$?
+        fi
+        if [ "$fixture_status" -eq 0 ]; then
+            run_status=0
+            "$executable" >/dev/null 2>&1 || run_status=$?
+            if [ "$run_status" -eq "$expected_exit" ]; then
+                ok "$name ($profile, exit $expected_exit)"
+            else
+                bad "$name ($profile): expected exit $expected_exit, got $run_status" "$(cat "$TMP/$name-$profile-kyn.stderr" "$TMP/$name-c.stderr" "$TMP/$name-$profile-link.stderr")"
+            fi
+        else
+            bad "$name ($profile): compile or link failed" "$(cat "$TMP/$name-$profile-kyn.stderr" "$TMP/$name-c.stderr" "$TMP/$name-$profile-link.stderr")"
+        fi
+    done
+done
+
 build_log="$TMP/interop-build.log"
 status=0
 "$KYNBUILD" --file "$interop_dir/kyn.build" --kync "$KYNC" --force >"$build_log" 2>&1 || status=$?

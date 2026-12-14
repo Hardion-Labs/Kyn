@@ -120,3 +120,25 @@ Consequences:
   silently corrupts output whenever two processes write to the same redirected
   file.
 - A command word that is not recognised is a usage error, never a positional.
+
+## AD-11 — A fallible signature crosses C as its outcome aggregate
+
+`extern`/`export fn ... throws E` does not get a C ABI of its own. The
+synthesized outcome transport `{ u8 tag; union { Ok: T?; Err: E } }` is handed
+to the aggregate classifier that already exists, measured against Clang for
+`x86_64` Linux System V (`design-errors.md` §9, `abi.md` §12): an `i32` success
+is one `i64`, a `void` success one `i16`, 16-byte outcomes are two registers, 24
+bytes are `sret`. The alternative — a second classification rule or a dedicated
+error-register convention — would have to be kept in step with the eightbyte
+rules forever and would disagree with a C caller that simply writes the struct
+out by hand.
+
+Consequences accepted with it:
+
+- Only the return changes; parameters are untouched.
+- `main` stays infallible (`E0513`) because the C runtime calls it and reads its
+  declared `i32`.
+- A boundary function whose signature carries an aggregate cannot be used as a
+  function value (`E0473`): a Kyn function pointer names the source signature,
+  not the boundary transport, so an indirect call would pick the wrong
+  convention. Direct calls are the supported form.

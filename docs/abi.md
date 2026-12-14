@@ -533,6 +533,9 @@ executable locally; `--target` therefore mainly matters for `emit-obj` and
 
 ## 9. Not supported in v0.1
 
+- a fallible entry point (`fn main() i32 throws E`, `E0513`): the C runtime
+  calls it and reads its declared `i32`. `extern`/`export` signatures may declare
+  `throws`; see §12;
 - bare fixed-size array parameters and returns by value (C decays them to a
   pointer; a struct wrapping the array works), and aggregate layouts not
   supported by the selected target/classifier (including a struct whose only
@@ -687,3 +690,40 @@ and uses each field's own width only for the masking that reads and writes it.
   `{a: u31, b: u33}` by making both runs share one 8-byte unit; Kyn does not claim
   that rule and rejects the shape rather than emitting a type that disagrees with
   its own layout.
+
+## 12. Fallible signatures at the boundary
+
+An `extern fn` or `export fn` that declares `throws E` crosses the C boundary as
+its **synthesized outcome transport**, not as the declared success type. The
+transport `{ u8 tag; union { Ok: T?; Err: E } }` (no `Ok` member when `T` is
+`void`) is an ordinary aggregate to the C ABI: it is classified by the eightbyte
+rules of §1 and §10 unchanged, with no fallible-specific convention. A C caller
+writes the struct out by hand and the signature must agree with what Clang
+emits.
+
+Measured against Clang 22.1.8 for `x86_64` Linux System V:
+
+| `T` (success) | `E` | outcome size / align | payload offset | Clang signature |
+| --- | --- | --- | --- | --- |
+| `i32` | `u8` enum | 8 / 4 | 4 | `i64` |
+| `void` | `u8` enum | 2 / 1 | 1 | `i16` |
+| `i64` | `u8` enum | 16 / 8 | 8 | `{ i8, i64 }` |
+| `f64` | `u8` enum | 16 / 8 | 8 | `{ i8, i64 }` |
+| pointer | `u8` enum | 16 / 8 | 8 | `{ i8, ptr }` (Kyn spells the same INTEGER pair `{ i8, i64 }`) |
+| `{ i64, i64 }` | `u8` enum | 24 / 8 | — | `sret` / by memory |
+
+The rules:
+
+- Only the return changes; a parameter list is unaffected.
+- The boundary classifies `outcome_ty` when the signature is fallible. The
+  function's declaration, its `return`/`raise`/`try` exits and every call site
+  classify that same type, so a declaration and its call cannot disagree.
+- An outcome with no classifiable C representation is rejected with `E0473`, the
+  same way an infallible aggregate return of that shape is.
+- `main` remains infallible (`E0513`); see §9.
+- A boundary function whose signature carries an aggregate cannot be used as a
+  function value (`E0473`): an indirect call names the Kyn signature rather than
+  the C transport, so the two conventions would differ. Call it directly.
+
+The full design record, including the measurement, is
+[design-errors.md §9](design-errors.md).

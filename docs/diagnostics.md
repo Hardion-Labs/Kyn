@@ -144,7 +144,7 @@ unsupported construct or an internal compiler invariant violation.
 | `E0470` | imported module has no declaration with that name |
 | `E0471` | unqualified imported name is ambiguous |
 | `E0472` | external function symbol has conflicting declarations or definitions |
-| `E0473` | aggregate parameter or return layout is unsupported at the C ABI boundary |
+| `E0473` | aggregate parameter, return or outcome layout is unsupported at the C ABI boundary, or a boundary function with an aggregate signature is used as a function value |
 | `E0474` | variadic declaration is neither `export` nor `extern`, or has no fixed parameter |
 | `E0475` | argument cannot be passed to a variadic `extern` function |
 | `E0476` | exported global has a layout the C ABI target cannot represent |
@@ -171,7 +171,7 @@ unsupported construct or an internal compiler invariant violation.
 | `E0510` | a match arm binds a payload for a variant that carries none |
 | `E0511` | `return`, `break` or `continue` inside a `defer`/`errdefer`: the body runs while the enclosing block is being left |
 | `E0512` | `throws` is not followed by an enum error type |
-| `E0513` | `throws` on an `extern`, `export` or entry-point function: errors have no C ABI representation in this increment |
+| `E0513` | `throws` on the entry-point function `main`: the C runtime calls it and expects its declared return type |
 | `E0514` | `raise` used inside a function that does not declare `throws E` |
 | `E0515` | `raise` argument is not exactly the function's declared error type |
 | `E0516` | `try` used inside a function that does not declare `throws E` |

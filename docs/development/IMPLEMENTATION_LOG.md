@@ -378,3 +378,56 @@ not run.
   - `check_docs_links.py` (30 files), `check_diagnostic_docs.py` (163 codes).
 - **Limitations:** no `include/` scaffold, no library targets, no second Kyn
   source. Item 8 remains blocked on a module system.
+
+---
+
+## 2026-12-11 — item 2: C representation of a fallible signature
+
+- **Area:** compiler (sema + LLVM backend), C interop, docs.
+- **Item:** `design-errors.md` §8 — the one part of the errors design left out.
+  `extern`/`export fn ... throws E` was rejected with `E0513` because the outcome
+  transport had no measured C representation.
+- **Measured first, before any compiler code.** Clang 22.1.8 (`zig cc`) for
+  `x86_64-linux-gnu`, probes outside the repo. The synthesized transport
+  `{ u8 tag; union { Ok: T; Err: E } }` classifies exactly as the existing
+  eightbyte rules say:
+  `T = i32` → `i64` (8 bytes); `T = void` → `i16` (2 bytes); `T = i64` / `f64` /
+  pointer → 16 bytes in `{ i8, i64 }` (Clang spells the pointer row `{ i8, ptr }`;
+  same INTEGER pair, round trip verified); `T = { i64, i64 }` → 24 bytes, `sret`.
+  Conclusion: no new classification — feed the outcome type to the classifier
+  that already exists. The pointer/`ptr` spelling difference is a pre-existing
+  IR-fidelity detail recorded, not fixed.
+- **What changed:**
+  - `docs/design-errors.md` — new §9 (the rule, the table, the limits);
+    §2/§5/§8 updated.
+  - `compiler/sema.zig` — `E0513` narrowed to the root entry point `main`;
+    `E0473` classifies `outcome_ty` when the signature is fallible; a boundary
+    function with an aggregate signature can no longer be used as a function
+    value (`E0473`, guarded by a new `in_callee_position` flag so direct calls
+    are unaffected).
+  - `compiler/backend/llvm.zig` — `boundaryReturnClass`, `emitAggregateReturn`,
+    `emitOutcomeExit`; `createFunction`, the hidden `sret` parameter and every
+    boundary exit now agree on the outcome type. Fixed a pre-existing defect
+    where `try` from a different outcome type emitted a `ret` of the wrong
+    struct type (invalid IR).
+  - `docs/abi.md` §9/§12, `docs/diagnostics.md`, `docs/language-reference.md`,
+    `docs/roadmap.md`, `docs/continuity.md` §74.
+  - Tests: 3 new sema unit tests; 2 new C↔Kyn interop fixtures
+    (`errors_cabi_fallible`, `errors_cabi_fallible_shapes`) run in both
+    directions; 1 negative fixture (`errors_boundary_fn_value`); the interop
+    runner now also builds the two fallible fixtures at `--profile debug` and
+    `--profile safe`. `errors_throws_extern.*` removed (it asserted the lifted
+    restriction); `errors_main_throws.*` stays and still expects `E0513`.
+- **Found along the way, not hidden:**
+  - A baseline crash (exit 139) for a function pointer to a boundary function
+    with an aggregate return, and a silent wrong result with `throws`. Closed by
+    the `E0473` rejection above.
+  - `cabi_enum_e8_f64` returns 3 instead of 50 when the Kyn side is built with
+    `--profile debug`. Reproduced on the baseline commit `a56f4d0`, which the
+    runner never built with a profile. Pre-existing Debug-only bug, out of scope;
+    the default unprofiled interop run still passes it.
+- **Gates (all run):** `zig fmt --check` clean; `zig build test` **218/218**;
+  integration **338/0** Debug and **338/0** ReleaseSafe; docs links 30 files;
+  163 diagnostic codes.
+- **Not done:** merged-eightbyte pointer spelling; function pointers to
+  aggregate boundary functions; no release, `main` untouched.

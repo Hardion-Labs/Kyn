@@ -30,7 +30,7 @@ wins; reconcile immediately. The long-form engineering record stays in
 | Variadics: `extern` out, `export` in with `va_arg()` | `[DONE]` | §40, §52; `cabi_variadic*` |
 | First-class function values and indirect calls | `[DONE]` | §41; `errors_fn_ptr`, `cabi_function_pointer*` |
 | Explicit code-generation targets (`--target`) | `[DONE]` | §39; `target.zig`; non-SysV targets reject aggregates (`E0473`) |
-| Fallible signatures at a C boundary | `[MISSING]` | §8 of `design-errors.md`; rejected by `E0513` |
+| Fallible signatures at a C boundary | `[DONE]` | §74; `design-errors.md` §9, `abi.md` §12; `errors_cabi_fallible*` interop fixtures; only `main` rejected by `E0513` |
 | Closures, lambdas | `[MISSING]` | needs an allocation/ownership story |
 | Generics, traits, operator overloading | `[MISSING]` | out of scope for v0.1 |
 | `switch`, `do`, `goto`, labels | `[MISSING]` | deliberately absent; `E0221` |
@@ -82,8 +82,8 @@ silently claim one. The only machine-code target exercised today is
 | Gate | Current |
 | --- | --- |
 | `zig fmt --check build.zig compiler build-system tools` | clean |
-| `zig build test` | 215/215 (165 compiler + 50 tool tests) |
-| `bash tests/integration/run.sh --no-build` | 332/0 (Debug and ReleaseSafe) |
+| `zig build test` | 218/218 (168 compiler + 50 tool tests) |
+| `bash tests/integration/run.sh --no-build` | 338/0 (Debug and ReleaseSafe) |
 | Diagnostic-documentation check | 163 codes |
 | Documentation-link check | 30 Markdown files |
 | Version metadata | `0.1.0-alpha.6` consistent |
