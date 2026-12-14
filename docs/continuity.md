@@ -4225,3 +4225,16 @@ generator simply offered no way to ask for them.
 - **Not done, stated plainly:** no `include/` scaffold, no `sharedlib`/`staticlib`
   targets, no second Kyn source. Item 8 stays blocked on a module system, and that
   blocker is the next thing that has to move before the freestanding work can.
+
+### §73.1 — integration of PR #94 into `review`
+
+- PR **#94** merged into `review` as **`8eeb57b`** (merge commit), from
+  `88a2856`. `main` untouched at `108a81c`; nothing promoted, no release cut.
+- CI: run `49281647272`, job `151625725230`, **success**, on the exact PR head.
+  Merged only after it went green.
+- Push was a plain fast-forward (`3951a98..88a2856`). The `--unshallow` from
+  §71.1 held for the rest of the session, so no divergence was manufactured this
+  time.
+- Re-validated locally before pushing: `zig fmt --check` clean, `zig build test`
+  **215/215**, integration **332/0** in Debug and ReleaseSafe, `git diff --check`
+  clean, 30 documentation links, 163 diagnostic codes.
