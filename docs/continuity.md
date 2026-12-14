@@ -4352,3 +4352,16 @@ implemented.
   diagnostic rather than a working feature; making them work would need a second
   calling convention in the IR, which is a separate design.
 - No release; `main` untouched.
+
+### §74.5 — integration of PR #96 into `review`
+
+- PR **#96** merged into `review` as **`05238c7`** (merge commit), from
+  `edb70b7`. `main` untouched at `108a81c`; nothing promoted, no release cut.
+- CI: run `49305247967`, job `151707844372`, **success** (`3m34s`) on the exact
+  PR head. Merged only after it went green.
+- Push was a plain fast-forward (`831aeb5..edb70b7`); `831aeb5` was already an
+  ancestor, so no history was rewritten and no one else's work was touched.
+- Re-validated locally on the final tree before pushing: `zig fmt --check`
+  clean, `zig build test` **218/218**, integration **338/0** in Debug and
+  **338/0** in ReleaseSafe, `git diff --check` clean, 30 documentation links,
+  163 diagnostic codes.
