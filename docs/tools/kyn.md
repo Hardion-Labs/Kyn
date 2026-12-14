@@ -6,6 +6,7 @@ external tool.
 
 ```bash
 kyn new hello        # create ./hello with kyn.build and src/main.kyn
+kyn new mix --c --zig   # also scaffold src/math.c and zig/math.zig
 cd hello
 kyn build            # build the project
 kyn run              # build and run it
@@ -104,6 +105,70 @@ Running `kyn new` again keeps existing files and says so; `--overwrite`
 replaces them. A name is validated as a plain identifier (letters, digits, `_`
 and `-`, not starting with `-` or `.`) so that the generated build file is
 always expressible in the format and a name can never be re-read as an option.
+
+### 3a. Scaffolding C and Zig helpers
+
+`kyn-build` has always accepted `c_sources` and `zig_sources` in a target —
+`examples/hybrid` proves it — but the generator had no way to ask for them.
+`--c`, `--zig` and `--lang c,zig` add them:
+
+```
+$ kyn new mix --c --zig
+  created /work/mix/kyn.build
+  created /work/mix/src/main.kyn
+  created /work/mix/src/math.c
+  created /work/mix/zig/math.zig
+```
+
+Produces:
+
+```
+// Build file for the "mix" project.
+
+project "mix"
+
+target "mix" {
+    kind: "exe"
+    sources: ["src/main.kyn"]
+    c_sources: ["src/math.c"]
+    zig_sources: ["zig/math.zig"]
+    profile: "safe"
+}
+```
+
+```
+// The entry point `kyn run` builds and executes.
+extern fn puts(s: *const u8) i32;
+extern fn c_add(a: i32, b: i32) i32;
+extern fn zig_mul(a: i32, b: i32) i32;
+
+fn main() i32 {
+    puts("Hello from Kyn!");
+    return c_add(2, 3) + zig_mul(4, 5);
+}
+```
+
+The generated project **builds and runs as written**: `kyn run` prints
+`Hello from Kyn!` and exits 25. That is the part worth testing, and the
+integration suite does exactly that — the exit status is the assertion, because
+it proves the declarations, the exports, the link and the call all match.
+
+Details that follow from keeping the project valid:
+
+- **A source line is emitted only when its source is written.** A build file
+  naming a file that does not exist fails at build time, so the two are produced
+  together and never independently.
+- **A declaration is emitted only when its helper exists.** Otherwise the
+  generated `main.kyn` would not compile.
+- **The conventions follow `examples/hybrid`**: `src/math.c` defines a plain C
+  function; `zig/math.zig` uses `export fn` so the symbol is visible to the
+  linker; Kyn declares both `extern` in `src/main.kyn`.
+- **The plain `kyn new` output is byte-for-byte unchanged.** Adding an option
+  must not change what the command produced before it existed.
+- **A repeated language collapses to one**: `--c --lang c` is `--c`, not two
+  copies of `src/math.c`. An unknown language is a usage error with exit 2.
+- **`zig/` is created before its file is written.** It has no sibling next to
+  `src/`, so writing the file first would fail.
 
 ## 4. Delegation rules
 
@@ -222,17 +287,23 @@ command that shows output.
 | Path | Contents |
 |:---|:---|
 | `tools/kyn.zig` | The command line, delegation and project commands. |
-| `tools/project.zig` | Finding, reading and creating projects: 11 unit tests. |
+| `tools/project.zig` | Finding, reading and creating projects, including the language templates: 15 unit tests. |
 | `tools/bench.zig` | The timing model: statistics, unit scaling and the report. No clock reads and no spawning, which is what makes it testable. 12 unit tests. |
 
-**Unit (`tools/project.zig`, 11 tests, part of `zig build test`).** Project name
+**Unit (`tools/project.zig`, 15 tests, part of `zig build test`).** Project name
 and every target name; comments after a name (and `#` inside a name); keyword
 matching on word boundaries so `projects` is not `project`; refusal of a file
 with no name, no targets or an unquoted name; name validation; the source list
 (only `sources`, never `c_sources`/`zig_sources`); the template round-trips
 through the reader and lists exactly one source; creation writes both files and
 reports them, and a second run keeps them; finding walks upwards, finds nothing
-at the root, and never searches for an explicit `--file`.
+at the root, and never searches for an explicit `--file`. Four more cover the language
+templates: the plain `kyn.build` gaining no source line while the language one
+gains exactly the right two (and still parsing), the Kyn source declaring a
+helper only when its source exists and never returning 0 alongside a call, the
+helper bodies using `export fn`/plain definitions and paths matching the build
+file, and `create` writing all four files, creating `zig/`, keeping them on a
+second run.
 
 **Unit (`tools/bench.zig`, 12 tests, part of `zig build test`).** Because the
 module takes samples rather than reading a clock, every statistic is tested
@@ -255,7 +326,11 @@ and `kyn check` still passing through to `kync`. Three further checks cover
 `--compare` on another command is refused with exit 2. Six more cover `kyn
 bench`: the reported run count matching `--runs`, the distribution lines being
 present, `--runs 0` and `--runs nope` rejected with exit 2, `--runs` refused
-outside `bench`, and a program that exits 5 refused rather than timed.
+outside `bench`, and a program that exits 5 refused rather than timed. Five
+more cover the generator: `--c --zig` scaffolding and wiring both helpers, that
+project building and returning **25**, a repeated language collapsing to one,
+the plain generator staying single-language, and an unknown language refused
+with exit 2.
 
 ## 7. Limitations
 
@@ -264,8 +339,9 @@ outside `bench`, and a program that exits 5 refused rather than timed.
   project with several `exe` targets needs `--target`.
 - `verify` checks the files listed in `sources`; it does not discover sources by
   scanning the tree.
-- `kyn new` writes one `exe` target. C and Zig sources are supported by
-  `kyn-build` but are not scaffolded.
+- `kyn new` writes one `exe` target and, with `--c`/`--zig`/`--lang`, one
+  helper source per language. It does not scaffold `include/` directories,
+  libraries, `sharedlib` or `staticlib` targets, or more than one Kyn source.
 - No `kyn add`/`kyn remove`; the build file is edited by hand.
 - `kyn size --compare` takes one previous artifact. There is no baseline file,
   no history and no growth threshold.

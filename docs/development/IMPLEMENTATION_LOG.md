@@ -325,3 +325,56 @@ not run.
   - `check_docs_links.py` (30 files) and `check_diagnostic_docs.py` (163 codes).
 - **Limitations:** no in-process profiling, no history between builds, and the
   program's stdout is discarded for the run.
+
+---
+
+## 2026-12-11 — item 7 closed: scaffolding C and Zig sources in `kyn new`
+
+- **Why this item:** the queue's `## Next` held only (7) the project generator and
+  (8) freestanding `std`. Item 7 was recorded as done in §69, but the same entry
+  said "scaffolding C and Zig sources is still not implemented", and
+  `IMPLEMENTATION_STATUS.md` still listed `Project generator [MISSING]` — a stale
+  row. Item 8 is genuinely blocked: `std/` is a README and the language has no
+  module or import system, so "minimal freestanding primitives" has nothing to
+  attach to. The uncompeted half of item 7 was therefore the only unblocked
+  work, and it closed the contradiction rather than opening a new feature.
+- **Scope:** `kyn-build` already accepts `c_sources` and `zig_sources`
+  (`examples/hybrid`, and the `kyn+c+zig` integration fixture). The generator
+  simply had no way to ask for them. The work is a `Language` enum on
+  `tools/project.zig`, a `NewOptions.languages` field, and `--c`, `--zig`,
+  `--lang c,zig` in `tools/kyn.zig`.
+- **The property tested is that the generated project builds and runs as
+  written.** The integration suite drives `kyn new hybrid --c --zig`, builds it,
+  runs the artifact and asserts it **exits 25** — `c_add(2, 3) + zig_mul(4, 5)`.
+  The exit status is the assertion because it proves the declarations, the
+  exports, the link and the call all agree; a check that the files merely exist
+  would pass with a template that never compiled.
+- **Design rules that fell out of that:**
+  - A `c_sources`/`zig_sources` line appears only when its source is written,
+    and an `extern` declaration only when its helper exists. Each on its own
+    produces a project that fails to build.
+  - Conventions follow `examples/hybrid`: plain C definition in `src/math.c`,
+    `export fn` in `zig/math.zig` (without it the symbol is internal and the
+    link fails), both declared `extern` from `src/main.kyn`.
+  - The plain `kyn new` output stays byte-for-byte unchanged — asserted, not
+    assumed.
+  - A repeated language collapses (`--c --lang c` is one `src/math.c`); an
+    unknown language is a usage error with exit 2.
+  - `zig/` is created before its file is written; `src/` already exists, `zig/`
+    has no sibling.
+- **Mistakes of mine while writing the tests:** the `create` unit test rebuilt
+  the Zig path as `root/zig/math.zig` instead of `root/demo/zig/math.zig`,
+  because `create` places the project in `root/<name>`. Fixed by taking the path
+  from `outcome.written` rather than recomputing it — the same lesson as "derive
+  generated values" in earlier cycles.
+- **Gates (all run, none assumed):**
+  - `zig fmt --check build.zig compiler build-system tools tests` → clean.
+  - `zig build test` → **215/215** (165 compiler + 50 tool tests; 4 new).
+  - `zig test tools/project.zig` standalone → 15 passed.
+  - `bash tests/integration/run.sh --no-build` → **332/0** (327 before; 5 new),
+    Debug and ReleaseSafe.
+  - Built and ran all three shapes by hand: `--c` → exit 5, `--zig` → exit 20,
+    `--c --zig` → exit 25.
+  - `check_docs_links.py` (30 files), `check_diagnostic_docs.py` (163 codes).
+- **Limitations:** no `include/` scaffold, no library targets, no second Kyn
+  source. Item 8 remains blocked on a module system.

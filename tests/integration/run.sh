@@ -516,6 +516,71 @@ else
     bad "kyn inspect reports the built binary" "status=$kyn_status out=$(printf '%s' "$kyn_inspect_out" | head -4) err=$(cat "$TMP/kyn-inspect.err")"
 fi
 
+# The generator can scaffold a project with C and Zig helpers. The claim that
+# matters is not that the files exist -- it is that the project builds and runs
+# as written, and returns the value the helpers compute. A template whose
+# declarations or exports are wrong would fail here and nowhere else.
+kyn_hybrid="$TMP/hybrid"
+kyn_status=0
+(cd "$TMP" && "$KYN" new hybrid --c --zig >"$TMP/kyn-hybrid-new.out" 2>"$TMP/kyn-hybrid-new.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] \
+    && [ -f "$kyn_hybrid/src/math.c" ] \
+    && [ -f "$kyn_hybrid/zig/math.zig" ] \
+    && grep -q 'c_sources: \["src/math.c"\]' "$kyn_hybrid/kyn.build" \
+    && grep -q 'zig_sources: \["zig/math.zig"\]' "$kyn_hybrid/kyn.build"; then
+    ok "kyn new --c --zig scaffolds and wires both helpers"
+else
+    bad "kyn new --c --zig scaffolds and wires both helpers" "status=$kyn_status $(cat "$TMP/kyn-hybrid-new.err")"
+fi
+
+# The generated C and Zig helpers compute c_add(2, 3) + zig_mul(4, 5) = 25.
+# The program's exit status is the assertion: it proves the declarations, the
+# exports, the link and the call all match.
+kyn_status=0
+(cd "$kyn_hybrid" && "$KYN" build >"$TMP/kyn-hybrid-build.out" 2>"$TMP/kyn-hybrid-build.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] && [ -x "$kyn_hybrid/build/hybrid/hybrid" ]; then
+    kyn_run_status=0
+    "$kyn_hybrid/build/hybrid/hybrid" >/dev/null 2>&1 || kyn_run_status=$?
+    if [ "$kyn_run_status" -eq 25 ]; then
+        ok "kyn new --c --zig builds and runs a project whose helpers return 25"
+    else
+        bad "kyn new --c --zig builds and runs a project whose helpers return 25" "exit=$kyn_run_status"
+    fi
+else
+    bad "kyn new --c --zig builds and runs a project whose helpers return 25" "build=$kyn_status $(cat "$TMP/kyn-hybrid-build.err")"
+fi
+
+# A language given twice must produce one helper, not two copies of the same
+# file, and a plain `kyn new` must stay single-language.
+kyn_status=0
+(cd "$TMP" && "$KYN" new dedup --c --lang c >/dev/null 2>"$TMP/kyn-dedup.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] && [ -f "$TMP/dedup/src/math.c" ] && [ ! -d "$TMP/dedup/zig" ] \
+    && [ "$(grep -c 'c_sources' "$TMP/dedup/kyn.build")" -eq 1 ]; then
+    ok "kyn new collapses a repeated language"
+else
+    bad "kyn new collapses a repeated language" "status=$kyn_status $(cat "$TMP/kyn-dedup.err")"
+fi
+
+# The plain generator is unchanged: no helper files, no helper lines.
+kyn_status=0
+(cd "$TMP" && "$KYN" new plain2 >/dev/null 2>"$TMP/kyn-plain2.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] && [ ! -f "$TMP/plain2/src/math.c" ] && [ ! -d "$TMP/plain2/zig" ] \
+    && ! grep -q "c_sources\|zig_sources" "$TMP/plain2/kyn.build" \
+    && grep -q "return 0;" "$TMP/plain2/src/main.kyn"; then
+    ok "kyn new without a language stays single-language"
+else
+    bad "kyn new without a language stays single-language" "status=$kyn_status $(cat "$TMP/kyn-plain2.err")"
+fi
+
+# An unknown language is a usage error, not a silently ignored flag.
+kyn_status=0
+(cd "$TMP" && "$KYN" new badlang --lang rust >/dev/null 2>"$TMP/kyn-badlang.err") || kyn_status=$?
+if [ "$kyn_status" -eq 2 ] && grep -q "unknown language 'rust'" "$TMP/kyn-badlang.err"; then
+    ok "kyn new rejects an unknown language"
+else
+    bad "kyn new rejects an unknown language: expected exit 2" "status=$kyn_status $(cat "$TMP/kyn-badlang.err")"
+fi
+
 # `kyn size` must work on the linked artifact, not just on an object file, and
 # must resolve the artifact the same way `inspect` does. It runs before `clean`
 # below, which removes the build directory.
