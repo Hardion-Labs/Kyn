@@ -115,6 +115,9 @@ pub const Sema = struct {
     cleanup_kind: ?CleanupKind = null,
     /// How a fallible call's outcome is being consumed (see `FallibleWrap`).
     fallible_wrap: FallibleWrap = .none,
+    /// True while checking the callee expression of a call, so using a boundary
+    /// function's name in call position is not mistaken for taking its value.
+    in_callee_position: bool = false,
     /// Synthesized `Ok(T)`/`Err(E)` outcome transports, interned per structural
     /// `(T, E)` pair so every fallible signature with the same success and
     /// error types shares one representation.
@@ -894,10 +897,6 @@ pub const Sema = struct {
             break :blk ty;
         } else self.prims.void;
 
-        if (is_c_boundary and ret.isAggregate() and self.boundaryClass(ret) == null) {
-            try self.reporter.err("E0473", fd.span, "aggregate return type is not supported by the current C ABI target; return a pointer or use a supported aggregate layout", .{});
-        }
-
         // `throws E`: the error effect of the signature. The clause is checked
         // before the type is built so a malformed one never reaches a caller.
         var err_ty: ?*Type = null;
@@ -911,12 +910,13 @@ pub const Sema = struct {
             err_ty = resolved;
         }
         if (err_ty) |_| {
-            // Errors are explicit return values with no measured C representation
-            // in this increment, so a fallible signature may not cross a C
-            // boundary. The root `main` is the process entry point the C runtime
-            // calls, so it is a boundary too.
-            if (is_c_boundary or (fd.span.source_id == 0 and std.mem.eql(u8, fd.name, "main"))) {
-                try self.reporter.err("E0513", fd.throws_expr.?.span, "'throws' is not supported on 'extern', 'export' or entry-point functions: errors have no C ABI representation in this increment", .{});
+            // The entry point is called by the C runtime, which reads its
+            // declared `i32` and knows nothing of an outcome transport, so a
+            // fallible `main` stays rejected. Every other function -- including
+            // an `extern`/`export` one -- crosses as the outcome struct
+            // (docs/design-errors.md §9).
+            if (fd.span.source_id == 0 and std.mem.eql(u8, fd.name, "main")) {
+                try self.reporter.err("E0513", fd.throws_expr.?.span, "'throws' is not supported on the entry-point function 'main': the C runtime calls it and expects its declared return type", .{});
             }
         }
 
@@ -924,6 +924,17 @@ pub const Sema = struct {
         fn_ty.fn_type.throws = err_ty;
         fd.throws_ty = err_ty;
         fd.outcome_ty = if (err_ty) |e| try self.outcomeType(ret, e) else null;
+
+        // A fallible boundary returns the outcome transport, not the declared
+        // success type, so that is the aggregate the C ABI has to classify.
+        const boundary_ret = fd.outcome_ty orelse ret;
+        if (is_c_boundary and boundary_ret.isAggregate() and self.boundaryClass(boundary_ret) == null) {
+            if (fd.outcome_ty != null) {
+                try self.reporter.err("E0473", fd.span, "the outcome of a fallible 'extern'/'export' signature is not supported by the current C ABI target; use a supported success and error type", .{});
+            } else {
+                try self.reporter.err("E0473", fd.span, "aggregate return type is not supported by the current C ABI target; return a pointer or use a supported aggregate layout", .{});
+            }
+        }
         fd.ty = fn_ty;
         if (fd.sym) |sym| {
             sym.ty = fn_ty;
@@ -1695,6 +1706,23 @@ pub const Sema = struct {
         // argument work. In call position `checkCall` reads the symbol
         // directly, so the decay never changes how a direct call lowers.
         if (sym.kind == .function and sym.ty.* == .fn_type) {
+            // A function value is one plain pointer: an indirect call names the
+            // Kyn signature, not the C boundary transport. For a boundary
+            // function whose signature carries an aggregate -- including the
+            // outcome transport of a fallible one -- the two conventions differ
+            // (registers vs `sret`/`byval`), so the pointer would call it with
+            // the wrong one. Reject the decay instead of reading garbage.
+            if ((sym.is_extern or sym.is_export) and !self.in_callee_position) {
+                const info = sym.ty.fn_type;
+                const boundary_ret = if (info.throws) |err_ty| try self.outcomeType(info.ret, err_ty) else info.ret;
+                var aggregate = boundary_ret.isAggregate();
+                for (info.params) |param_ty| {
+                    if (param_ty.isAggregate()) aggregate = true;
+                }
+                if (aggregate) {
+                    try self.reporter.err("E0473", expr.span, "cannot use boundary function '{s}' as a function value: its aggregate signature crosses the C ABI in a transport a Kyn function pointer cannot name; call it directly", .{sym.name});
+                }
+            }
             const value_ty = try types.makeFnPtr(self.allocator, sym.ty);
             expr.ty = value_ty;
             return value_ty;
@@ -2107,7 +2135,13 @@ pub const Sema = struct {
                 }
             }
         }
-        const callee_ty = try self.checkExpr(call.callee, null);
+        const saved_callee = self.in_callee_position;
+        self.in_callee_position = true;
+        const callee_ty = self.checkExpr(call.callee, null) catch |err| {
+            self.in_callee_position = saved_callee;
+            return err;
+        };
+        self.in_callee_position = saved_callee;
         if (callee_ty.* == .invalid) {
             for (call.args) |arg| _ = try self.checkExpr(arg, null);
             return self.prims.invalid;
@@ -5780,4 +5814,96 @@ test "one outcome transport per structural (T, E) pair, not per type address" {
     }
     try testing.expect(ptr_outcome != null and slice_outcome != null);
     try testing.expect(ptr_outcome.? != slice_outcome.?);
+}
+
+test "fallible extern and export signatures are accepted; the entry point is not" {
+    // The rule is docs/design-errors.md §9: an `extern`/`export` signature may
+    // declare `throws E`, because the outcome transport is an ordinary
+    // aggregate with a measured C representation. The entry point stays
+    // infallible -- the C runtime calls `main` and reads its `i32`.
+    var ctx: SemTest = undefined;
+    try ctx.init(
+        \\enum E: u8 { a }
+        \\extern fn c_fallible(x: i32) i32 throws E;
+        \\export fn kyn_callable(x: i32) i32 throws E { return try c_fallible(x); }
+        \\export fn kyn_catch(x: i32) i32 { return c_fallible(x) catch e => 0; }
+        \\fn main() i32 { return 0; }
+    );
+    defer ctx.deinit();
+    try ctx.run();
+    if (ctx.reporter.hasErrors()) {
+        for (ctx.reporter.list.items) |diag| std.debug.print("  {s}: {s}\n", .{ diag.code, diag.message });
+        return error.UnexpectedDiagnostic;
+    }
+}
+
+test "entry point with throws is still rejected with E0513" {
+    var ctx: SemTest = undefined;
+    try ctx.init(
+        \\enum E: u8 { a }
+        \\fn main() i32 throws E { return 0; }
+    );
+    defer ctx.deinit();
+    try ctx.run();
+    if (!ctx.reporter.hasErrors()) return error.ExpectedDiagnostic;
+    var seen = false;
+    for (ctx.reporter.list.items) |diag| {
+        if (std.mem.eql(u8, diag.code, "E0513")) seen = true;
+    }
+    try testing.expect(seen);
+}
+
+test "a fallible boundary outcome is classified like any aggregate" {
+    // Measured against clang for T = i32 and T = void: the outcome is
+    // `{ u8 tag; union { Ok: T; Err: E } }`, so the i32 outcome is one 8-byte
+    // INTEGER register and the void outcome one i16.
+    var ctx: SemTest = undefined;
+    try ctx.init(
+        \\enum E: u8 { a }
+        \\export fn k_i32(x: i32) i32 throws E { return x; }
+        \\export fn k_void() throws E { raise E.a; }
+        \\fn main() i32 { return 0; }
+    );
+    defer ctx.deinit();
+    try ctx.run();
+    if (ctx.reporter.hasErrors()) return error.UnexpectedDiagnostic;
+
+    var i32_outcome: ?*Type = null;
+    var void_outcome: ?*Type = null;
+    for (ctx.program.?.decls) |decl| {
+        switch (decl.kind) {
+            .fn_decl => |fd| {
+                if (std.mem.eql(u8, fd.name, "k_i32")) i32_outcome = fd.outcome_ty;
+                if (std.mem.eql(u8, fd.name, "k_void")) void_outcome = fd.outcome_ty;
+            },
+            else => {},
+        }
+    }
+    try testing.expect(i32_outcome != null and void_outcome != null);
+    try testing.expectEqual(BoundaryClass.small_1, aggregateBoundaryClassFor(i32_outcome.?, true).?);
+    try testing.expectEqual(BoundaryClass.small_1, aggregateBoundaryClassFor(void_outcome.?, true).?);
+    try testing.expectEqual(@as(u16, 64), singleRegisterBits(i32_outcome.?));
+    try testing.expectEqual(@as(u16, 16), singleRegisterBits(void_outcome.?));
+    // An i64 success makes the outcome 16 bytes in two eightbytes.
+    var wide: SemTest = undefined;
+    try wide.init(
+        \\enum E: u8 { a }
+        \\export fn k_i64(x: i64) i64 throws E { return x; }
+        \\fn main() i32 { return 0; }
+    );
+    defer wide.deinit();
+    try wide.run();
+    if (wide.reporter.hasErrors()) return error.UnexpectedDiagnostic;
+    var i64_outcome: ?*Type = null;
+    for (wide.program.?.decls) |decl| {
+        switch (decl.kind) {
+            .fn_decl => |fd| if (std.mem.eql(u8, fd.name, "k_i64")) {
+                i64_outcome = fd.outcome_ty;
+            },
+            else => {},
+        }
+    }
+    try testing.expect(i64_outcome != null);
+    const wide_class = aggregateBoundaryClassFor(i64_outcome.?, true).?;
+    try testing.expect(wide_class.eql(.{ .pair = .{ .first = .i8, .second = .i64 } }));
 }

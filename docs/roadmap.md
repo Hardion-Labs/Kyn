@@ -141,8 +141,10 @@ is selected. Milestones below are directions, not release promises.
   and continuity §64/§66. The two defects found after the first pass — the
   outcome transport interning by type address, and `catch` handlers being
   checked for exact equality — are fixed and pinned. The one part of that
-  design still open is a measured C representation for a fallible signature
-  (§8), which is why `extern`/`export` still reject `throws` (`E0513`).
+  design has since been measured and implemented: a fallible signature crosses
+  C as the outcome transport, classified by the existing eightbyte rules, so
+  `extern`/`export` accept `throws` and only the entry point `main` remains
+  infallible (`E0513`).
 - **`kyn-elf` inspects what the toolchain produces** (§68). It reads an ELF64
   object or executable and reports the header, every section, every symbol and a
   size summary in which every byte of the file is accounted for — no `readelf`

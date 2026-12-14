@@ -1,0 +1,15 @@
+// A boundary function whose signature carries an aggregate (here the outcome
+// transport of a fallible signature) cannot be decayed to a function pointer:
+// an indirect call names the Kyn signature, not the C transport, so the two
+// conventions would disagree. Call it directly instead.
+enum E: u8 { a }
+
+export fn kyn_f(flag: i32) i32 throws E {
+    if (flag == 0) { raise E.a; }
+    return flag;
+}
+
+fn main() i32 {
+    let f: fn(i32) i32 throws E = kyn_f;
+    return f(1) catch e => 0;
+}

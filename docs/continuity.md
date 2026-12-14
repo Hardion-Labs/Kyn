@@ -4238,3 +4238,117 @@ generator simply offered no way to ask for them.
 - Re-validated locally before pushing: `zig fmt --check` clean, `zig build test`
   **215/215**, integration **332/0** in Debug and ReleaseSafe, `git diff --check`
   clean, 30 documentation links, 163 diagnostic codes.
+
+## 74. C representation of a fallible signature (item 2 of the implementation order)
+
+This cycle closed the one part of the errors design deliberately left out:
+`docs/design-errors.md` §8 listed "C ABI interoperability for fallible functions"
+as a non-goal, and `extern`/`export fn ... throws E` was rejected with `E0513`.
+The item demanded a measured Clang comparison **before** compiler code, exactly as
+the ABI increments did, so that is where the work started.
+
+### 74.1 — The measurement first
+
+Probes were written outside the repo (`/tmp/cmeas/`) and compiled with Clang
+22.1.8 (`zig cc` via the toolchain wrapper) for `x86_64-linux-gnu`. The
+synthesized transport `{ u8 tag; union { Ok: T; Err: E } }` was measured for each
+success shape, together with hand-written Kyn structs of the same shape emitted
+by `kync emit-llvm`:
+
+| `T` | size / align | payload offset | Clang | Kyn boundary |
+| --- | --- | --- | --- | --- |
+| `i32` | 8 / 4 | 4 | `i64` | `i64` |
+| `void` | 2 / 1 | 1 | `i16` | `i16` |
+| `i64` | 16 / 8 | 8 | `{ i8, i64 }` | `{ i8, i64 }` |
+| `f64` | 16 / 8 | 8 | `{ i8, i64 }` | `{ i8, i64 }` |
+| pointer | 16 / 8 | 8 | `{ i8, ptr }` | `{ i8, i64 }` |
+| `{ i64, i64 }` | 24 / 8 | — | `sret` | `sret` |
+
+Two consequences fell out of the table:
+
+- **No new classification is needed.** Every row is what the *existing*
+  eightbyte-leaf classifier already produces when it is handed the outcome struct
+  instead of the declared success type. The `{ i8, ptr }` vs `{ i8, i64 }` row is
+  the one place the emitted IR type differs from Clang's; both are the same
+  INTEGER register under SysV, and a C↔Kyn round trip with a pointer success
+  links and runs correctly (tested). That is a pre-existing IR-fidelity detail of
+  merged eightbytes, not a fallible-boundary one, and it is recorded as such in
+  §9 of the design and §12 of `docs/abi.md` rather than papered over.
+- **`main` is the exception.** The C runtime calls `main` and reads its declared
+  `i32`, so `main throws E` stays rejected (`E0513`). Everything else —
+  including `extern` and `export` — crosses as the outcome struct.
+
+The rule was written down first (`docs/design-errors.md` §9), and only then
+implemented.
+
+### 74.2 — What changed
+
+- `compiler/sema.zig`: `E0513` now fires only for the root entry point, with a
+  message naming the runtime reason instead of "no C ABI representation in this
+  increment". `E0473` now classifies `outcome_ty` when the signature is fallible,
+  so an outcome with no classifiable C representation is refused with the same
+  code an infallible aggregate return gets.
+- `compiler/backend/llvm.zig`: one new `boundaryReturnClass(fd)` (the outcome
+  type when fallible, the declared return otherwise) feeds `createFunction`, the
+  hidden `sret` parameter of `lowerFunction`, and every boundary exit. One new
+  `emitAggregateReturn` factors the by-value / `sret` / packed / SSE return
+  transports, and `emitOutcomeExit` chooses between that and the ordinary
+  by-value transport. A `return`/`raise`/implicit fall-off/try-propagation in a
+  fallible boundary function therefore leaves via the C transport of the outcome,
+  and `createFunction` declares the same type the call site reads back — before
+  this, the declaration ignored `outcome_ty` and emitted `i32` where the call
+  emitted `i64`.
+- **A second pre-existing defect surfaced and was fixed.** `try` from a function
+  with one outcome type into a function with a *different* success type emitted
+  `ret %__kyn_outcome_1` inside a function declared to return `__kyn_outcome_2`,
+  which clang rejected. The error path now extracts the error payload and
+  rebuilds the caller's own outcome when the two transports differ. The new
+  C↔Kyn fixtures exercise this (an `i32`-success boundary function `try`ing a
+  C `i32`-success function, and a `Pair` function `try`ing a C `Pair` one).
+- **A hole the item would have opened was closed.** A boundary function whose
+  signature carries an aggregate (including the outcome of a fallible one) used
+  as a *function value* lowers to an indirect call naming the Kyn signature, not
+  the C transport. On the baseline that already crashed for an infallible
+  aggregate return (`Big`, exit 139); with `throws` it would have returned 0
+  silently. It is now rejected with `E0473`, only when the name is in value
+  position (a new `in_callee_position` flag in the sema distinguishes the callee
+  from a value). Direct calls are unaffected.
+
+### 74.3 — Tests
+
+- Unit (`compiler/sema.zig`, +3 tests): `extern`/`export throws` accepted;
+  `main throws` still `E0513`; the outcome of `i32`/`void`/`i64` successes
+  classifies as `small_1` (64-bit / 16-bit register) and as the `{ i8, i64 }`
+  pair.
+- Integration, new interop fixtures:
+  - `abi/errors_cabi_fallible` — C↔Kyn round trip for an `i32` success in both
+    directions: C calls Kyn's `throws` export and reads every field; Kyn calls
+    C's fallible function through `try` and `catch`.
+  - `abi/errors_cabi_fallible_shapes` — the `void` (`i16`), `i64`
+    (`{ i8, i64 }`) and 16-byte-struct (`sret`) outcomes in both directions.
+  - `errors/errors_boundary_fn_value` — negative fixture for the aggregate
+    boundary function value (`E0473`).
+  - The integration runner now also builds both C↔Kyn fallible fixtures with
+    `--profile debug` and `--profile safe`, so the boundary transport is checked
+    with the runtime checks both on and off. The profiled runs are scoped to
+    these fixtures deliberately: running the *whole* pre-existing `abi/` suite in
+    Debug exposed `cabi_enum_e8_f64` returning 3 where it expects 50, and that is
+    reproducible on the baseline commit (`a56f4d0`) with the profile flag the
+    runner never passed. It is a pre-existing Debug-only bug, out of scope here,
+    and not hidden: the default (unprofiled) interop run still passes it.
+  - `tests/integration/errors/errors_throws_extern.*` removed (it asserted the
+    now-lifted restriction); `errors_main_throws.*` stays and still expects
+    `E0513`.
+- Gates on the final tree: `zig fmt --check` clean; `zig build test` **218/218**;
+  integration **338/0** in Debug and **338/0** in ReleaseSafe; docs links across
+  30 files; 163 diagnostic codes.
+
+### 74.4 — Not done, stated plainly
+
+- The merged-eightbyte pointer spelling (`union { void *p; double d }` is `ptr`
+  in Clang, `i64` in Kyn) is unchanged; the machine ABI agrees, the IR type does
+  not, and fixing it would touch the classifier every ABI fixture depends on.
+- Function pointers to boundary functions with aggregate signatures are now a
+  diagnostic rather than a working feature; making them work would need a second
+  calling convention in the IR, which is a separate design.
+- No release; `main` untouched.

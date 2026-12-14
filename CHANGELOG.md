@@ -6,7 +6,21 @@ promised between alpha releases.
 
 ## [Unreleased]
 
-Nothing yet. The work described below shipped as `0.1.0-alpha.6`.
+### C ABI
+
+- **Fallible signatures cross the C boundary.** `extern fn` and `export fn` may
+  now declare `throws E`: the signature crosses as the synthesized outcome
+  transport `{ u8 tag; union { Ok: T?; Err: E } }`, classified by the existing
+  eightbyte rules (measured against Clang: an `i32` success is one `i64`, a
+  `void` success one `i16`, 16-byte outcomes two registers, 24 bytes `sret`).
+  `main` remains infallible (`E0513`), because the C runtime calls it and reads
+  its declared `i32`.
+- **Using a boundary function with an aggregate signature as a function value**
+  is rejected (`E0473`): a Kyn function pointer names the source signature, not
+  the boundary transport. Call such functions directly.
+- **Fixed:** a `try` from a function whose outcome transport differed from the
+  callee's emitted a `ret` of the wrong struct type (invalid IR). The error
+  payload is now re-wrapped in the caller's own transport.
 
 ## [0.1.0-alpha.6] - 2026-12-12
 

@@ -1,0 +1,54 @@
+// A fallible signature crosses the C ABI as its synthesized outcome transport
+// (docs/design-errors.md §9): `{ u8 tag; union { Ok: T; Err: E } }`, classified
+// by the ordinary eightbyte rules. Here `T = i32`, so the whole outcome is 8
+// bytes and travels in one `i64`; the C side writes the struct out by hand and
+// the ABI has to agree in both directions.
+enum FileError: u8 {
+    Missing = 0,
+    Denied = 1,
+}
+
+// Kyn exports: a success and a failure, each returning an `i32` success value.
+export fn kyn_checked(flag: i32) i32 throws FileError {
+    if (flag == 0) {
+        raise FileError.Missing;
+    }
+    if (flag < 0) {
+        raise FileError.Denied;
+    }
+    return flag * 2;
+}
+
+// Kyn imports: C's own fallible function, called and propagated.
+extern fn c_checked(flag: i32) i32 throws FileError;
+
+export fn kyn_through_c(flag: i32) i32 throws FileError {
+    let value: i32 = try c_checked(flag);
+    return value + 1;
+}
+
+export fn kyn_catch_c(flag: i32) i32 {
+    let value: i32 = c_checked(flag) catch e => -1;
+    return value;
+}
+
+// `c_verify_kyn` calls the two exported functions from C and reads the struct
+// back; it returns zero only when every case matched.
+extern fn c_verify_kyn() i32;
+
+fn main() i32 {
+    // Kyn -> C -> Kyn: C's fallible function is invoked here and its outcome is
+    // read on this side.
+    let ok: i32 = c_checked(5) catch e => -100;
+    if (ok != 15) { return 1; }
+    let err: i32 = kyn_through_c(0) catch e => 41;
+    if (err != 41) { return 2; }
+    let caught: i32 = kyn_catch_c(0);
+    if (caught != -1) { return 3; }
+    let propagated: i32 = kyn_through_c(4) catch e => -1;
+    if (propagated != 13) { return 4; }
+    // C calls Kyn, so this exercises the same boundary from the other side.
+    let verified: i32 = c_verify_kyn();
+    if (verified != 0) { return 10 + verified; }
+    return 0;
+}

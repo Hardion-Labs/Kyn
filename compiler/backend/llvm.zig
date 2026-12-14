@@ -225,22 +225,15 @@ pub const Lowering = struct {
         const i64_ty = try self.simpleType(.{ .int = .{ .bits = 64, .signed = true } });
         const i128_ty = try self.simpleType(.{ .int = .{ .bits = 128, .signed = true } });
 
-        const ret_expr = fd.ret_expr;
-        const ret_aggregate: bool = if (ret_expr) |re| blk: {
-            const ty = re.resolved orelse break :blk false;
-            break :blk ty.isAggregate();
-        } else false;
-        const ret_class: BoundaryClass = if (ret_aggregate)
-            self.aggregateBoundaryParam(ret_expr.?.resolved.?)
-        else
-            no_boundary;
+        const ret_class: BoundaryClass = self.boundaryReturnClass(fd);
+        // The aggregate whose layout the boundary classifies: the outcome
+        // transport of a fallible signature, the declared return otherwise.
+        const boundary_ret_ty: ?*types.Type = fd.outcome_ty orelse if (fd.ret_expr) |re| re.resolved else null;
 
         var sret_info: ?*types.StructInfo = null;
         if (ret_class.eql(.memory)) {
-            if (ret_expr) |re| {
-                if (re.resolved) |ty| {
-                    if (ty.* == .struct_type) sret_info = ty.struct_type;
-                }
+            if (boundary_ret_ty) |ty| {
+                if (ty.* == .struct_type) sret_info = ty.struct_type;
             }
             try params_list.append(self.allocator, .{ .local = hidden_id, .ty = ptr_ty });
             hidden_id += 1;
@@ -282,8 +275,8 @@ pub const Lowering = struct {
 
         const ret_ty = switch (ret_class) {
             .memory => void_ty,
-            .none => if (fd.ret_expr == null) void_ty else info.ret,
-            .small_1 => try self.simpleType(.{ .int = .{ .bits = sema_mod.singleRegisterBits(fd.ret_expr.?.resolved.?), .signed = true } }),
+            .none => if (boundary_ret_ty == null) void_ty else boundary_ret_ty.?,
+            .small_1 => try self.simpleType(.{ .int = .{ .bits = sema_mod.singleRegisterBits(boundary_ret_ty.?), .signed = true } }),
             .small_2 => i128_ty,
             .sse_float, .sse_double, .sse_f32x2, .sse_f32x3, .sse_f32x4, .sse_f64x2, .pair => try self.sseReturnTransport(ret_class),
         };
@@ -320,6 +313,16 @@ pub const Lowering = struct {
         const expr = ret_expr orelse return no_boundary;
         const ty = expr.resolved orelse return no_boundary;
         return self.aggregateBoundaryParam(ty);
+    }
+
+    /// The C ABI return classification of a boundary function. A function that
+    /// declares `throws` crosses as the synthesized outcome transport
+    /// (docs/design-errors.md §9), so that is the type the boundary classifies
+    /// -- the same type `createFunction` emits and the boundary call site reads
+    /// back, which is what keeps a declaration and its call in agreement.
+    fn boundaryReturnClass(self: *Lowering, fd: *ast.FnDecl) BoundaryClass {
+        if (fd.outcome_ty) |ot| return self.aggregateBoundaryParam(ot);
+        return self.aggregateBoundaryRet(fd.ret_expr);
     }
 
     /// The argument registers a boundary class travels in.
@@ -739,7 +742,7 @@ pub const Lowering = struct {
         }
 
         const boundary = fd.is_extern or fd.is_export;
-        var visible_index: usize = if (boundary and self.aggregateBoundaryRet(fd.ret_expr) == .memory) 1 else 0;
+        var visible_index: usize = if (boundary and self.boundaryReturnClass(fd) == .memory) 1 else 0;
         for (fd.params) |param| {
             const sym = param.sym orelse continue;
             const class = if (boundary) self.aggregateBoundaryParam(sym.ty) else no_boundary;
@@ -820,7 +823,7 @@ pub const Lowering = struct {
             const outcome = self.currentOutcomeType();
             if (outcome) |ot| {
                 const transport = try self.buildOutcome(sema_mod.outcome_ok_tag, ot, .none);
-                try self.emitOutcomeReturn(transport, ot);
+                try self.emitOutcomeExit(transport, ot);
             } else if (function.ret.* == .void) {
                 try self.emit(.{ .ret = .{ .value = null } });
             } else {
@@ -1024,6 +1027,79 @@ pub const Lowering = struct {
         try self.emit(.{ .ret = .{ .value = .{ .reg = result } } });
     }
 
+    /// Leaves the current function with the aggregate stored at `slot`,
+    /// transported as `ret_class` says. `.none` is the ordinary by-value return
+    /// of a Kyn-to-Kyn function; every other class is the C ABI transport of an
+    /// `extern`/`export` return (docs/abi.md §1), including the outcome
+    /// transport of a fallible signature (docs/design-errors.md §9).
+    fn emitAggregateReturn(self: *Lowering, slot: ir.Value, ty: *types.Type, ret_class: BoundaryClass) Error!void {
+        const function = self.currentFunction();
+        switch (ret_class) {
+            .none => {
+                const result = try self.reg(ty);
+                try self.emit(.{ .load = .{ .dst = result, .ptr = slot, .ty = ty } });
+                try self.emit(.{ .ret = .{ .value = .{ .reg = result } } });
+            },
+            .memory => {
+                // The hidden `sret` pointer is the first parameter.
+                const result = try self.reg(ty);
+                try self.emit(.{ .load = .{ .dst = result, .ptr = slot, .ty = ty } });
+                try self.emitValueStore(.{
+                    .ptr = .{ .param = function.params[0].local },
+                    .value = .{ .reg = result },
+                    .ty = ty,
+                });
+                try self.emit(.{ .ret = .{ .value = null } });
+            },
+            .small_1, .small_2 => {
+                const storage_ty = if (ret_class.eql(.small_1))
+                    try self.simpleType(.{ .int = .{ .bits = sema_mod.singleRegisterBits(ty), .signed = true } })
+                else
+                    try self.simpleType(.{ .int = .{ .bits = 128, .signed = true } });
+                const temp = self.module.ephemeral();
+                try self.addLocal(temp, "pack", storage_ty, null);
+                try self.emitValueStore(.{ .ptr = .{ .local = temp }, .value = .{ .int = 0 }, .ty = storage_ty });
+                // Only the aggregate's data bytes cross: the padding past its
+                // data end belongs to neither the source nor the transport, so
+                // it stays zero rather than whatever the stack held.
+                const storage_size: u64 = if (ret_class.eql(.small_1)) sema_mod.singleRegisterBits(ty) / 8 else 16;
+                const data_end = sema_mod.aggregateDataEnd(ty) orelse storage_size;
+                const copy_len = @min(data_end, storage_size);
+                if (copy_len > 0) {
+                    try self.emit(.{ .copy_bytes = .{
+                        .destination = .{ .local = temp },
+                        .source = slot,
+                        .length = @intCast(copy_len),
+                    } });
+                }
+                const loaded = try self.reg(storage_ty);
+                try self.emit(.{ .load = .{ .dst = loaded, .ptr = .{ .local = temp }, .ty = storage_ty } });
+                try self.emit(.{ .ret = .{ .value = .{ .reg = loaded } } });
+            },
+            .sse_float, .sse_double, .sse_f32x2, .sse_f32x3, .sse_f32x4, .sse_f64x2, .pair => {
+                const abi_ty = try self.sseReturnTransport(ret_class);
+                const value = try self.reg(abi_ty);
+                try self.emit(.{ .load = .{ .dst = value, .ptr = slot, .ty = abi_ty } });
+                try self.emit(.{ .ret = .{ .value = .{ .reg = value } } });
+            },
+        }
+    }
+
+    /// Leaves a function with the outcome transport stored at `slot`: through
+    /// the C ABI class of that transport when the function is a boundary one,
+    /// and by value otherwise.
+    fn emitOutcomeExit(self: *Lowering, slot: ir.Value, ty: *types.Type) Error!void {
+        const boundary_fd: ?*ast.FnDecl = blk: {
+            const fd = self.current_fd orelse break :blk null;
+            break :blk if (fd.is_extern or fd.is_export) fd else null;
+        };
+        if (boundary_fd) |fd| {
+            try self.emitAggregateReturn(slot, ty, self.boundaryReturnClass(fd));
+        } else {
+            try self.emitOutcomeReturn(slot, ty);
+        }
+    }
+
     /// An `i1` that is true when the outcome is an `Err`: the tag field,
     /// compared against the `Err` discriminant.
     fn outcomeIsErr(self: *Lowering, slot: ir.Value, outcome_info: *types.StructInfo) Error!ir.Value {
@@ -1085,11 +1161,23 @@ pub const Lowering = struct {
         const merge_block = try self.newBlock();
         try self.emit(.{ .cbr = .{ .cond = is_err, .then_block = err_block, .else_block = ok_block } });
 
-        // Error path: leave the function with the same failed outcome. This is
-        // an error exit, so both `defer` and `errdefer` bodies run.
+        // Error path: leave the function with the same *error*, rebuilt as this
+        // function's own outcome transport. The operand's transport has its own
+        // success type, so it is only the same value as the caller's when both
+        // functions return the same `T`; reading the error payload out and
+        // wrapping it again is what makes a `try` inside a function with a
+        // different `T` (or at a boundary with another success type) valid.
+        // This is an error exit, so both `defer` and `errdefer` bodies run.
         try self.switchBlock(err_block);
+        const err_payload = try self.loadOutcomePayload(outcome, outcome_info, sema_mod.outcome_err_tag);
+        const own_outcome = self.currentOutcomeType() orelse outcome_ty;
         try self.unwindDefersTo(0, true);
-        try self.emitOutcomeReturn(outcome, outcome_ty);
+        if (own_outcome == outcome_ty) {
+            try self.emitOutcomeExit(outcome, outcome_ty);
+        } else {
+            const rebuilt = try self.buildOutcome(sema_mod.outcome_err_tag, own_outcome, err_payload);
+            try self.emitOutcomeExit(rebuilt, own_outcome);
+        }
 
         try self.switchBlock(ok_block);
         const success_ty = expr.ty.?;
@@ -1170,81 +1258,32 @@ pub const Lowering = struct {
             .match_stmt => |match_stmt| try self.lowerMatch(match_stmt),
             .return_stmt => |ret_stmt| {
                 if (ret_stmt.value) |expr| {
-                    const function = self.currentFunction();
                     const boundary = if (self.current_fd) |fd| fd.is_extern or fd.is_export else false;
-                    const ret_class = if (self.current_fd) |fd| blk: {
-                        const ret = fd.ret_expr orelse break :blk no_boundary;
-                        const ret_ty = ret.resolved orelse break :blk no_boundary;
+                    // The type this exit crosses the boundary as: the outcome
+                    // transport of a fallible signature, the declared return
+                    // otherwise (docs/design-errors.md §9).
+                    const returned_outcome = self.currentOutcomeType();
+                    const returned_ty: ?*types.Type = returned_outcome orelse expr.ty;
+                    const ret_class: BoundaryClass = if (self.current_fd) |fd| blk: {
                         if (!boundary) break :blk no_boundary;
-                        break :blk self.aggregateBoundaryParam(ret_ty);
+                        break :blk self.boundaryReturnClass(fd);
                     } else no_boundary;
-                    const sse_abi_return = ret_class.isPair() or ret_class.eql(.sse_float) or ret_class.eql(.sse_double) or ret_class.eql(.sse_f32x2);
-                    // A function that declares `throws` returns the synthesized
-                    // outcome transport, so a value return carries it in an `Ok`
-                    // wrapper. Boundary functions never declare `throws`, so this
-                    // only ever applies to the ordinary Kyn-to-Kyn path.
-                    const value: ir.Value = if (sse_abi_return) .none else blk: {
-                        const raw = try self.lowerExpr(expr);
-                        if (self.currentOutcomeType()) |ot| break :blk try self.buildOutcome(sema_mod.outcome_ok_tag, ot, raw);
-                        break :blk raw;
-                    };
-                    const hidden_sret = boundary and ret_class.eql(.memory);
-                    if (hidden_sret) {
-                        try self.emitValueStore(.{
-                            .ptr = .{ .param = function.params[0].local },
-                            .value = value,
-                            .ty = expr.ty.?,
-                        });
+
+                    // The value the function leaves with: a normal `return`
+                    // inside a fallible function is the `Ok` case of its outcome
+                    // transport, whether the function is a boundary one or not.
+                    const raw = try self.lowerExpr(expr);
+                    if (returned_outcome) |ot| {
+                        const transport = try self.buildOutcome(sema_mod.outcome_ok_tag, ot, raw);
                         try self.unwindDefersTo(0, false);
-                        try self.emit(.{ .ret = .{ .value = null } });
+                        try self.emitAggregateReturn(transport, ot, ret_class);
+                    } else if (ret_class.crosses() and returned_ty != null and returned_ty.?.isAggregate()) {
+                        const slot = try self.lowerAggregateBase(expr, returned_ty.?);
+                        try self.unwindDefersTo(0, false);
+                        try self.emitAggregateReturn(slot, returned_ty.?, ret_class);
                     } else {
-                        if (sse_abi_return) {
-                            const aggregate_ptr = try self.lowerAggregateBase(expr, expr.ty.?);
-                            const abi_ty = try self.sseReturnTransport(ret_class);
-                            const field_value = try self.reg(abi_ty);
-                            try self.emit(.{ .load = .{
-                                .dst = field_value,
-                                .ptr = aggregate_ptr,
-                                .ty = abi_ty,
-                            } });
-                            try self.unwindDefersTo(0, false);
-                            try self.emit(.{ .ret = .{ .value = .{ .reg = field_value } } });
-                        } else if (ret_class.eql(.small_1) or ret_class.eql(.small_2)) {
-                            const storage_ty = if (ret_class.eql(.small_1))
-                                try self.simpleType(.{ .int = .{ .bits = sema_mod.singleRegisterBits(expr.ty orelse try self.simpleType(.invalid)), .signed = true } })
-                            else
-                                try self.simpleType(.{ .int = .{ .bits = 128, .signed = true } });
-                            const temp = self.module.ephemeral();
-                            try self.addLocal(temp, "pack", storage_ty, null);
-                            try self.emitValueStore(.{
-                                .ptr = .{ .local = temp },
-                                .value = .{ .int = 0 },
-                                .ty = storage_ty,
-                            });
-                            const storage_value_ty = expr.ty orelse try self.simpleType(.invalid);
-                            try self.emitValueStore(.{
-                                .ptr = .{ .local = temp },
-                                .value = value,
-                                .ty = storage_value_ty,
-                            });
-                            const loaded = try self.reg(storage_ty);
-                            try self.emit(.{ .load = .{
-                                .dst = loaded,
-                                .ptr = .{ .local = temp },
-                                .ty = storage_ty,
-                            } });
-                            try self.unwindDefersTo(0, false);
-                            try self.emit(.{ .ret = .{ .value = .{ .reg = loaded } } });
-                        } else {
-                            try self.unwindDefersTo(0, false);
-                            // With an outcome transport the `ret` names the
-                            // transport, which the value already is.
-                            if (self.currentOutcomeType()) |ot| {
-                                try self.emitOutcomeReturn(value, ot);
-                            } else {
-                                try self.emit(.{ .ret = .{ .value = value } });
-                            }
-                        }
+                        try self.unwindDefersTo(0, false);
+                        try self.emit(.{ .ret = .{ .value = raw } });
                     }
                 } else {
                     try self.unwindDefersTo(0, false);
@@ -1253,7 +1292,7 @@ pub const Lowering = struct {
                     const outcome = self.currentOutcomeType();
                     if (outcome) |ot| {
                         const transport = try self.buildOutcome(sema_mod.outcome_ok_tag, ot, .none);
-                        try self.emitOutcomeReturn(transport, ot);
+                        try self.emitOutcomeExit(transport, ot);
                     } else {
                         try self.emit(.{ .ret = .{ .value = null } });
                     }
@@ -1302,7 +1341,7 @@ pub const Lowering = struct {
                     return error.OutOfMemory;
                 }, err_value);
                 try self.unwindDefersTo(0, true);
-                try self.emitOutcomeReturn(transport, self.currentOutcomeType().?);
+                try self.emitOutcomeExit(transport, self.currentOutcomeType().?);
             },
             .empty => {},
         }
