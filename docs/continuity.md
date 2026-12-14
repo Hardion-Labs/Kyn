@@ -4181,3 +4181,47 @@ queue was that gap.
 - Re-validated locally before pushing: `zig fmt --check` clean, `zig build test`
   **211/211**, integration **327/0** in Debug and ReleaseSafe, `git diff --check`
   clean, 30 documentation links, 163 diagnostic codes.
+
+## §73 — `kyn new` learns C and Zig: closing item 7
+
+At the start of this cycle the queue's `## Next` held two items, and neither was
+what it looked like. Item **7** was marked done in §69 while the same paragraph
+said "scaffolding C and Zig sources is still not implemented", and
+`IMPLEMENTATION_STATUS.md` still carried a `Project generator [MISSING]` row — the
+queue had a contradiction in it. Item **8**, minimal freestanding `std`
+primitives, is genuinely blocked: `std/` is a README and the language has no
+module or import system, so there is nothing for such primitives to attach to.
+
+So the unblocked work was the **uncompleted half of item 7**, and it closed the
+contradiction instead of opening a new feature. `kyn-build` had always accepted
+`c_sources` and `zig_sources` — `examples/hybrid` is the working proof — and the
+generator simply offered no way to ask for them.
+
+- **Shape:** a `Language` enum on `tools/project.zig` (paths, file names and
+  template bodies in one place, so the three cannot drift), `NewOptions.languages`,
+  and `--c`, `--zig`, `--lang c,zig` in `tools/kyn.zig`. Duplicates collapse; an
+  unknown language is exit 2 with the offending value named.
+- **What is actually asserted:** that the generated project **builds and runs as
+  written**. The integration suite runs `kyn new hybrid --c --zig`, builds it,
+  executes the artifact and asserts it **exits 25** — `c_add(2, 3) + zig_mul(4, 5)`.
+  The exit status is the assertion because it is the only one that proves the
+  declarations, the exports, the link and the call all agree. A check that the
+  files exist would pass with a template that never compiled.
+- **Rules that fell out of keeping the project valid:** a `c_sources` line appears
+  only when that source is written, and an `extern` declaration only when that
+  helper exists — either one alone yields a project that fails to build. The
+  conventions follow `examples/hybrid`: a plain C definition in `src/math.c`,
+  `export fn` in `zig/math.zig` (without it the symbol is internal and the link
+  fails), both declared `extern` from `src/main.kyn`. The plain `kyn new` output
+  stays byte-for-byte unchanged, and that is asserted rather than assumed.
+- **One mistake of mine, same family as §68.1 and §71.1:** the `create` unit test
+  rebuilt the Zig path as `root/zig/math.zig` when `create` puts the project in
+  `root/<name>`. The fix was to take the path from `outcome.written` instead of
+  recomputing it — derive generated values, never reconstruct them.
+- **Gates:** `zig fmt --check` clean; `zig build test` **215/215**; integration
+  **332/0** in Debug and ReleaseSafe; `zig test tools/project.zig` 15/15;
+  hand-built all three shapes (`--c` → 5, `--zig` → 20, `--c --zig` → 25); docs
+  links across 30 files; 163 diagnostic codes.
+- **Not done, stated plainly:** no `include/` scaffold, no `sharedlib`/`staticlib`
+  targets, no second Kyn source. Item 8 stays blocked on a module system, and that
+  blocker is the next thing that has to move before the freestanding work can.

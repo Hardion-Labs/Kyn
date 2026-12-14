@@ -42,7 +42,7 @@ const usage_text =
     \\  kyn <command> [options]
     \\
     \\Getting started:
-    \\  new <name>         Create a project in ./<name>
+    \\  new <name>         Create a project in ./<name> (--c / --zig to add sources)
     \\  build              Build the project in the current directory
     \\  run [-- args]      Build the project and run it, forwarding args
     \\  verify             Type-check every source the project lists
@@ -78,6 +78,7 @@ const help_all_text =
     \\
     \\  Friendly commands (operate on a project)
     \\    kyn new <name>        kyn: writes kyn.build and src/main.kyn
+    \\    kyn new <name> --c --zig   also scaffolds src/math.c and zig/math.zig
     \\    kyn build             kyn-build: builds the project
     \\    kyn run [-- args]     kyn-build, then executes the artifact
     \\    kyn verify            kync check on every listed source
@@ -101,6 +102,8 @@ const help_all_text =
     \\    -o <path>          Output path (compiler commands)
     \\    --force            kyn new: proceed despite an existing directory
     \\    --overwrite        kyn new: replace existing files
+    \\    --c, --zig         kyn new: scaffold a C or Zig helper source
+    \\    --lang <list>      kyn new: same, comma separated (c,zig)
     \\    -h, --help         This help, or help for one command
     \\    --version          Version
     \\
@@ -133,11 +136,16 @@ const command_help = struct {
 
 const command_helps = [_]command_help{
     .{ .name = "new", .text =
-    \\kyn new <name> [--force] [--overwrite]
+    \\kyn new <name> [--c] [--zig] [--lang c,zig] [--force] [--overwrite]
     \\
     \\Creates ./<name>/kyn.build and ./<name>/src/main.kyn, and prints how to
     \\continue. Existing files are kept unless --overwrite is given, so running
     \\`kyn new` twice cannot silently discard work.
+    \\
+    \\--c or --zig also scaffolds a helper in that language (src/math.c,
+    \\zig/math.zig) and wires it into kyn.build. The generated main.kyn declares
+    \\and calls the helpers, so the project builds and runs as written; the C
+    \\and Zig files follow the same ABI convention examples/hybrid uses.
     \\
     },
     .{ .name = "build", .text =
@@ -229,6 +237,9 @@ const Opt = enum(u16) {
     output,
     compare,
     runs,
+    c,
+    zig,
+    lang,
     force,
     overwrite,
     help,
@@ -243,6 +254,9 @@ const option_specs = [_]cli.Spec{
     .{ .short = "o", .arity = .value, .id = @backingInt(Opt.output) },
     .{ .long = "compare", .arity = .value, .id = @backingInt(Opt.compare) },
     .{ .long = "runs", .arity = .value, .id = @backingInt(Opt.runs) },
+    .{ .long = "c", .arity = .flag, .id = @backingInt(Opt.c) },
+    .{ .long = "zig", .arity = .flag, .id = @backingInt(Opt.zig) },
+    .{ .long = "lang", .arity = .value, .id = @backingInt(Opt.lang) },
     .{ .long = "force", .arity = .flag, .id = @backingInt(Opt.force) },
     .{ .long = "overwrite", .arity = .flag, .id = @backingInt(Opt.overwrite) },
     .{ .short = "h", .long = "help", .arity = .flag, .id = @backingInt(Opt.help) },
@@ -262,6 +276,11 @@ const Options = struct {
     compare: ?[]const u8 = null,
     /// `kyn bench --runs <n>`: how many timed runs to take.
     runs: ?[]const u8 = null,
+    /// `kyn new --c / --zig`: extra languages to scaffold.
+    with_c: bool = false,
+    with_zig: bool = false,
+    /// `kyn new --lang c,zig`: the same, comma separated.
+    languages: ?[]const u8 = null,
     force: bool = false,
     overwrite: bool = false,
 };
@@ -378,11 +397,15 @@ fn createProject(
         return 2;
     }
 
+    const languages = try parseLanguages(arena, err, opts);
+    if (languages == null) return 2;
+
     const cwd = try std.process.currentPathAlloc(io, arena);
     const outcome = project.create(arena, io, cwd, .{
         .name = name,
         .force = opts.force,
         .overwrite = opts.overwrite,
+        .languages = languages.?,
     }) catch |write_err| {
         try err.print("kyn: cannot create '{s}': {s}\n", .{ name, @errorName(write_err) });
         try err.flush();
@@ -854,6 +877,44 @@ fn parseRuns(err: *std.Io.Writer, text: ?[]const u8) !usize {
     return value;
 }
 
+/// Collects the languages `kyn new` should scaffold, from `--c`, `--zig` and
+/// `--lang`. Returns `null` after printing an error, so the caller exits 2.
+///
+/// Duplicates collapse to one entry: `--c --lang c` asks for the same project
+/// as `--c`, not for two copies of `src/math.c`.
+fn parseLanguages(arena: std.mem.Allocator, err: *std.Io.Writer, opts: Options) !?[]const project.Language {
+    var languages: std.ArrayList(project.Language) = .empty;
+
+    if (opts.with_c) try languages.append(arena, .c);
+    if (opts.with_zig) try languages.append(arena, .zig);
+
+    if (opts.languages) |text| {
+        var split = std.mem.splitScalar(u8, text, ',');
+        while (split.next()) |raw| {
+            const name = std.mem.trim(u8, raw, " \t");
+            if (name.len == 0) continue;
+            if (std.mem.eql(u8, name, "c")) {
+                try appendUnique(arena, &languages, .c);
+            } else if (std.mem.eql(u8, name, "zig")) {
+                try appendUnique(arena, &languages, .zig);
+            } else {
+                try err.print("kyn: unknown language '{s}'; expected c or zig\n", .{name});
+                try err.flush();
+                return null;
+            }
+        }
+    }
+
+    return try languages.toOwnedSlice(arena);
+}
+
+fn appendUnique(arena: std.mem.Allocator, list: *std.ArrayList(project.Language), value: project.Language) !void {
+    for (list.items) |existing| {
+        if (existing == value) return;
+    }
+    try list.append(arena, value);
+}
+
 fn cleanProject(
     arena: std.mem.Allocator,
     io: std.Io,
@@ -1106,6 +1167,9 @@ fn parseArgs(arena: std.mem.Allocator, args: []const []const u8) !ParseResult {
     if (parsed.value(@backingInt(Opt.output))) |value| options.output = value;
     if (parsed.value(@backingInt(Opt.compare))) |value| options.compare = value;
     if (parsed.value(@backingInt(Opt.runs))) |value| options.runs = value;
+    if (parsed.value(@backingInt(Opt.lang))) |value| options.languages = value;
+    options.with_c = parsed.has(@backingInt(Opt.c));
+    options.with_zig = parsed.has(@backingInt(Opt.zig));
 
     // `--compare` only means something for `kyn size`. Accepting it elsewhere
     // and ignoring it would let a user believe a build or a run was compared.

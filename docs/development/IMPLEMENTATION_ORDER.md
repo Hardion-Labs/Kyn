@@ -30,10 +30,12 @@ to more than one area. Correctness and diagnostics outrank features.
    12 unit tests + 6 integration checks.
 
 ## Next
-7. **Project generator — done** (§69): `kyn new` writes a `kyn.build` and
-   `src/main.kyn` that `kyn-build` accepts and `kyn run` executes. This arrived
-   earlier than planned because it was the request that made the toolchain
-   usable; scaffolding C and Zig sources is still not implemented.
+7. **Project generator — done** (§69, completed in §73): `kyn new` writes a
+   `kyn.build` and `src/main.kyn` that `kyn-build` accepts and `kyn run`
+   executes. `--c`, `--zig` and `--lang c,zig` scaffold a helper in that
+   language, wire it into the build file and call it from the generated
+   `main.kyn`; the generated project builds and runs as written. 15 unit tests
+   for `project.zig`, 5 new integration checks.
 8. Minimal freestanding `std` primitives — only after the target matrix exists.
 
 ## Blocked
