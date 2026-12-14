@@ -4496,3 +4496,11 @@ Before any edit, the baseline (`f879697`) was measured rather than described:
   hardware or an emulator.
 - `memset`/`memcpy`/`memmove`/`memcmp` must be provided by the freestanding
   environment; no runtime in the repository supplies them.
+
+#### 76.5 — integration of PR #100 into `review`
+
+- PR **#100** merged into `review` as **`35fd933`** from `4dd3f06`. CI run
+  `49378264990`, job `151969534958`, success (`2m07s`), before the merge.
+- `main` untouched; no release cut in this cycle.
+- Next cycle: a further item-8 slice (no-allocator byte/string helpers), or a
+  release if the user asks for one.
