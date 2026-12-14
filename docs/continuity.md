@@ -4365,3 +4365,81 @@ implemented.
   clean, `zig build test` **218/218**, integration **338/0** in Debug and
   **338/0** in ReleaseSafe, `git diff --check` clean, 30 documentation links,
   163 diagnostic codes.
+
+### §75. The target matrix — and the C enum fixtures it exposed
+
+#### 75.1 — Measurement
+
+Before any edit, the baseline (`f879697`) was measured rather than described:
+
+- **The matrix did not exist.** `grep -rn matrix` found only prose in
+  `IMPLEMENTATION_ORDER.md` ("only after the target matrix exists") and the
+  blocked-items table. `docs/tools/elf.md` already said `--target` accepts more
+  triples than the inspector reads.
+- **What `--target` accepted:** every triple `std.Target.Query` parses, with no
+  layout check. `kync check ok.kyn --target` returned `ok` for `arm-linux-gnueabi`,
+  `riscv32-linux-gnu`, `s390x-linux-gnu`, `wasm32-freestanding`,
+  `loongarch64-linux-gnu`, and `emit-obj` wrote an object for each.
+- **The layout model is LP64 little-endian only:** `types.zig` makes
+  `usize`/`isize` 64-bit; `sema.zig::aggregateLayoutGuess` fixes pointer,
+  slice and fn slot at 8 bytes; IR emits `usize` as `i64` and a slice as
+  `{ ptr, i64 }` for **any** target. Measured with Clang: `arm-linux-gnueabi`
+  has `__SIZEOF_POINTER__ == 4` (`_Static_assert(sizeof(size_t)==8)` fails
+  there), `s390x-linux-gnu` has `__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__`, and
+  its bitfield run `{ a:3, b:5 }` writes the opposite byte order from x86_64.
+  So `emit-obj lp.kyn --target arm-linux-gnueabi` produced a 32-bit object with
+  no diagnostic while laying every pointer out as 8 bytes.
+- **The supported set is internally consistent:** for the 10 entries later put
+  in the matrix, Clang gives pointer 8 / little-endian, and the layout asserts
+  (`_Alignof(unsigned __int128) == 16`, `_Alignof(double) == 8`,
+  `sizeof(struct { uint8_t; u128; }) == 32`) all hold.
+- **The pre-existing `--profile debug` failure was a fixture, not a compiler
+  bug.** Running all 60 `tests/integration/abi/*.kyn` fixtures under
+  `--profile debug` gave 59 passing and `cabi_enum_e8_f64` returning 3 instead
+  of 50. `cabi_enum_e8_f64.c` wrote `enum Color8 { Red = 2, Blue = 3 };` with
+  no fixed base — C's `int` (i32) — while the `.kyn` declared `enum Color8: u8`;
+  Clang emitted `{ i32, double }` and Kyn `{ i8, [7 x i8], double }`. With
+  `enum Color8 : uint8_t` on the C side the linked binary returns 50 under
+  debug. The same untyped-enum pattern existed in `cabi_enum_e64_f64.c` and
+  `cabi_enum_e8_f32f32.c`; `errors_cabi_fallible*` already had `: uint8_t`.
+  `-O2` masks the width disagreement, which is why the suite was green on the
+  default profile.
+
+#### 75.2 — What changed
+
+- `compiler/target.zig`: `Support` (`.supported`, `.pointer_width`,
+  `.endianness`, `.wasm`), `MatrixEntry`, `matrix` (24 entries: 10 supported, 6
+  pointer width, 6 endianness, 2 wasm), `matrix_counts` and `matrixLookup`; 3
+  unit tests (counts/reasons consistent; every supported entry is really
+  64-bit/little-endian/8-byte-pointer and every other class really fails the
+  matching property; an unlisted triple returns `null`).
+- `compiler/main.zig`: the target is resolved once and looked up in the matrix;
+  an unsupported entry exits 2 with `kyn: unsupported target '<t>': <reason>`,
+  a triple outside the table exits 2 with `not in the target matrix`, and an
+  unparseable triple still exits 2 with `unknown target`. Usage text updated.
+- `tests/integration/abi/cabi_enum_e8_f64.c`, `cabi_enum_e64_f64.c`,
+  `cabi_enum_e8_f32f32.c`: the C enum now declares `: uint8_t` / `: uint64_t`,
+  matching the Kyn backing type.
+- `tests/integration/run.sh`: 4 new checks in the "compilation targets"
+  section (arm32 rejected with "32-bit", s390x rejected with "big-endian",
+  loongarch64 rejected as outside the matrix, `riscv64-freestanding` emits
+  `e_machine` 0xf3), and the 3 enum fixtures added to the Debug+safe loop.
+
+#### 75.3 — Tests
+
+- Unit: **221/221** (171 compiler + 50 tools) — 3 new tests in `target.zig`.
+- Integration: **348/0** in Debug and **348/0** in ReleaseSafe. The enum
+  fixtures now pass under both profiles (`cabi_enum_e8_f64` exit 50 under
+  debug, where it returned 3 on the baseline).
+- Docs: 30 Markdown files linked, 163 diagnostic codes, `zig fmt --check`
+  clean.
+
+#### 75.4 — Not done, stated plainly
+
+- No linking story and no emulator: a supported cross target is verified by
+  reading the object header (`e_machine`, class, endian), not by executing it.
+- No per-target C ABI classifier: every non-`x86_64-linux-gnu` target still
+  rejects an aggregate across the C boundary (`E0473`).
+- The matrix is a *classification*, not a freestanding runtime; item 8
+  (minimal freestanding `std`) is now unblocked and is the next item.
+- No release; `main` untouched.

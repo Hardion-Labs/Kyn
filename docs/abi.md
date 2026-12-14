@@ -508,6 +508,47 @@ and GCC print (`x86_64-unknown-linux-gnu`) is accepted and normalised, and an
 unparseable triple is a `kyn: unknown target` error with exit status 2 rather
 than a confusing failure from the assembler.
 
+### 8.1 The target matrix
+
+A triple that parses is not automatically a target the compiler can represent.
+The layout model is fixed at compile time: `usize`/`isize` are 64-bit, a
+pointer and a slice length are one 8-byte slot, `char` is `u32`, and aggregates
+are laid out with little-endian bitfield ordering. That is the **LP64
+little-endian** model, correct for a 64-bit target whose C `size_t` is 8 bytes.
+On a 32-bit target a pointer is 4 bytes (measured: `arm-linux-gnueabi` gives
+`sizeof(void*) == 4`), and on a big-endian target a bitfield run and a
+multi-byte constant are ordered the other way (measured: `s390x-linux-gnu`
+`__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__`). Lowering a program for either one
+would emit an object whose layout silently disagrees with the target; the
+compiler refuses the target instead.
+
+`compiler/target.zig` carries the matrix, and the driver applies it while
+resolving `--target`:
+
+| Class | Triples | Outcome |
+| --- | --- | --- |
+| supported | `x86_64-linux-gnu`, `x86_64-linux-musl`, `aarch64-linux-gnu`, `riscv64-linux-gnu`, `powerpc64le-linux-gnu`, `x86_64-macos-none`, `x86_64-windows-gnu`, `riscv64-freestanding`, `aarch64-freestanding`, `x86_64-freestanding` | accepted; the object's format and `e_machine` follow the assembler's `-target` |
+| pointer width | `arm-linux-gnueabi`, `riscv32-linux-gnu`, `riscv32-freestanding`, `thumb-freestanding`, `arm-freestanding`, `x86_64-linux-gnux32` | rejected, exit 2, "32-bit target: pointers, slices and usize are 4 bytes, not 8" |
+| endianness | `s390x-linux-gnu`, `aarch64_be-linux-gnu`, `powerpc64-linux-gnu`, `mips64-linux-gnuabi64`, `sparc64-linux-gnu`, `sparc64-freestanding` | rejected, exit 2, "big-endian target: …" |
+| wasm | `wasm32-freestanding`, `wasm64-freestanding` | rejected, exit 2, "WebAssembly has no object format …" |
+| outside the matrix | any other triple `std.Target.Query` parses, e.g. `loongarch64-linux-gnu`, `mips64el-linux-gnuabi64` | rejected, exit 2, "not in the target matrix" |
+
+Again this is measured, not assumed: Clang's predefined macros give
+`__SIZEOF_POINTER__` 8 and `__BYTE_ORDER__ __ORDER_LITTLE_ENDIAN__` on every
+supported entry, 4 on every pointer-width entry, and big-endian on every
+endianness entry. For the supported entries the model's layout assertions
+(`_Alignof(unsigned __int128) == 16`, `_Alignof(double) == 8`,
+`sizeof(struct { u8; u128; }) == 32`) hold on Clang too. A triple the matrix
+does not list is refused rather than accepted by default, because its layout
+has not been verified.
+
+Being in the matrix says **only** that the compiler's layout model can be
+trusted for that target. It does not say the object can be linked into a
+program (there is no cross sysroot or linker) or executed (no emulator is
+available here). The C aggregate ABI classifier remains `x86_64` Linux System V
+only, so every other target still rejects an aggregate across the C boundary
+(`E0473`).
+
 The mechanism is worth stating because it constrains the design. The emitted
 module carries **no `target triple` and no `target datalayout`**: an assembler
 consuming such a module overrides the layout from its own `-target`, and it does
@@ -529,7 +570,10 @@ consumers that need it:
 
 `run` with a cross target produces an object for another machine and is not
 executable locally; `--target` therefore mainly matters for `emit-obj` and
-`build`.
+`build`. A supported target with an aggregate across the C boundary is still
+refused by `E0473` unless it is `x86_64-linux-gnu` (see §1). The matrix is the
+prerequisite the freestanding `std` work was waiting on; it is not itself a
+freestanding runtime.
 
 ## 9. Not supported in v0.1
 

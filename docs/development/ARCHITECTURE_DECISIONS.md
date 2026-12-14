@@ -142,3 +142,26 @@ Consequences accepted with it:
   function value (`E0473`): a Kyn function pointer names the source signature,
   not the boundary transport, so an indirect call would pick the wrong
   convention. Direct calls are the supported form.
+
+## AD-12 — The target matrix is part of the compiler, not a documentation note
+
+`kync --target <triple>` accepts a triple only when `compiler/target.zig`'s
+matrix says the compiler's layout model represents it — 64-bit little-endian
+with 8-byte pointers. The model is fixed at compile time (`usize`/`isize` 64
+bits, pointer and slice length in one 8-byte slot, little-endian bitfield
+order), so a 32-bit or big-endian target would compile silently to the wrong
+layout. The driver refuses those triples at option resolution with exit 2 and
+the reason named, instead of lowering them and letting the assembler choose a
+disagreeing layout.
+
+Consequences accepted with it:
+
+- A triple `std.Target.Query` parses but the matrix does not list is refused
+  as "not in the target matrix". Default-accepting an unlisted triple would
+  make the matrix advisory; adding a target is an explicit edit to the table
+  and its unit test.
+- Being in the matrix says only that the layout model holds. It does not claim
+  a linking story, an executable, or a C aggregate ABI; the `x86_64-linux-gnu`
+  System V classifier and `E0473` are unchanged.
+- The matrix is the prerequisite recorded for freestanding `std`; it does not
+  itself provide any `std` primitive.

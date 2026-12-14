@@ -921,6 +921,54 @@ else
     bad "rejects an unknown target" "$(cat "$TMP/target-bogus.stderr")"
 fi
 
+# The target matrix: a triple the compiler's layout model cannot represent is
+# refused at option resolution with exit 2 and the reason named, rather than
+# emitting an object whose pointer width or byte order silently disagrees with
+# the target.
+status=0
+"$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" --target arm-linux-gnueabi \
+    -o "$TMP/target-arm32.o" >"$TMP/target-arm32.stdout" 2>"$TMP/target-arm32.stderr" || status=$?
+if [ "$status" -eq 2 ] && grep -qF "unsupported target 'arm-linux-gnueabi'" "$TMP/target-arm32.stderr" \
+    && grep -qF "32-bit" "$TMP/target-arm32.stderr"; then
+    ok "rejects an ILP32 target with the pointer-width reason"
+else
+    bad "rejects an ILP32 target with the pointer-width reason" "$(cat "$TMP/target-arm32.stderr")"
+fi
+
+status=0
+"$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" --target s390x-linux-gnu \
+    -o "$TMP/target-s390x.o" >"$TMP/target-s390x.stdout" 2>"$TMP/target-s390x.stderr" || status=$?
+if [ "$status" -eq 2 ] && grep -qF "unsupported target 's390x-linux-gnu'" "$TMP/target-s390x.stderr" \
+    && grep -qF "big-endian" "$TMP/target-s390x.stderr"; then
+    ok "rejects a big-endian target with the byte-order reason"
+else
+    bad "rejects a big-endian target with the byte-order reason" "$(cat "$TMP/target-s390x.stderr")"
+fi
+
+status=0
+"$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" --target loongarch64-linux-gnu \
+    -o "$TMP/target-unlisted.o" >"$TMP/target-unlisted.stdout" 2>"$TMP/target-unlisted.stderr" || status=$?
+if [ "$status" -eq 2 ] && grep -qF "unsupported target 'loongarch64-linux-gnu'" "$TMP/target-unlisted.stderr" \
+    && grep -qF "not in the target matrix" "$TMP/target-unlisted.stderr"; then
+    ok "rejects a triple outside the target matrix"
+else
+    bad "rejects a triple outside the target matrix" "$(cat "$TMP/target-unlisted.stderr")"
+fi
+
+# A supported freestanding target emits ELF64 for its architecture: e_machine
+# 0x00f3 (RISC-V) of a 64-bit little-endian ELF header.
+freestanding_obj="$TMP/target-riscv64-freestanding.o"
+freestanding_machine=""
+if "$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" --target riscv64-freestanding \
+    -o "$freestanding_obj" >/dev/null 2>"$TMP/target-freestanding.stderr" && [ -s "$freestanding_obj" ]; then
+    freestanding_machine=$(od -An -tx1 -j18 -N2 "$freestanding_obj" | tr -d ' \n')
+fi
+if [ "$freestanding_machine" = "f300" ]; then
+    ok "cross-compiles to riscv64-freestanding"
+else
+    bad "cross-compiles to riscv64-freestanding" "$(cat "$TMP/target-freestanding.stderr")"
+fi
+
 echo "interop (Kyn + C + Zig)"
 
 fixture_dir="$ROOT/tests/integration/abi"
@@ -968,10 +1016,13 @@ done
 # The C<->Kyn round trips of a fallible signature (the outcome transport,
 # docs/design-errors.md §9) run under both checked profiles, because the
 # boundary transport has to be the same code path with and without the runtime
-# checks enabled. The rest of the interop fixtures are built unprofiled, which
-# is the tool's default.
+# checks enabled. The enum fixtures join them: their C side declares the same
+# fixed backing width as the Kyn side (uint8_t / uint64_t), so an unoptimised
+# build can no longer mask a width disagreement the way an untyped C enum did.
+# The rest of the interop fixtures are built unprofiled, which is the tool's
+# default.
 for profile in debug safe; do
-    for name in errors_cabi_fallible errors_cabi_fallible_shapes; do
+    for name in errors_cabi_fallible errors_cabi_fallible_shapes cabi_enum_e8_f64 cabi_enum_e64_f64 cabi_enum_e8_f32f32; do
         case_file="$fixture_dir/$name.kyn"
         c_file="$fixture_dir/$name.c"
         expected_exit=$(tr -d '[:space:]' <"$fixture_dir/$name.exit")
