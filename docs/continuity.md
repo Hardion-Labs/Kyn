@@ -4443,3 +4443,18 @@ Before any edit, the baseline (`f879697`) was measured rather than described:
 - The matrix is a *classification*, not a freestanding runtime; item 8
   (minimal freestanding `std`) is now unblocked and is the next item.
 - No release; `main` untouched.
+
+#### 75.5 — integration of PR #98 into `review`
+
+- PR **#98** merged into `review` as **`17eeaca`** (merge commit), from
+  `eadee46`. `main` untouched at `108a81c`; nothing promoted, no release cut.
+- CI: run `49320093596`, job `151760653675`, **success** (`2m04s`), on the PR
+  head. Merged only after it went green.
+- Re-validated locally on the PR head before pushing: `zig fmt --check` clean,
+  `zig build test` **221/221**, integration **348/0** in Debug and **348/0** in
+  ReleaseSafe, `git diff --check` clean, 30 documentation links, 163
+  diagnostic codes.
+- Next cycle: item 8 (minimal freestanding `std` primitives), now unblocked by
+  the matrix. The matrix is a classification only — no linking story, no
+  emulator and no per-target C ABI classifier exist yet, and must not be
+  claimed.
