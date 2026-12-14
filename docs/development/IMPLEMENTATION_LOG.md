@@ -467,3 +467,40 @@ not run.
   diagnostic codes.
 - **Not done:** no linking story and no emulator, so a cross object is inspected
   by header, not executed; no per-target C ABI classifier (`E0473` unchanged).
+
+## 2026-12-11 — item 8 first slice: `std/core` for freestanding targets
+
+- **Item:** the first slice of minimal freestanding `std` (item 8). Chosen as
+  the smallest slice that is unblocked by the target matrix, independently
+  testable, and useful to more than one area: pure byte and integer helpers.
+- **What changed:**
+  - `std/core/math.kyn` — `min_usize`, `max_usize`, `is_power_of_two`, and
+    `align_up`, which returns `false` for a bad alignment or an overflowing
+    result rather than trapping.
+  - `std/core/mem.kyn` — `copy` (returns the count copied, never fails), `fill`,
+    and `equal`. Imports `math.kyn`.
+  - `tests/integration/cases/std_core.kyn` — 17 assertions covering the copy
+    length rule, the untouched tail, equality, fill, the power-of-two checks,
+    and the overflow boundary of `align_up`. Run in Debug and ReleaseSafe.
+    A mutation (`min_usize` returning its second argument) makes it fail.
+  - `tests/integration/freestanding/core_exports.kyn` — exports four entry
+    points with `*[16]u8` arguments. `run.sh` compiles it for x86_64, aarch64
+    and riscv64 freestanding, checks the four symbols are exported, and checks
+    that no undefined global appears beyond `memset`/`memcpy`/`memmove`/`memcmp`.
+  - `compiler/backend/llvm.zig` — a cast of an unfolded `comptime_int` or
+    `comptime_float` operand now lowers the operand as the `i64` or `f64` it
+    already is (`castSourceType`). Before, `0 as usize` reached `castKind` with
+    a comptime source and failed with an internal `E0605`, which the documented
+    numeric-cast rules say must work. Regression case:
+    `tests/integration/cases/cast_literal.kyn`.
+- **Measured before implementing:** `kync emit-obj --target
+  x86_64-freestanding` on an exported slice function emits no undefined
+  symbol. Slices cannot cross `export` (`E0473`), and a raw pointer cannot be
+  sliced (`E0455`), so the exports take `*[16]u8`. On riscv64, `fill`'s loop
+  produces an undefined `memset`; that is what the contract in AD-13 accounts for.
+- **Gates:** `zig fmt --check` clean; `zig build test` **221/221**; integration
+  **355/0** in Debug and **355/0** in ReleaseSafe; 30 documentation links; 163
+  diagnostic codes; versions consistent at 0.1.0-alpha.6.
+- **Not done:** no allocator interface; no byte/string formatting; no OS
+  abstraction; no startup or linking story; freestanding objects are inspected
+  by symbol table, not executed on hardware or an emulator.

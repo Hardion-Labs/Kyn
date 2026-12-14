@@ -1,7 +1,28 @@
 # Kyn standard library (planned)
 
-This directory is reserved for the Kyn standard library. It is **empty in
-v0.1**; no `std` module exists and the language has no import system yet.
+This directory is the Kyn standard library. It is **small in v0.1**: the
+first slice is `std/core/`, the freestanding-friendly part, and it is imported
+with `import "…/std/core/mem.kyn";` like any other module.
+
+## What exists
+
+| Module | Contents | Failure behaviour |
+| --- | --- | --- |
+| `core/math.kyn` | `min_usize`, `max_usize`, `is_power_of_two`, `align_up` | `align_up` returns `false` (and leaves `*out` untouched) for a non-power-of-two alignment or a result that would overflow `usize`; it never traps |
+| `core/mem.kyn` | `copy`, `fill`, `equal` over byte slices | none: `copy` returns the number of bytes copied, `equal` returns `bool` |
+
+Every function is pure: no allocation, no global state, no OS call. The
+contract of each one is written in its source comment.
+
+## Freestanding contract
+
+`tests/integration/freestanding/core_exports.kyn` compiles `core/` for
+`x86_64-`, `aarch64-` and `riscv64-freestanding`. A freestanding object may
+reference exactly four undefined functions, the ones a freestanding environment
+must provide: `memset`, `memcpy`, `memmove` and `memcmp`. LLVM can introduce
+them from a byte loop (riscv64's `fill` becomes a `memset` call). Any other
+undefined global is a bug, and `run.sh` fails on it.
+
 
 Planned scope, once modules and packages exist:
 
@@ -21,5 +42,7 @@ Design constraints:
 4. Freestanding-friendly pieces must be separable from OS-dependent pieces.
 5. API documentation must state allocation and failure behavior per function.
 
-Until a module system lands, examples and tests use `extern fn` declarations to
-call platform C functions such as `puts`, `malloc` and `free`.
+Not yet present: allocator interfaces, byte/string formatting, OS abstractions,
+collections, and concurrency. Examples and tests that need the platform still
+use `extern fn` declarations to call C functions such as `puts`, `malloc` and
+`free`.

@@ -280,9 +280,9 @@ is selected. Milestones below are directions, not release promises.
 - Keep the compiler and docs aligned: grammar, reference, type system, memory,
   safety, ABI, architecture, build system, [continuity.md](continuity.md) and
   release notes.
-- Evaluate explicit allocator abstractions and minimal freestanding `std`
-  primitives only after multi-file modules and ownership/failure rules are
-  settled.
+- Multi-file modules now exist (`import`). The first freestanding `std` slice
+  is `std/core` (`math`, `mem`); explicit allocator abstractions remain to be
+  evaluated once ownership and failure rules are settled.
 
 ## Explicitly deferred
 

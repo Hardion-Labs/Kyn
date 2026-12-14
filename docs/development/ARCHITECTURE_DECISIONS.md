@@ -165,3 +165,30 @@ Consequences accepted with it:
   System V classifier and `E0473` are unchanged.
 - The matrix is the prerequisite recorded for freestanding `std`; it does not
   itself provide any `std` primitive.
+
+## AD-13 — Freestanding `std` is Kyn modules with no runtime, and LLVM's memory calls are a documented contract
+
+The first freestanding `std` slice is ordinary Kyn source under `std/core/`,
+imported like any module. It has no runtime, no allocator, no global state and
+no OS call, and every fallible function returns an explicit status. Nothing in
+it needs an initialiser or a startup routine.
+
+LLVM may lower a byte loop into `memset`, `memcpy`, `memmove` or `memcmp`. On
+riscv64 the `fill` loop in `core/mem.kyn` does exactly that. Two options were
+weighed:
+
+- Suppress the loop idiom for freestanding targets. Rejected: it changes code
+  generation for every freestanding module through a backend flag the language
+  does not expose, and it still cannot promise that no other pass introduces
+  the call.
+- Accept those four functions as the only allowed undefined globals of a
+  freestanding object, which C freestanding already requires the environment to
+  provide. Chosen. `run.sh` enforces the set, so any other external reference
+  fails the build.
+
+Consequences accepted with it:
+
+- A freestanding environment must provide the four functions before linking a
+  Kyn object. This is documented in `abi.md` §8.2 and `std/README.md`.
+- The C-free entry points are exported with fixed-size array pointers, because
+  Kyn does not yet slice a raw pointer (`E0455`). Slices stay internal.

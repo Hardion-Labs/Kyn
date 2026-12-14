@@ -575,6 +575,14 @@ refused by `E0473` unless it is `x86_64-linux-gnu` (see §1). The matrix is the
 prerequisite the freestanding `std` work was waiting on; it is not itself a
 freestanding runtime.
 
+### 8.2 Freestanding objects and the memory functions
+
+A freestanding object may reference `memset`, `memcpy`, `memmove` and `memcmp`
+without defining them: LLVM introduces them from loops, and the freestanding
+environment must supply them, as C requires. Any other undefined global is a
+defect; `tests/integration/run.sh` checks `std/core` for this on three
+freestanding targets.
+
 ## 9. Not supported in v0.1
 
 - a fallible entry point (`fn main() i32 throws E`, `E0513`): the C runtime
