@@ -1,0 +1,33 @@
+// Behaviour of std/core/bytes: prefix, suffix and first-byte search.
+// Bytes are spelled as numbers: "kyn core" = k y n sp c o r e.
+import "../../../std/core/bytes.kyn" as bytes;
+
+fn main() i32 {
+    var buffer: [8]u8 = [107, 121, 110, 32, 99, 111, 114, 101];
+    let text: []const u8 = buffer[..];
+    let nothing: []const u8 = buffer[..0];
+    var kyn: [3]u8 = [107, 121, 110];
+    var core: [4]u8 = [99, 111, 114, 101];
+    var letter_c: [1]u8 = [99];
+    var zed: [1]u8 = [122];
+
+    // starts_with / ends_with: length first, then content; empty always matches.
+    if (!bytes.starts_with(text, kyn[..])) { return 1; }
+    if (bytes.starts_with(text, core[..])) { return 2; }
+    if (!bytes.starts_with(text, nothing)) { return 3; }
+    if (bytes.starts_with(nothing, kyn[..1])) { return 4; }
+    if (!bytes.ends_with(text, core[..])) { return 5; }
+    if (bytes.ends_with(text, kyn[..])) { return 6; }
+    if (!bytes.ends_with(text, nothing)) { return 7; }
+    if (bytes.ends_with(letter_c[..], core[..])) { return 8; }
+    if (!bytes.starts_with(text, text)) { return 9; }
+
+    // find_byte: first index, and the out slot is untouched on a miss.
+    var at: usize = 99;
+    if (!bytes.find_byte(text, 99, &at) || at != 4) { return 10; }
+    if (!bytes.find_byte(text, 107, &at) || at != 0) { return 11; }
+    var miss: usize = 99;
+    if (bytes.find_byte(text, zed[0], &miss) || miss != 99) { return 12; }
+    if (bytes.find_byte(nothing, 107, &miss) || miss != 99) { return 13; }
+    return 0;
+}

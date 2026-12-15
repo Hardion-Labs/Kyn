@@ -3,6 +3,7 @@
 // leave no undefined global symbol behind (no libc, no runtime helpers).
 import "../../../std/core/mem.kyn" as mem;
 import "../../../std/core/math.kyn" as math;
+import "../../../std/core/bytes.kyn" as bytes;
 
 export fn kyn_core_copy16(dst: *[16]u8, src: *const [16]u8) usize {
     return mem.copy(dst[..], src[..]);
@@ -18,4 +19,8 @@ export fn kyn_core_equal16(a: *const [16]u8, b: *const [16]u8) bool {
 
 export fn kyn_core_align_up(value: usize, alignment: usize, out: *usize) bool {
     return math.align_up(value, alignment, out);
+}
+
+export fn kyn_core_find_byte16(s: *const [16]u8, needle: u8, out: *usize) bool {
+    return bytes.find_byte(s[..], needle, out);
 }

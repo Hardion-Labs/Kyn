@@ -1,0 +1,38 @@
+// Byte-slice search helpers for freestanding code.
+//
+// Pure: no allocation, no global state, no OS calls, no trap on any input.
+// Results are reported as `bool` statuses; an index is written through an out
+// pointer only when it is found.
+
+import "mem.kyn";
+
+// True when `s` begins with every byte of `prefix`. An empty prefix matches.
+fn starts_with(s: []const u8, prefix: []const u8) bool {
+    if (prefix.len > s.len) {
+        return false;
+    }
+    return equal(s[..prefix.len], prefix);
+}
+
+// True when `s` ends with every byte of `suffix`. An empty suffix matches.
+fn ends_with(s: []const u8, suffix: []const u8) bool {
+    if (suffix.len > s.len) {
+        return false;
+    }
+    return equal(s[s.len - suffix.len..], suffix);
+}
+
+// Finds the first occurrence of `needle` in `s`. Returns true and writes its
+// index to `*out` when found; returns false and leaves `*out` untouched
+// otherwise.
+fn find_byte(s: []const u8, needle: u8, out: *usize) bool {
+    var i: usize = 0;
+    while (i < s.len) {
+        if (s[i] == needle) {
+            *out = i;
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}

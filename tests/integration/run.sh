@@ -991,15 +991,15 @@ for fs_target in x86_64-freestanding aarch64-freestanding riscv64-freestanding; 
         bad "std/core links no undefined symbol beyond the freestanding memory set ($fs_target)" "$unexpected"
     fi
     exported=0
-    for fn_name in kyn_core_copy16 kyn_core_fill16 kyn_core_equal16 kyn_core_align_up; do
+    for fn_name in kyn_core_copy16 kyn_core_fill16 kyn_core_equal16 kyn_core_align_up kyn_core_find_byte16; do
         if printf '%s\n' "$fs_symbols" | awk -v n="$fn_name" '$1 == n && $2 == "FUNC" && $3 == "GLOBAL"' | grep -q .; then
             exported=$((exported + 1))
         fi
     done
-    if [ "$exported" -eq 4 ]; then
-        ok "std/core exports its four entry points ($fs_target)"
+    if [ "$exported" -eq 5 ]; then
+        ok "std/core exports its five entry points ($fs_target)"
     else
-        bad "std/core exports its four entry points ($fs_target)" "exported: $exported of 4"
+        bad "std/core exports its five entry points ($fs_target)" "exported: $exported of 5"
     fi
 done
 

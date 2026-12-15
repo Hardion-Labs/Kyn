@@ -504,3 +504,24 @@ not run.
 - **Not done:** no allocator interface; no byte/string formatting; no OS
   abstraction; no startup or linking story; freestanding objects are inspected
   by symbol table, not executed on hardware or an emulator.
+
+## 2026-12-11 — item 8 second slice: `std/core/bytes`
+
+- **Item:** the second slice of minimal freestanding `std`: byte-search helpers
+  that need no allocator, for parsing.
+- **What changed:**
+  - `std/core/bytes.kyn` — `starts_with`, `ends_with`, `find_byte`. Pure. An
+    index is written through `*out` only on a hit.
+  - `tests/integration/cases/std_bytes.kyn` — 13 checked behaviours (empty
+    needle, longer needle, miss leaves `*out` unchanged). A mutation that makes
+    `starts_with` return `true` makes it fail.
+  - `tests/integration/freestanding/core_exports.kyn` — exports
+    `kyn_core_find_byte16`; `run.sh` now checks five exports per freestanding
+    target. riscv64 still shows only the accepted `memset`.
+- **Measured:** string literals are `*const u8`, not slices (`E0462` when bound
+  to `[]const u8`), so the test builds its slices from byte arrays.
+- **Gates:** `zig fmt --check` clean; `zig build test` **221/221**; integration
+  **357/0** in Debug and **357/0** in ReleaseSafe; 30 documentation links; 163
+  diagnostic codes.
+- **Not done:** formatting, startup contract, allocator interfaces, OS
+  abstraction; nothing runs on hardware or an emulator.

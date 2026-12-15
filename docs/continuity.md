@@ -4504,3 +4504,17 @@ Before any edit, the baseline (`f879697`) was measured rather than described:
 - `main` untouched; no release cut in this cycle.
 - Next cycle: a further item-8 slice (no-allocator byte/string helpers), or a
   release if the user asks for one.
+
+### §77. Item 8 second slice: `std/core/bytes`
+
+- `std/core/bytes.kyn`: `starts_with`, `ends_with`, `find_byte`; pure, no trap.
+- Measured: string literals are `*const u8`, not slices, so the test uses byte
+  arrays.
+- `cases/std_bytes.kyn` (13 checks, both profiles); mutation of `starts_with`
+  fails it. `core_exports.kyn` gains `kyn_core_find_byte16`; `run.sh` checks
+  five exports per freestanding target; no new undefined symbol.
+- Gates: `zig build test` 221/221; `run.sh` **357/0** Debug and ReleaseSafe; fmt
+  clean; 30 doc links; 163 codes.
+- Not done: formatting, startup contract, allocator interface, OS abstraction;
+  no hardware or emulator run. Google Drive is still off, and no release was cut,
+  so no executables were uploaded.
