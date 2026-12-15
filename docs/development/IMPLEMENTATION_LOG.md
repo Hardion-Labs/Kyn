@@ -525,3 +525,27 @@ not run.
   diagnostic codes.
 - **Not done:** formatting, startup contract, allocator interfaces, OS
   abstraction; nothing runs on hardware or an emulator.
+
+## 2026-12-11 — item 8 third slice: `std/core/fmt`
+
+- **Item:** the third slice of minimal freestanding `std`: decimal formatting
+  with no hidden allocation. The caller owns the buffer.
+- **What changed:**
+  - `std/core/fmt.kyn` — `decimal_digits` and `format_u64`. `format_u64` writes
+    nothing, not even `*written`, when the buffer is too short.
+  - `tests/integration/cases/std_fmt.kyn` — 11 checks: zero, the digit-count
+    boundaries (10, 100), the largest `u64`, a too-short buffer that leaves
+    the buffer and `*written` untouched, and an exact fit. A mutation of one
+    digit (`48` → `49`) makes it fail.
+  - `tests/integration/freestanding/core_exports.kyn` exports
+    `kyn_core_format_u64`; `run.sh` checks six exports per freestanding
+    target. riscv64 still shows only the accepted `memset`.
+- **Measured:** an inline array literal cannot be sliced (`E0466`), and its
+  elements cannot be inferred against a `u8` parameter (`E0460`). The test
+  binds each expected array to a typed `var` first.
+- **Gates:** `zig fmt --check` clean; `zig build test` **221/221**; integration
+  **358/0** in Debug and **358/0** in ReleaseSafe; 30 documentation links; 163
+  diagnostic codes.
+- **Not done:** formatting beyond decimal `u64` (no signed, hex or padding);
+  startup contract; allocator interfaces; OS abstraction; nothing runs on
+  hardware or an emulator.

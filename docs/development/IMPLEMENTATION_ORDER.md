@@ -41,8 +41,9 @@ to more than one area. Correctness and diagnostics outrank features.
 8. Minimal freestanding `std` primitives — **first slice done** (§76,
    `std/core/`: `math` and `mem`, built for three freestanding targets with no
    undefined symbol beyond `memset`/`memcpy`/`memmove`/`memcmp`), and the
-   second slice `core/bytes.kyn` (`starts_with`, `ends_with`, `find_byte`).
-   Still open inside this item: formatting without hidden allocation, and a
+   second slice `core/bytes.kyn` (`starts_with`, `ends_with`, `find_byte`), and
+   the third, `core/fmt.kyn` (`format_u64`, decimal into a caller buffer).
+   Still open inside this item: formatting beyond decimal `u64`, and a
    documented startup contract. The OS-dependent pieces stay out of it by
    design.
 

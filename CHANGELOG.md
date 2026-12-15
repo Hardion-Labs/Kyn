@@ -29,6 +29,8 @@ promised between alpha releases.
   undefined globals allowed are `memset`, `memcpy`, `memmove` and `memcmp`.
 - **`std/core/bytes.kyn`**: `starts_with`, `ends_with` and `find_byte` over byte
   slices, with no allocation and no trap.
+- **`std/core/fmt.kyn`**: `format_u64` writes a `u64` in decimal into a
+  caller-supplied buffer. It writes nothing unless the whole result fits.
 
 ### Fixed
 
