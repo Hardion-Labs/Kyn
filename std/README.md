@@ -10,6 +10,7 @@ with `import "…/std/core/mem.kyn";` like any other module.
 | --- | --- | --- |
 | `core/math.kyn` | `min_usize`, `max_usize`, `is_power_of_two`, `align_up` | `align_up` returns `false` (and leaves `*out` untouched) for a non-power-of-two alignment or a result that would overflow `usize`; it never traps |
 | `core/mem.kyn` | `copy`, `fill`, `equal` over byte slices | none: `copy` returns the number of bytes copied, `equal` returns `bool` |
+| `core/bytes.kyn` | `starts_with`, `ends_with`, `find_byte` | `find_byte` returns `false` and leaves `*out` untouched on a miss; the others return `bool` |
 
 Every function is pure: no allocation, no global state, no OS call. The
 contract of each one is written in its source comment.

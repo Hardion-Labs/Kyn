@@ -40,9 +40,10 @@ to more than one area. Correctness and diagnostics outrank features.
    for `project.zig`, 5 new integration checks.
 8. Minimal freestanding `std` primitives — **first slice done** (§76,
    `std/core/`: `math` and `mem`, built for three freestanding targets with no
-   undefined symbol beyond `memset`/`memcpy`/`memmove`/`memcmp`). Still open
-   inside this item: a byte-string/formatting slice that needs no allocator, and
-   a documented startup contract. The OS-dependent pieces stay out of it by
+   undefined symbol beyond `memset`/`memcpy`/`memmove`/`memcmp`), and the
+   second slice `core/bytes.kyn` (`starts_with`, `ends_with`, `find_byte`).
+   Still open inside this item: formatting without hidden allocation, and a
+   documented startup contract. The OS-dependent pieces stay out of it by
    design.
 
 ## Blocked

@@ -27,6 +27,8 @@ promised between alpha releases.
   (`copy`, `fill`, `equal` over byte slices). No allocation, no global state, no
   OS call. Built for `x86_64`, `aarch64` and `riscv64` freestanding; the only
   undefined globals allowed are `memset`, `memcpy`, `memmove` and `memcmp`.
+- **`std/core/bytes.kyn`**: `starts_with`, `ends_with` and `find_byte` over byte
+  slices, with no allocation and no trap.
 
 ### Fixed
 

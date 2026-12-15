@@ -57,7 +57,7 @@ wins; reconcile immediately. The long-form engineering record stays in
 
 | Item | Status | Evidence |
 | --- | --- | --- |
-| `std/` | `[PARTIAL]` | `std/core` (`math`, `mem`) is the freestanding slice; no allocator, OS, collections or formatting yet |
+| `std/` | `[PARTIAL]` | `std/core` (`math`, `mem`, `bytes`) is the freestanding slice; no allocator, OS, collections or formatting yet |
 | `runtime/` | `[MISSING]` | only a README describing intent; the language has no hidden runtime |
 
 ## 4. Firmware, drivers, HAL/BSP, SDK, RTOS
@@ -84,7 +84,7 @@ silently claim one. The only machine-code target exercised today is
 | --- | --- |
 | `zig fmt --check build.zig compiler build-system tools` | clean |
 | `zig build test` | 221/221 (171 compiler + 50 tool tests) |
-| `bash tests/integration/run.sh --no-build` | 355/0 (Debug and ReleaseSafe) |
+| `bash tests/integration/run.sh --no-build` | 357/0 (Debug and ReleaseSafe) |
 | Diagnostic-documentation check | 163 codes |
 | Documentation-link check | 30 Markdown files |
 | Version metadata | `0.1.0-alpha.6` consistent |
