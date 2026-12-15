@@ -296,7 +296,11 @@ fn log_message() {
   `{ T *ptr; size_t len; }`. Fixed arrays and other unsupported small
   target/class layouts are rejected with `E0473`.
 - A function with a non-void return type must return on every path; otherwise
-  `E0414`.
+  `E0414`. A loop whose condition is absent (`for (;;)`) or literally `true`,
+  and which no `break` leaves, never falls off the end: `while (true) { ... }`
+  is a valid body for a non-void function. A `break` inside a nested loop
+  leaves that inner loop only; a `break` the analysis cannot see counts as an
+  exit, so it never hides a fall-through.
 - `return;` is valid only in a `void` function.
 
 #### Fallible functions: `throws E`

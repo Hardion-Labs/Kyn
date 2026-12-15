@@ -1,0 +1,8 @@
+// Control for start_trap.kyn: the same start code with an in-range index. It
+// must spin forever: no crash, no exit, so the trap there is the only cause.
+export fn _start() {
+    var table: [2]i32 = [1, 2];
+    var index: usize = 1;
+    table[index] = 3;
+    for (;;) { }
+}

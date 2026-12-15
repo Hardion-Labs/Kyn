@@ -146,6 +146,16 @@ pub const ParseError = error{ InvalidTarget, OutOfMemory };
 /// normalised away first, because `std.Target.Query.parse` rejects it as an
 /// unknown operating system.
 pub fn parse(allocator: std.mem.Allocator, text: []const u8) ParseError!Target {
+    // LLVM names a bare-metal target `<arch>-unknown-none`; Zig names the same
+    // target `<arch>-freestanding` and rejects the LLVM spelling. The LLVM form
+    // is accepted and rewritten to Zig's, so both name one target.
+    const bare_metal = "-unknown-none";
+    if (std.mem.endsWith(u8, text, bare_metal)) {
+        const rewritten = try std.mem.concat(allocator, u8, &.{ text[0 .. text.len - bare_metal.len], "-freestanding" });
+        const query = std.Target.Query.parse(.{ .arch_os_abi = rewritten }) catch return error.InvalidTarget;
+        if (query.cpu_arch == null or query.os_tag == null) return error.InvalidTarget;
+        return .{ .query = query, .triple = rewritten };
+    }
     var normalised = text;
     const unknown = "-unknown-";
     if (std.mem.indexOf(u8, text, unknown)) |index| {
@@ -301,4 +311,21 @@ test "a triple outside the matrix is refused rather than assumed" {
     try testing.expect(matrixLookup(parsed) == null);
     const mips = try parse(a, "mips64el-linux-gnuabi64");
     try testing.expect(matrixLookup(mips) == null);
+}
+
+test "the LLVM bare-metal spelling names the freestanding target" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const bare = try parse(a, "x86_64-unknown-none");
+    try testing.expectEqual(Target.arch.x86_64, bare.cpuArch());
+    try testing.expectEqual(Target.os.freestanding, bare.osTag());
+    try testing.expectEqualStrings("x86_64-freestanding", bare.triple);
+    try testing.expect(!bare.supportsSystemVAbi());
+
+    // The same target spelled in Zig's form resolves to the same matrix entry.
+    const zig_form = try parse(a, "x86_64-freestanding");
+    try testing.expectEqualStrings(zig_form.triple, bare.triple);
+    try testing.expect(matrixLookup(bare) != null);
 }

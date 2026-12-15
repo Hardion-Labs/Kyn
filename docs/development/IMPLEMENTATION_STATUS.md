@@ -69,7 +69,7 @@ wins; reconcile immediately. The long-form engineering record stays in
 | Drivers (GPIO, UART, SPI, I2C, PWM) | `[MISSING]` |
 | HAL / BSP | `[MISSING]` |
 | Device definitions, memory maps, linker-script generator | `[MISSING]` |
-| Bare-metal / freestanding targets | `[BLOCKED]` — the target matrix (§75) and `std/core` (§76) exist; still needs a linking story and a startup/runtime story |
+| Freestanding x86_64 executables | `[PARTIAL]` — `kync build --target x86_64-unknown-none` links a `_start` with `-nostdlib -static` and runs it on a Linux host (§79); `--entry`, `--link-script`. No inline asm, intrinsics, volatile/atomics, interrupt ABI, `kyn-build` support, QEMU run |
 | RTOS integration | `[BLOCKED]` — needs bare-metal first |
 | Debugging integration for embedded | `[MISSING]` |
 
@@ -83,8 +83,8 @@ silently claim one. The only machine-code target exercised today is
 | Gate | Current |
 | --- | --- |
 | `zig fmt --check build.zig compiler build-system tools` | clean |
-| `zig build test` | 221/221 (171 compiler + 50 tool tests) |
-| `bash tests/integration/run.sh --no-build` | 358/0 (Debug and ReleaseSafe) |
+| `zig build test` | 224/224 (174 compiler + 50 tool tests) |
+| `bash tests/integration/run.sh --no-build` | 371/0 (Debug and ReleaseSafe) |
 | Diagnostic-documentation check | 163 codes |
 | Documentation-link check | 30 Markdown files |
 | Version metadata | `0.1.0-alpha.6` consistent |

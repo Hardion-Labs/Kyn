@@ -1,0 +1,23 @@
+// A loop with no `break` never falls off the end, so a function ending in one
+// needs no `return` after it. Both spellings: `while (true)` and `for (;;)`.
+fn count_to(limit: i32) i32 {
+    var value: i32 = 0;
+    while (true) {
+        if (value == limit) {
+            return value;
+        }
+        value += 1;
+    }
+}
+
+fn first_square_over(limit: i32) i32 {
+    for (var n: i32 = 0; ; n += 1) {
+        if (n * n > limit) {
+            return n;
+        }
+    }
+}
+
+fn main() i32 {
+    return count_to(4) + first_square_over(10);
+}

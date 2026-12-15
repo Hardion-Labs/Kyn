@@ -3789,6 +3789,44 @@ pub fn blockAlwaysReturns(block: *ast.Block) bool {
     return false;
 }
 
+fn isAlwaysTrue(expr: *ast.Expr) bool {
+    return switch (expr.kind) {
+        .bool_lit => |value| value,
+        else => false,
+    };
+}
+
+/// True when a `break` in `block` may leave the loop whose body it is. A
+/// `break` inside a nested loop targets that loop and does not count. Every
+/// statement kind that holds a nested block is searched, so a missed `break`
+/// cannot make a falling-off-the-end function look like it always returns.
+fn loopMayBreak(block: *ast.Block) bool {
+    for (block.stmts) |stmt| {
+        if (stmtMayBreak(stmt)) return true;
+    }
+    return false;
+}
+
+fn stmtMayBreak(stmt: *ast.Stmt) bool {
+    return switch (stmt.kind) {
+        .break_stmt => true,
+        .block => |block| loopMayBreak(block),
+        .if_stmt => |if_stmt| loopMayBreak(if_stmt.then_branch) or
+            (if (if_stmt.else_branch) |else_stmt| stmtMayBreak(else_stmt) else false),
+        .match_stmt => |match_stmt| blk: {
+            for (match_stmt.arms) |arm| {
+                if (loopMayBreak(arm.body)) break :blk true;
+            }
+            break :blk false;
+        },
+        .defer_stmt => |defer_stmt| loopMayBreak(defer_stmt.body),
+        .errdefer_stmt => |errdefer_stmt| loopMayBreak(errdefer_stmt.body),
+        // A nested loop owns the breaks in its body.
+        .while_stmt, .for_stmt => false,
+        else => false,
+    };
+}
+
 fn stmtAlwaysReturns(stmt: *ast.Stmt) bool {
     return switch (stmt.kind) {
         .return_stmt => true,
@@ -3802,12 +3840,11 @@ fn stmtAlwaysReturns(stmt: *ast.Stmt) bool {
             blockAlwaysReturns(if_stmt.then_branch) and stmtAlwaysReturns(else_stmt)
         else
             false,
-        .while_stmt => |while_stmt| blk: {
-            // `while (true)` with no break is treated as non-returning only for
-            // the purpose of reachability; we keep this conservative.
-            _ = while_stmt;
-            break :blk false;
-        },
+        // A loop whose condition is absent or literally `true`, and that no
+        // `break` leaves, never falls off the end of the function. Kernels and
+        // entry points are written this way, so it must count as returning.
+        .while_stmt => |while_stmt| isAlwaysTrue(while_stmt.cond) and !loopMayBreak(while_stmt.body),
+        .for_stmt => |for_stmt| (if (for_stmt.cond) |cond| isAlwaysTrue(cond) else true) and !loopMayBreak(for_stmt.body),
         // An exhaustive match returns when every arm does: the wildcard
         // guarantees one arm runs, so a function whose body ends in such a match
         // has no path that falls off the end.

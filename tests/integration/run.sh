@@ -1003,6 +1003,97 @@ for fs_target in x86_64-freestanding aarch64-freestanding riscv64-freestanding; 
     fi
 done
 
+echo "freestanding executables"
+
+# A freestanding executable has no libc, no CRT and no `main`: the program's own
+# `_start` is the entry. `x86_64-unknown-none` is the LLVM spelling of the same
+# target that `x86_64-freestanding` names, so both must build.
+fs_dir="$ROOT/tests/integration/freestanding"
+alias_obj="$TMP/start-alias.o"
+if "$KYNC" emit-obj "$fs_dir/start_trap.kyn" --target x86_64-unknown-none -o "$alias_obj" >/dev/null 2>"$TMP/start-alias.stderr" \
+    && [ "$(od -An -tx1 -j18 -N2 "$alias_obj" | tr -d ' \n')" = "3e00" ]; then
+    ok "accepts the LLVM bare-metal spelling x86_64-unknown-none"
+else
+    bad "accepts the LLVM bare-metal spelling x86_64-unknown-none" "$(cat "$TMP/start-alias.stderr")"
+fi
+
+trap_exe="$TMP/start-trap"
+if "$KYNC" build "$fs_dir/start_trap.kyn" --target x86_64-unknown-none -o "$trap_exe" >/dev/null 2>"$TMP/start-trap.stderr" \
+    && [ -x "$trap_exe" ]; then
+    undefined=$("$KYNELF" symbols "$trap_exe" | awk '$3 == "GLOBAL" && $4 == "UND" { print $1 }')
+    if [ -z "$undefined" ]; then
+        ok "a freestanding executable links with no undefined symbol"
+    else
+        bad "a freestanding executable links with no undefined symbol" "$undefined"
+    fi
+    if [ "$(uname -s)-$(uname -m)" = "Linux-x86_64" ]; then
+        # Only a Linux x86_64 host can run the binary. The bounds check traps in
+        # `_start`, so the process dies of SIGILL (128 + 4 = 132): that is the
+        # proof the program's own start code executed.
+        status=$(timeout 10 "$trap_exe" >/dev/null 2>&1; echo $?)
+        if [ "$status" -eq 132 ]; then
+            ok "_start runs with no CRT: the bounds trap inside it fires (exit 132)"
+        else
+            bad "_start runs with no CRT: the bounds trap inside it fires (exit 132)" "exit status $status"
+        fi
+        # Control: the same start code without the out-of-range index must not
+        # stop. timeout returns 124 for a process still running.
+        spin_exe="$TMP/start-spin"
+        "$KYNC" build "$fs_dir/start_spin.kyn" --target x86_64-unknown-none -o "$spin_exe" >/dev/null 2>&1
+        status=$(timeout 2 "$spin_exe" >/dev/null 2>&1; echo $?)
+        if [ "$status" -eq 124 ]; then
+            ok "the control spins forever, so the trap above is its only cause"
+        else
+            bad "the control spins forever, so the trap above is its only cause" "exit status $status"
+        fi
+    fi
+else
+    bad "a freestanding executable builds" "$(cat "$TMP/start-trap.stderr")"
+fi
+
+# A named entry and a linker script: the script places `.text` at 0x400000 and
+# the ELF header's e_entry must follow the named symbol to that address.
+named_exe="$TMP/boot-named"
+if "$KYNC" build "$fs_dir/boot_named.kyn" --target x86_64-freestanding --entry boot_named \
+    --link-script "$fs_dir/layout.ld" -o "$named_exe" >/dev/null 2>"$TMP/boot-named.stderr" \
+    && [ "$(od -An -tx1 -j24 -N8 "$named_exe" | tr -d ' \n')" = "0000400000000000" ]; then
+    ok "--entry and --link-script place the entry at the scripted address (0x400000)"
+else
+    bad "--entry and --link-script place the entry at the scripted address (0x400000)" "$(cat "$TMP/boot-named.stderr")"
+fi
+
+# Refusals: each one exits 2 with the reason named; a linker failure exits 3.
+refused() {
+    local label=$1 expected=$2
+    shift 2
+    local status=0 stderr_file="$TMP/refused.stderr"
+    "$KYNC" "$@" >/dev/null 2>"$stderr_file" || status=$?
+    if [ "$status" -eq 2 ] && grep -qF "$expected" "$stderr_file"; then
+        ok "$label"
+    else
+        bad "$label" "exit $status: $(cat "$stderr_file")"
+    fi
+}
+refused "rejects --entry for a hosted target" "freestanding target" \
+    build "$fs_dir/boot_named.kyn" --entry boot_named -o "$TMP/refused-hosted"
+refused "rejects an entry name that is not a symbol" "is not a symbol name" \
+    build "$fs_dir/boot_named.kyn" --target x86_64-freestanding --entry "boot;rm" -o "$TMP/refused-name"
+refused "rejects an entry the program does not define" "is not a function defined by" \
+    build "$fs_dir/boot_named.kyn" --target x86_64-freestanding --entry nosuch -o "$TMP/refused-undefined"
+refused "rejects a freestanding executable with no _start" "entry symbol '_start' is not a function defined by" \
+    build "$fs_dir/missing_entry.kyn" --target x86_64-freestanding -o "$TMP/refused-missing"
+refused "rejects --entry when only an object is emitted" "apply to build and run only" \
+    emit-obj "$fs_dir/boot_named.kyn" --target x86_64-freestanding --entry boot_named -o "$TMP/refused-obj.o"
+
+status=0
+"$KYNC" build "$fs_dir/start_trap.kyn" --target x86_64-freestanding --link-script "$TMP/no-such-script.ld" \
+    -o "$TMP/refused-script" >/dev/null 2>&1 || status=$?
+if [ "$status" -eq 3 ]; then
+    ok "a missing linker script is a link failure (exit 3)"
+else
+    bad "a missing linker script is a link failure (exit 3)" "exit $status"
+fi
+
 echo "interop (Kyn + C + Zig)"
 
 fixture_dir="$ROOT/tests/integration/abi"

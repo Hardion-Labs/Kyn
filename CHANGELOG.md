@@ -20,6 +20,16 @@ promised between alpha releases.
   freestanding `std` item was waiting on; the system V aggregate ABI guard
   (`E0473`) is unchanged.
 
+### Freestanding
+
+- **Freestanding x86_64 executables (partial).** `kync build` and `kync run` on
+  a freestanding target link with `-nostdlib -static`, no C runtime and no
+  `main`. The entry is `_start` or `--entry <symbol>`, which the program must
+  define; `--link-script <file>` passes a linker script. `x86_64-unknown-none` is
+  accepted as the LLVM spelling of `x86_64-freestanding`.
+- **Loops that do not return.** `while (true)` and `for (;;)` with no `break`
+  that leaves them end a function without a `return`; before, they gave `E0414`.
+
 ### Standard library
 
 - **`std/core` — the first freestanding slice.** `core/math.kyn` (`min_usize`,
