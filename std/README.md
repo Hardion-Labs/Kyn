@@ -11,6 +11,7 @@ with `import "…/std/core/mem.kyn";` like any other module.
 | `core/math.kyn` | `min_usize`, `max_usize`, `is_power_of_two`, `align_up` | `align_up` returns `false` (and leaves `*out` untouched) for a non-power-of-two alignment or a result that would overflow `usize`; it never traps |
 | `core/mem.kyn` | `copy`, `fill`, `equal` over byte slices | none: `copy` returns the number of bytes copied, `equal` returns `bool` |
 | `core/bytes.kyn` | `starts_with`, `ends_with`, `find_byte` | `find_byte` returns `false` and leaves `*out` untouched on a miss; the others return `bool` |
+| `core/fmt.kyn` | `decimal_digits`, `format_u64` (decimal into a caller buffer) | `format_u64` returns `false` and writes nothing when the buffer is too short |
 
 Every function is pure: no allocation, no global state, no OS call. The
 contract of each one is written in its source comment.
@@ -43,7 +44,7 @@ Design constraints:
 4. Freestanding-friendly pieces must be separable from OS-dependent pieces.
 5. API documentation must state allocation and failure behavior per function.
 
-Not yet present: allocator interfaces, byte/string formatting, OS abstractions,
-collections, and concurrency. Examples and tests that need the platform still
+Not yet present: allocator interfaces, formatting beyond decimal `u64`, OS
+abstractions, collections, and concurrency. Examples and tests that need the platform still
 use `extern fn` declarations to call C functions such as `puts`, `malloc` and
 `free`.

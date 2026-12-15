@@ -4518,3 +4518,19 @@ Before any edit, the baseline (`f879697`) was measured rather than described:
 - Not done: formatting, startup contract, allocator interface, OS abstraction;
   no hardware or emulator run. Google Drive is still off, and no release was cut,
   so no executables were uploaded.
+
+### §78. Item 8 third slice: `std/core/fmt`
+
+- `std/core/fmt.kyn`: `decimal_digits`, `format_u64` into a caller buffer,
+  all-or-nothing.
+- `cases/std_fmt.kyn` (11 checks, both profiles); a digit mutation fails it.
+  `kyn_core_format_u64` is exported and checked on three freestanding targets
+  (six exports per target; no new undefined symbol).
+- Measured: inline array literals cannot be sliced (`E0466`) and do not infer
+  `u8` elements (`E0460`); tests bind them to typed `var`s first.
+- Gates: `zig build test` 221/221; `run.sh` **358/0** Debug and ReleaseSafe;
+  fmt clean; 30 doc links; 163 codes.
+- Not done: formatting beyond decimal `u64`; startup contract; allocator
+  interface; OS abstraction; no hardware or emulator run.
+- Release: none finished this cycle. Google Drive is now on, so when a release
+  is finished I can upload its Linux and Windows executables.

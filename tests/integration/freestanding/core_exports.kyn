@@ -4,6 +4,7 @@
 import "../../../std/core/mem.kyn" as mem;
 import "../../../std/core/math.kyn" as math;
 import "../../../std/core/bytes.kyn" as bytes;
+import "../../../std/core/fmt.kyn" as fmt;
 
 export fn kyn_core_copy16(dst: *[16]u8, src: *const [16]u8) usize {
     return mem.copy(dst[..], src[..]);
@@ -23,4 +24,8 @@ export fn kyn_core_align_up(value: usize, alignment: usize, out: *usize) bool {
 
 export fn kyn_core_find_byte16(s: *const [16]u8, needle: u8, out: *usize) bool {
     return bytes.find_byte(s[..], needle, out);
+}
+
+export fn kyn_core_format_u64(value: u64, out: *[20]u8, written: *usize) bool {
+    return fmt.format_u64(out[..], value, written);
 }
