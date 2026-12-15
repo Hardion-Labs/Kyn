@@ -1,0 +1,15 @@
+// A `break` leaves the loop, so the function can fall off its end. The
+// divergence analysis must not treat this loop as non-returning.
+fn first_over(limit: i32) i32 {
+    var value: i32 = 0;
+    while (true) {
+        value += 1;
+        if (value > limit) {
+            break;
+        }
+    }
+}
+
+fn main() i32 {
+    return first_over(3);
+}

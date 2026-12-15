@@ -192,3 +192,28 @@ Consequences accepted with it:
   Kyn object. This is documented in `abi.md` §8.2 and `std/README.md`.
 - The C-free entry points are exported with fixed-size array pointers, because
   Kyn does not yet slice a raw pointer (`E0455`). Slices stay internal.
+
+## AD-14 — A freestanding executable links with no start code and an explicit entry
+
+A freestanding target means the program brings its own start code. `kync`
+therefore links such an executable with `-nostdlib -static`, names the entry
+with `-Wl,-e,<symbol>` (`_start` by default), and never adds `crt*.o`.
+
+Consequences accepted with it:
+
+- The target alone decides freestanding behaviour. There is no `--freestanding`
+  or `--no-runtime` option: each would only restate the target, and the request
+  asked for no redundant flags.
+- The entry must be defined by the program. The linker only warns when a named
+  entry is missing and still writes a binary, so `kync` checks the emitted IR for
+  a `define` of the entry and refuses otherwise (exit 2).
+- `--entry` and `--link-script` are single-valued because the shared option
+  parser keeps the last value of a repeated option, and that behaviour is
+  documented in `cli.zig`. Repeated link inputs need that parser to change first,
+  which is a separate increment.
+- Divergence is a property of the loop, not an annotation. A `while (true)` or
+  `for (;;)` with no `break` that leaves it ends a function without `return`.
+  This is the one piece of `noreturn` the language has, and no `noreturn` type
+  is added in this increment.
+- The LLVM bare-metal spelling `<arch>-unknown-none` is accepted and rewritten to
+  Zig's `<arch>-freestanding`, because Zig does not parse the LLVM form.

@@ -1,0 +1,8 @@
+// A freestanding executable whose entry symbol is chosen with `--entry`, and
+// whose placement comes from `layout.ld`.
+export fn boot_named() {
+    var table: [2]i32 = [1, 2];
+    var index: usize = 5;
+    table[index] = 3;
+    for (;;) { }
+}

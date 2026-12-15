@@ -1,0 +1,9 @@
+// A freestanding executable with no libc, no CRT and no `main`. The index is
+// out of range, so the bounds check traps inside `_start`: the trap proves the
+// program's own start code ran. Built for `x86_64-unknown-none`.
+export fn _start() {
+    var table: [2]i32 = [1, 2];
+    var index: usize = 5;
+    table[index] = 3;
+    for (;;) { }
+}

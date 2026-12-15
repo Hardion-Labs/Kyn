@@ -17,4 +17,5 @@ test {
     _ = @import("analyzer.zig");
     _ = @import("ir.zig");
     _ = @import("backend/llvm.zig");
+    _ = @import("main.zig");
 }

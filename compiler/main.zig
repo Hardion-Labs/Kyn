@@ -48,6 +48,8 @@ const usage_text =
     \\                     Only confirmed 64-bit little-endian targets are accepted.
     \\                     Only x86_64 Linux lowers aggregate C ABI boundaries.
     \\  --keep-ir          Keep the generated .ll file
+    \\  --entry <symbol>   Entry symbol of a freestanding executable (default: _start)
+    \\  --link-script <f>  Linker script for an executable, passed to the linker with -T
     \\  --                 Pass the remaining arguments to the program (run)
     \\  -h, --help         Show this help
     \\  --version          Show compiler version
@@ -62,8 +64,48 @@ const Options = struct {
     cc: []const u8 = "clang",
     target: ?[]const u8 = null,
     keep_ir: bool = false,
+    /// Entry symbol of a freestanding executable (default `_start`).
+    entry: ?[]const u8 = null,
+    /// Linker script passed to the linker with `-T`.
+    link_script: ?[]const u8 = null,
     program_args: []const []const u8 = &.{},
 };
+
+/// Writes one line of diagnostics to stderr. Used for option errors, which
+/// are reported before any compilation starts.
+fn writeError(io: std.Io, message: []const u8) !void {
+    var buffer: [512]u8 = undefined;
+    var writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &buffer);
+    try writer.interface.writeAll(message);
+    try writer.interface.flush();
+}
+
+/// True when the emitted module defines a function called `name`. The emitter
+/// writes one `define` line per function body, so a line that starts with
+/// `define` and names `@name(` is that definition; declarations do not count.
+fn definesFunction(ll: []const u8, name: []const u8) bool {
+    var lines = std.mem.splitScalar(u8, ll, '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "define ")) continue;
+        var needle_buffer: [256]u8 = undefined;
+        const needle = std.fmt.bufPrint(&needle_buffer, "@{s}(", .{name}) catch return false;
+        if (std.mem.indexOf(u8, line, needle) != null) return true;
+    }
+    return false;
+}
+
+/// True when `text` is a C-style identifier: the form a linker accepts as a
+/// symbol name, so it can never be mistaken for an option or a path.
+fn isSymbolName(text: []const u8) bool {
+    if (text.len == 0) return false;
+    for (text, 0..) |byte, index| {
+        const alpha = (byte >= 'a' and byte <= 'z') or (byte >= 'A' and byte <= 'Z') or byte == '_';
+        const digit = byte >= '0' and byte <= '9';
+        if (index == 0 and !alpha) return false;
+        if (!alpha and !digit) return false;
+    }
+    return true;
+}
 
 pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
@@ -148,6 +190,28 @@ pub fn main(init: std.process.Init) !u8 {
         break :blk resolved;
     };
 
+    // Link-time options only mean something for an executable, and the entry
+    // symbol only for a freestanding one: a hosted program starts at `main`
+    // through the C runtime, and overriding that start code is not this flag.
+    const links_executable = opts.command == .build or opts.command == .run;
+    if ((opts.entry != null or opts.link_script != null) and !links_executable) {
+        try writeError(io, "kyn: --entry and --link-script apply to build and run only\n");
+        return 2;
+    }
+    if (opts.entry != null and target.osTag() != .freestanding) {
+        try writeError(io, "kyn: --entry applies only to a freestanding target; a hosted program starts at main\n");
+        return 2;
+    }
+    if (opts.entry) |symbol| {
+        if (!isSymbolName(symbol)) {
+            var buffer: [512]u8 = undefined;
+            var writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &buffer);
+            try writer.interface.print("kyn: --entry '{s}' is not a symbol name\n", .{symbol});
+            try writer.interface.flush();
+            return 2;
+        }
+    }
+
     const path = opts.file.?;
     var src: source.Source = undefined;
     var reporter: diagnostics.Reporter = undefined;
@@ -164,6 +228,20 @@ pub fn main(init: std.process.Init) !u8 {
         try out.print("ok: {s}\n", .{path});
         try out.flush();
         return 0;
+    }
+
+    // A freestanding executable has no start code to fall back on. The linker
+    // only warns when its entry symbol is missing, so the program must define
+    // the entry itself; the check is made here, where the diagnostic is clear.
+    if (target.osTag() == .freestanding and (opts.command == .build or opts.command == .run)) {
+        const entry_symbol = opts.entry orelse "_start";
+        if (!definesFunction(result.?.ll, entry_symbol)) {
+            var buffer: [512]u8 = undefined;
+            var writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &buffer);
+            try writer.interface.print("kyn: entry symbol '{s}' is not a function defined by '{s}'; a freestanding executable must define its entry (export fn {s}())\n", .{ entry_symbol, path, entry_symbol });
+            try writer.interface.flush();
+            return 2;
+        }
     }
 
     const stem = driver.defaultStem(arena, path) catch return 2;
@@ -208,6 +286,13 @@ pub fn main(init: std.process.Init) !u8 {
             return 0;
         },
         .build, .run => {
+            // A freestanding executable links with no C runtime and no start
+            // code: the entry symbol is the program's own (`_start` by default).
+            if (target.osTag() == .freestanding) {
+                try clang_args.appendSlice(arena, &.{ "-nostdlib", "-static" });
+                try clang_args.append(arena, try std.fmt.allocPrint(arena, "-Wl,-e,{s}", .{opts.entry orelse "_start"}));
+            }
+            if (opts.link_script) |script| try clang_args.append(arena, try std.fmt.allocPrint(arena, "-Wl,-T,{s}", .{script}));
             try clang_args.appendSlice(arena, &.{ "-o", exe_path });
             try clang_args.appendSlice(arena, opts.profile.optimizationFlags());
             try clang_args.append(arena, "-fno-strict-aliasing");
@@ -233,6 +318,8 @@ const Opt = enum(u16) {
     cc,
     target,
     keep_ir,
+    entry,
+    link_script,
     help,
     version,
 };
@@ -243,6 +330,8 @@ const option_specs = [_]cli.Spec{
     .{ .long = "cc", .arity = .value, .id = @backingInt(Opt.cc) },
     .{ .long = "target", .arity = .value, .id = @backingInt(Opt.target) },
     .{ .long = "keep-ir", .arity = .flag, .id = @backingInt(Opt.keep_ir) },
+    .{ .long = "entry", .arity = .value, .id = @backingInt(Opt.entry) },
+    .{ .long = "link-script", .arity = .value, .id = @backingInt(Opt.link_script) },
     .{ .short = "h", .long = "help", .arity = .flag, .id = @backingInt(Opt.help) },
     .{ .long = "version", .arity = .flag, .id = @backingInt(Opt.version) },
 };
@@ -283,6 +372,8 @@ fn parseArgs(arena: std.mem.Allocator, args: []const []const u8) !?ParseResult {
     if (parsed.value(@backingInt(Opt.cc))) |value| options.cc = value;
     if (parsed.value(@backingInt(Opt.target))) |value| options.target = value;
     options.keep_ir = parsed.has(@backingInt(Opt.keep_ir));
+    if (parsed.value(@backingInt(Opt.entry))) |value| options.entry = value;
+    if (parsed.value(@backingInt(Opt.link_script))) |value| options.link_script = value;
     if (parsed.value(@backingInt(Opt.profile))) |value| {
         options.profile = driver.Profile.parse(value) orelse {
             var message: [256]u8 = undefined;
@@ -307,4 +398,28 @@ fn commandByName(name: []const u8) ?Command {
     if (std.mem.eql(u8, name, "build")) return .build;
     if (std.mem.eql(u8, name, "run")) return .run;
     return null;
+}
+
+test "an entry symbol is a C identifier" {
+    try std.testing.expect(isSymbolName("_start"));
+    try std.testing.expect(isSymbolName("boot_entry2"));
+    try std.testing.expect(!isSymbolName(""));
+    try std.testing.expect(!isSymbolName("2fast"));
+    try std.testing.expect(!isSymbolName("boot;rm"));
+    try std.testing.expect(!isSymbolName("-e"));
+}
+
+test "a definition is recognised, a declaration is not" {
+    const ll =
+        \\declare void @kyn_exit(i32)
+        \\
+        \\define dso_local void @_start() {
+        \\  ret void
+        \\}
+        \\
+    ;
+    try std.testing.expect(definesFunction(ll, "_start"));
+    try std.testing.expect(!definesFunction(ll, "kyn_exit"));
+    try std.testing.expect(!definesFunction(ll, "start"));
+    try std.testing.expect(!definesFunction(ll, "_star"));
 }

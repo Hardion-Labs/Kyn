@@ -549,3 +549,48 @@ not run.
 - **Not done:** formatting beyond decimal `u64` (no signed, hex or padding);
   startup contract; allocator interfaces; OS abstraction; nothing runs on
   hardware or an emulator.
+
+## 2026-12-11 — freestanding x86_64 executables (partial)
+
+- **Item:** the bare-metal request, ordered as its section 16. This increment
+  covers steps 2 to 5 only: the target, entry points, linker control and ELF
+  checks. Inline assembly, intrinsics, volatile and atomic access, interrupt
+  conventions, `kyn-build` support and the QEMU kernel are not in it.
+- **Audit (measured, not from docs):**
+  - `x86_64-unknown-none` was rejected as an unknown target: Zig 0.17.1 does not
+    parse `unknown-none`, only `freestanding`. Rewritten to `x86_64-freestanding`.
+  - `kync build` on a freestanding target linked through the hosted driver and
+    pulled `start-2.33.S` from glibc: a duplicate `_start`.
+  - `for (;;)` and `while (true)` with no `break` gave `E0414`, so a kernel's
+    entry could not be written as a non-returning function.
+  - A Kyn `_start` with `kyn_exit` (a C helper) linked with `-nostdlib` ran and
+    exited 42. This confirmed the ABI and linkage path before any new code.
+  - No QEMU in the environment; `inline asm`, `volatile`, atomics, `noreturn`
+    and interrupt attributes do not exist in the language.
+- **What changed:**
+  - `compiler/target.zig` — `<arch>-unknown-none` rewritten to
+    `<arch>-freestanding`; one unit test.
+  - `compiler/sema.zig` — `while (true)` and `for (;;)` with no leaving `break`
+    are non-returning (`isAlwaysTrue`, `loopMayBreak`).
+  - `compiler/main.zig` — `--entry` and `--link-script` (build and run only);
+    freestanding executables get `-nostdlib -static -Wl,-e,<entry>`; the entry
+    must be defined (`definesFunction`); `isSymbolName`; two unit tests.
+  - `compiler/tests.zig` — now imports `main.zig`, so its unit tests run (they
+    did not before).
+  - `tests/integration/freestanding/` — `start_trap.kyn`, `start_spin.kyn`,
+    `boot_named.kyn`, `missing_entry.kyn`, `layout.ld`.
+  - `tests/integration/cases/diverge_loop.kyn` (exit 8);
+    `tests/integration/errors/loop_break_missing_return.kyn` (E0414).
+  - `tests/integration/run.sh` — 14 checks in a new "freestanding executables"
+    block.
+- **Gates:** `zig build test` **174 + 50 = 224**; `run.sh` **371/0** Debug and
+  **371/0** ReleaseSafe; `zig fmt --check` clean; 30 documentation links; 163
+  diagnostic codes; versions consistent at 0.1.0-alpha.6.
+- **Not done:** repeated link inputs, linker choice, PIC/PIE and code-model
+  control, freestanding CPU features, inline assembly, intrinsics, volatile and
+  atomic access, interrupt and naked conventions, runtime panic and allocator
+  hooks, `kyn-build` support, a QEMU run and a bootloader.
+- **Observed, not fixed:** on this environment's `clang` (a Zig-based shim), a
+  `build` (compile and link in one step) of a freestanding program sometimes
+  prints `warning: overriding the module target triple`. The object path does
+  not. The output is correct; the warning is the shim's.

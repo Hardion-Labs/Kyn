@@ -47,11 +47,19 @@ to more than one area. Correctness and diagnostics outrank features.
    documented startup contract. The OS-dependent pieces stay out of it by
    design.
 
+9. **Freestanding x86_64 executables — partial** (§79, `abi.md` §8.3). Entry
+   points, no implicit CRT, a linker script and the divergence rule for entry
+   functions are in. Still open, in the order the bare-metal request lists them:
+   repeated link inputs and linker choice, inline assembly, intrinsics,
+   volatile/atomic access, interrupt and naked calling conventions, a kernel run
+   in QEMU. QEMU is not installed in this environment and cannot be installed
+   from the allowed hosts, so that last step is blocked.
+
 ## Blocked
 
 | Item | Blocked by |
 | --- | --- |
-| Bare-metal / freestanding targets | target matrix, `std`, linking story |
+| Bare-metal kernel run in QEMU | QEMU (not available here), a bootloader, inline asm |
 | Firmware: startup, vector table, reset handler, memory init | bare-metal targets |
 | MMIO / register access | freestanding `std` |
 | GPIO/UART/SPI/I2C/PWM drivers | MMIO + HAL |

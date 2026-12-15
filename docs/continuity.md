@@ -4534,3 +4534,24 @@ Before any edit, the baseline (`f879697`) was measured rather than described:
   interface; OS abstraction; no hardware or emulator run.
 - Release: none finished this cycle. Google Drive is now on, so when a release
   is finished I can upload its Linux and Windows executables.
+
+### §79. Freestanding x86_64 executables (partial)
+
+- **Scope:** steps 2–5 of the bare-metal request. Not a kernel, not QEMU.
+- **Measured first:** `x86_64-unknown-none` unknown to Zig (only
+  `freestanding` parses); `build` on freestanding linked glibc's `start-2.33.S`;
+  `for (;;)` and `while (true)` gave `E0414`; a Kyn `_start` with a C exit
+  helper and `-nostdlib` ran and exited 42.
+- **Changed:** target alias (`target.zig`); divergence of loops with no leaving
+  `break` (`sema.zig`); `--entry`, `--link-script`, the freestanding link flags,
+  the entry check (`main.zig`); `compiler/tests.zig` now runs `main.zig`'s tests.
+- **Proof of execution:** a `_start` that indexes out of range traps inside
+  itself and exits 132; the in-range control spins (exit 124 under `timeout`); a
+  named entry with a script puts `e_entry` at `0x400000`.
+- **Gates:** unit 174 + 50; integration **371/0** Debug and ReleaseSafe.
+- **Not done:** repeated link inputs and linker choice; PIC/PIE, code model,
+  CPU features; inline asm; intrinsics; volatile/atomic; interrupt and naked
+  conventions; panic and allocator hooks; `kyn-build` support; QEMU and a
+  bootloader. QEMU is not installed and cannot be installed from the allowed
+  hosts. The request's acceptance list is therefore not complete.
+- **Google Drive** is on. No release has been finished, so nothing was uploaded.
