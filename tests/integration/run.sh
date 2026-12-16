@@ -42,6 +42,14 @@ while [ $# -gt 0 ]; do
             KYNBUILD=$2
             shift 2
             ;;
+        --kyn-elf)
+            KYNELF=$2
+            shift 2
+            ;;
+        --kyn)
+            KYN=$2
+            shift 2
+            ;;
         --profile)
             PROFILE=$2
             shift 2

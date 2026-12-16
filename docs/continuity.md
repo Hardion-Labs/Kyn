@@ -84,7 +84,7 @@ this file if the codebase disagrees; reconcile any discrepancy immediately.
   pre-existing `u128`-constant defects fixed in the back end and in literal
   adaptation. Validated locally — 97/97 unit, 188/0 integration in Debug and
   ReleaseSafe.
-- **Active stage:** Post-`v0.1.0-alpha.3` incremental development. Any future
+- **Active stage:** Post-`v0.1.0-alpha.6` incremental development. Any future
   pre-release boundary requires the same human-authorized procedure per
   [release-checklist.md](release-checklist.md).
 - **Completed increment in current cycle:** Const-polymorphic slicing,
