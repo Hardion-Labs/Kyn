@@ -1,0 +1,21 @@
+// An atomic access through a `*volatile` pointer keeps both qualifiers: it is
+// emitted as a volatile atomic access, and the widths and pointer types are
+// accepted as well as the 32-bit integer.
+//
+// Expected exit is 9.
+fn main() i32 {
+    var reg: u32 = 0;
+    let mmio: *volatile u32 = &reg as *volatile u32;
+    atomic_store(mmio, 9, release);
+
+    var wide: i64 = 0;
+    let pw: *i64 = &wide;
+    atomic_store(pw, 100, seq_cst);
+
+    var target: i32 = 0;
+    var slot: *i32 = &target;
+    let ps: **i32 = &slot;
+    atomic_store(ps, &target, relaxed);
+
+    return atomic_load(mmio, acquire) as i32;
+}

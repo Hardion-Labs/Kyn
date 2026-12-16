@@ -1,0 +1,6 @@
+fn main() i32 {
+    var x: u32 = 0;
+    let p: *u32 = &x;
+    atomic_store(p, 1, acquire);
+    return 0;
+}

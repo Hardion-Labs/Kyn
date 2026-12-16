@@ -1,0 +1,7 @@
+struct S { a: u32 }
+fn main() i32 {
+    var s: S = S { a: 0 };
+    let p: *S = &s;
+    let v: S = atomic_load(p, relaxed);
+    return 0;
+}

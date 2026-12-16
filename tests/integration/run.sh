@@ -854,6 +854,44 @@ else
     bad "volatile member, element and bitfield access lower to volatile accesses" "$(cat "$TMP/volatile-members-llvm.stderr")"
 fi
 
+# Atomic accesses: the memory order must reach LLVM, a volatile atomic must keep
+# both properties, and on x86_64 a seq_cst store must be a full barrier (xchg).
+# The instruction check needs objdump; a missing tool is a failure, not a skip.
+atomic_ll="$TMP/atomic_access.ll"
+if "$KYNC" emit-llvm "$ROOT/tests/integration/cases/atomic_access.kyn" -o "$atomic_ll" >/dev/null 2>"$TMP/atomic-llvm.stderr" \
+    && grep -q "store atomic i32 5, ptr .* release, align 4" "$atomic_ll" \
+    && grep -q "load atomic i32, ptr .* acquire, align 4" "$atomic_ll" \
+    && grep -q "store atomic i32 .*, ptr .* seq_cst, align 4" "$atomic_ll" \
+    && grep -q "load atomic i32, ptr .* monotonic, align 4" "$atomic_ll"; then
+    ok "atomic orders lower to LLVM orderings"
+else
+    bad "atomic orders lower to LLVM orderings" "$(cat "$TMP/atomic-llvm.stderr" 2>/dev/null)"
+fi
+
+atomic_vol_ll="$TMP/atomic_volatile.ll"
+if "$KYNC" emit-llvm "$ROOT/tests/integration/cases/atomic_volatile.kyn" -o "$atomic_vol_ll" >/dev/null 2>"$TMP/atomic-vol-llvm.stderr" \
+    && grep -q "store atomic volatile i32 9, ptr .* release, align 4" "$atomic_vol_ll" \
+    && grep -q "load atomic volatile i32, ptr .* acquire, align 4" "$atomic_vol_ll" \
+    && grep -q "store atomic i64 100, ptr .* seq_cst, align 8" "$atomic_vol_ll"; then
+    ok "volatile atomic access keeps both properties"
+else
+    bad "volatile atomic access keeps both properties" "$(cat "$TMP/atomic-vol-llvm.stderr" 2>/dev/null)"
+fi
+
+atomic_src="$TMP/atomic_seq_cst.kyn"
+atomic_obj="$TMP/atomic_seq_cst.o"
+printf '%s\n' 'var shared: u32 = 0;' 'fn main() i32 {' '    let p: *u32 = &shared;' '    atomic_store(p, 5, seq_cst);' '    return 0;' '}' >"$atomic_src"
+if ! command -v objdump >/dev/null 2>&1; then
+    bad "seq_cst store is a barrier on x86_64" "objdump not found; it is required to check instruction selection"
+elif [ "$(uname -m)" != "x86_64" ]; then
+    bad "seq_cst store is a barrier on x86_64" "this check runs on an x86_64 host, found $(uname -m)"
+elif "$KYNC" emit-obj "$atomic_src" -o "$atomic_obj" --profile release >/dev/null 2>"$TMP/atomic-obj.stderr" \
+    && objdump -d --no-show-raw-insn "$atomic_obj" | grep -q "xchg"; then
+    ok "seq_cst store is a barrier on x86_64"
+else
+    bad "seq_cst store is a barrier on x86_64" "$(cat "$TMP/atomic-obj.stderr" 2>/dev/null)"
+fi
+
 obj_file="$TMP/hello.o"
 if "$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" -o "$obj_file" >/dev/null 2>"$TMP/emit-obj.stderr" \
     && [ -s "$obj_file" ]; then

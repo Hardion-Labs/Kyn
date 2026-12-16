@@ -92,6 +92,22 @@ pub const IntInfo = struct {
     }
 };
 
+/// The memory ordering of an atomic access, named as in C11. The brief's names map
+/// to these as: Relaxed, Acquire, Release, AcquireRelease = acq_rel,
+/// SequentiallyConsistent = seq_cst. Shared by the AST and the IR, so neither
+/// depends on the other.
+pub const MemoryOrder = enum {
+    relaxed,
+    acquire,
+    release,
+    acq_rel,
+    seq_cst,
+
+    pub fn fromName(name: []const u8) ?MemoryOrder {
+        return std.meta.stringToEnum(MemoryOrder, name);
+    }
+};
+
 pub const PointerInfo = struct {
     elem: *Type,
     is_const: bool,
@@ -827,4 +843,13 @@ test "volatile pointers are distinct types from plain pointers" {
     // Equal qualifiers stay equal, and `makePointer` is the unqualified form.
     try std.testing.expect(Type.eql(volatile_ptr, try makePointerQ(allocator, elem, false, true)));
     try std.testing.expect(Type.eql(plain, try makePointerQ(allocator, elem, false, false)));
+}
+
+test "memory order names parse to their enum values only" {
+    try std.testing.expectEqual(MemoryOrder.relaxed, MemoryOrder.fromName("relaxed").?);
+    try std.testing.expectEqual(MemoryOrder.acq_rel, MemoryOrder.fromName("acq_rel").?);
+    try std.testing.expectEqual(MemoryOrder.seq_cst, MemoryOrder.fromName("seq_cst").?);
+    // The brief's CamelCase names are not accepted: one spelling per concept.
+    try std.testing.expect(MemoryOrder.fromName("SequentiallyConsistent") == null);
+    try std.testing.expect(MemoryOrder.fromName("monotonic") == null);
 }

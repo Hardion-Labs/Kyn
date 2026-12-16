@@ -1,0 +1,16 @@
+// Atomic loads and stores take a memory order. Each order is checked against the
+// operation: a load cannot be release, a store cannot be acquire (E0527). The
+// location is a global, so it is observable and the optimizer must keep the
+// accesses; the orderings themselves are verified in the emitted IR by run.sh.
+//
+// Expected exit is 7: store 5 with release, load it with acquire, store the
+// loaded value plus two with seq_cst, read it back with relaxed.
+var shared: u32 = 0;
+
+fn main() i32 {
+    let p: *u32 = &shared;
+    atomic_store(p, 5, release);
+    let v: u32 = atomic_load(p, acquire);
+    atomic_store(p, v + 2, seq_cst);
+    return atomic_load(p, relaxed) as i32;
+}

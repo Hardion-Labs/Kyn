@@ -372,6 +372,12 @@ pub const Expr = struct {
         /// `va_arg()` — a builtin expression, not a call: there is no callee
         /// symbol, and its type is decided by the expected type.
         va_arg: VaArg,
+        /// `atomic_load(p, order)` -- a builtin atomic read of `*p`, not a call. The
+        /// order is a bare name read by the parser (see `atomicAccess`), so no word
+        /// is reserved. Its type is the pointee's.
+        atomic_load: AtomicLoad,
+        /// `atomic_store(p, v, order)` -- a builtin atomic write of `v` to `*p`.
+        atomic_store: AtomicStore,
         /// `try expr` -- evaluates a fallible call exactly once; on failure it
         /// returns that same error from the current function. Binds tighter than
         /// every binary operator.
@@ -450,6 +456,17 @@ pub const Expr = struct {
         /// variadic `export fn`. It carries no type of its own: the type comes
         /// from the expected type at the position where it is written, the same
         /// way an integer literal or a `null` takes its type from context.
+        pub const AtomicLoad = struct {
+            ptr: *Expr,
+            order: types.MemoryOrder,
+        };
+
+        pub const AtomicStore = struct {
+            ptr: *Expr,
+            value: *Expr,
+            order: types.MemoryOrder,
+        };
+
         pub const VaArg = struct {
             /// Filled by the checker: the type the caller passed, which is what
             /// the retrieval instruction names.

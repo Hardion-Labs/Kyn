@@ -1,0 +1,6 @@
+fn atomic_load(p: *u32) u32 {
+    return 0;
+}
+fn main() i32 {
+    return 0;
+}

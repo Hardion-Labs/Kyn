@@ -277,6 +277,8 @@ pub const Inst = union(enum) {
         ty: *Type,
         /// A load through `*volatile T`: it must stay an access the optimizer cannot remove or merge.
         is_volatile: bool = false,
+        /// Set for an atomic load; null is a plain access.
+        ordering: ?types.MemoryOrder = null,
     },
     store: struct {
         ptr: Value,
@@ -284,6 +286,8 @@ pub const Inst = union(enum) {
         ty: *Type,
         /// A store through `*volatile T`; see `load.is_volatile`.
         is_volatile: bool = false,
+        /// Set for an atomic store; null is a plain access.
+        ordering: ?types.MemoryOrder = null,
     },
     br: struct {
         target: u32,

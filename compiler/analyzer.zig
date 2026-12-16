@@ -202,6 +202,11 @@ pub const Analyzer = struct {
             // `va_arg()` has no sub-expression and no variable to read, so
             // there is nothing for dataflow to say about it.
             .va_arg => {},
+            .atomic_load => |atomic| try self.checkExpr(atomic.ptr),
+            .atomic_store => |atomic| {
+                try self.checkExpr(atomic.ptr);
+                try self.checkExpr(atomic.value);
+            },
             .slice => |slice| {
                 try self.checkExpr(slice.base);
                 if (slice.start) |start_expr| try self.checkExpr(start_expr);

@@ -1174,6 +1174,52 @@ silently become an ordinary one:
   `E0499`. A slice does not carry volatility. Access the elements through the
   pointer instead.
 
+### 5.12 Atomic loads and stores
+
+`atomic_load(p, order)` and `atomic_store(p, value, order)` are builtins, like
+`va_arg()`: they are not calls, and no word is reserved for them. The order is a
+bare name in the last argument, one of `relaxed`, `acquire`, `release`,
+`acq_rel` and `seq_cst`. The names follow C11; the brief's `Relaxed`, `Acquire`,
+`Release`, `AcquireRelease` and `SequentiallyConsistent` correspond to them in
+that order.
+
+```kyn
+var shared: u32 = 0;
+
+fn publish(value: u32) {
+    atomic_store(&shared, value, release);
+}
+
+fn read() u32 {
+    return atomic_load(&shared, acquire);
+}
+```
+
+- `atomic_load` returns the pointee's type. `atomic_store` has no value.
+- The operand is a pointer to an integer of at most 64 bits, or to a pointer
+  (`E0526` otherwise). These are the widths that are lock-free on the 64-bit
+  targets the matrix supports. A 128-bit or aggregate access is rejected, not
+  lowered to a library call.
+- An order must fit the operation: a load is `relaxed`, `acquire` or `seq_cst`;
+  a store is `relaxed`, `release` or `seq_cst` (`E0527` otherwise).
+- A store through a `*const T` is `E0442`. A `*volatile T` may be accessed
+  atomically; the access keeps both properties.
+- The access is aligned to its size, which LLVM requires. The pointer must be
+  aligned to that size; a misaligned pointer is undefined behaviour, as in C.
+- The operand expressions are ordinary reads. The atomic access is the only
+  access the builtin makes.
+
+Lowering: each access becomes an LLVM `load atomic` or `store atomic` with the
+matching ordering (`relaxed` is LLVM's `monotonic`). On x86_64 a `seq_cst` store
+is emitted as `xchg`, a full barrier; `release` and `relaxed` stores are plain
+`mov`. `tests/integration/run.sh` checks both the emitted orderings and the
+instruction.
+
+Not implemented: read-modify-write operations (exchange, compare-exchange,
+fetch-add and the other fetch operations), test-and-set and clear, and fences.
+Those are the next atomics slice. The orderings are verified at the IR and
+instruction level; no test in this slice runs the accesses from two threads.
+
 ## 6. Entry point and process behavior
 
 The native entry point is:

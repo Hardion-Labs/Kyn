@@ -640,3 +640,28 @@ not run.
 - **Gates:** fmt clean; `zig build test` passes; integration 379/0 in Debug and
   379/0 in ReleaseSafe (`volatile_aggregate_assign` E0498 and `volatile_slice` E0499
   added to `errors/`); docs checks pass (166 codes).
+
+## Atomic loads and stores with memory orders (first atomics slice)
+
+- **Surface:** `atomic_load(p, order)` and `atomic_store(p, v, order)`, builtins
+  recognized in the parser like `va_arg()`, so no word is reserved. The order is
+  a bare name read by the parser; an unknown name is `E0523`.
+- **Decision:** orders use C11 names (`relaxed`, `acquire`, `release`, `acq_rel`,
+  `seq_cst`). The brief's CamelCase spellings are not accepted: one spelling per
+  concept.
+- **Decision:** the operand is limited to integers of at most 64 bits and
+  pointers. 128-bit and aggregate atomics are rejected (`E0526`) rather than
+  lowered to a library call.
+- **Decision:** a load cannot be release and a store cannot be acquire (`E0527`),
+  as in C11.
+- **Mechanism:** `ordering` on the IR `load` and `store`, null for a plain access,
+  shares the `MemoryOrder` type in `types.zig` so the AST and IR do not depend on
+  each other.
+- **Found while testing:** an atomic store to a local that never escapes is
+  removed by the optimizer. That is correct for a local, but it means a test must
+  use an observable location, a global, to see the instruction.
+- **Gates:** fmt clean; `zig build test` passes, including parser tests for E0523
+  and E0524/E0525 and a `types.zig` test for the order names; integration 392/0
+  in Debug and ReleaseSafe (ten `atomic_*` error cases, two positive cases, IR
+  checks, and the x86_64 `xchg` check); docs checks pass (171 codes). A mutation of
+  an expected code in a parser test was caught and restored.
