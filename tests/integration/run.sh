@@ -836,6 +836,15 @@ else
     bad "emit-llvm" "$(cat "$TMP/emit-llvm.stderr")"
 fi
 
+# `*volatile T` must reach LLVM as volatile accesses, or the optimizer may remove them.
+volatile_ll="$TMP/volatile_pointer.ll"
+if "$KYNC" emit-llvm "$ROOT/tests/integration/cases/volatile_pointer.kyn" -o "$volatile_ll" >/dev/null 2>"$TMP/volatile-llvm.stderr" \
+    && grep -q "load volatile i32" "$volatile_ll" && grep -q "store volatile i32" "$volatile_ll"; then
+    ok "volatile pointer lowers to volatile load and store"
+else
+    bad "volatile pointer lowers to volatile load and store" "$(cat "$TMP/volatile-llvm.stderr")"
+fi
+
 obj_file="$TMP/hello.o"
 if "$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" -o "$obj_file" >/dev/null 2>"$TMP/emit-obj.stderr" \
     && [ -s "$obj_file" ]; then

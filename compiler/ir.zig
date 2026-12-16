@@ -275,11 +275,15 @@ pub const Inst = union(enum) {
         dst: u32,
         ptr: Value,
         ty: *Type,
+        /// A load through `*volatile T`: it must stay an access the optimizer cannot remove or merge.
+        is_volatile: bool = false,
     },
     store: struct {
         ptr: Value,
         value: Value,
         ty: *Type,
+        /// A store through `*volatile T`; see `load.is_volatile`.
+        is_volatile: bool = false,
     },
     br: struct {
         target: u32,

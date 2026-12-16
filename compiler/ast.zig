@@ -174,6 +174,9 @@ pub const TypeExpr = struct {
         pub const Pointer = struct {
             elem: *TypeExpr,
             is_const: bool,
+            /// `*volatile T`: every access through the pointer is an observable
+            /// access that the optimizer must keep (MMIO, signal-visible state).
+            is_volatile: bool = false,
         };
 
         pub const Array = struct {

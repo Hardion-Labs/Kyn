@@ -1139,6 +1139,32 @@ let values: [3]i32 = [1, 2, 3];
   partial or field-wise unless the value is itself an aggregate literal being
   stored field by field.
 
+### 5.11 Volatile pointers
+
+`*volatile T` is a pointer whose every access is an observable access: a read
+or a write through it is emitted as a `volatile` LLVM load or store, which the
+optimizer may not remove, merge, reorder with another volatile access, or
+re-read after a store. It is the form for memory-mapped registers.
+
+- `volatile` qualifies the pointee and may be combined with `const`, in either
+  order: `*volatile T`, `*const volatile T`, `*volatile const T`. A qualifier
+  may appear once; a repeated one is `E0497`.
+- A qualifier is part of the pointer type. `*T` does not convert implicitly to
+  `*volatile T`, nor back. An explicit cast (`p as *volatile T`) adds or drops
+  the qualifier, as it does for `const`; a cast that drops `volatile` is the
+  programmer's decision and then the accesses are no longer volatile.
+- The accesses that are volatile are `*p` as a value, `*p = v`, and the
+  compound forms `*p op= v`. An assignment through a volatile pointer does not
+  read the location back for its value: the value of the assignment is the value
+  stored.
+- Volatile is not atomicity or ordering. It does not make a sequence of
+  accesses atomic and does not order them against other memory.
+
+Not yet volatile-lowered: member and index access through a volatile pointer
+(`p->field`, `p[i]`) and aggregate assignment through one. Those accesses are
+ordinary accesses today and must not be used for device registers until they
+are. They are the next step of the volatile work.
+
 ## 6. Entry point and process behavior
 
 The native entry point is:

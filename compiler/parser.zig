@@ -593,12 +593,24 @@ pub const Parser = struct {
         }
         if (tok.kind == .star) {
             _ = self.advance();
-            const is_const = self.match(.kw_const);
+            var is_const = false;
+            var is_volatile = false;
+            while (true) {
+                if (self.check(.kw_const)) {
+                    const qualifier = self.advance();
+                    if (is_const) try self.reporter.err("E0497", qualifier.span, "duplicate 'const' qualifier on a pointer type", .{});
+                    is_const = true;
+                } else if (self.check(.kw_volatile)) {
+                    const qualifier = self.advance();
+                    if (is_volatile) try self.reporter.err("E0497", qualifier.span, "duplicate 'volatile' qualifier on a pointer type", .{});
+                    is_volatile = true;
+                } else break;
+            }
             const elem = (try self.parseType()) orelse return null;
             const expr = try self.allocator.create(ast.TypeExpr);
             expr.* = .{
                 .span = Span.join(tok.span, elem.span),
-                .kind = .{ .pointer = .{ .elem = elem, .is_const = is_const } },
+                .kind = .{ .pointer = .{ .elem = elem, .is_const = is_const, .is_volatile = is_volatile } },
             };
             return expr;
         }

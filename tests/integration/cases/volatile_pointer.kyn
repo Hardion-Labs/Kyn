@@ -1,0 +1,12 @@
+// A `*volatile T` pointer keeps every access as an observable access. The
+// write, the compound assignment and the read below are each a real access to
+// `reg`, and the read sees the value the last access left behind.
+//
+// Expected exit is 7: write 5, add 2 through `*p += 2`, read back 7.
+fn main() i32 {
+    var reg: i32 = 0;
+    let p: *volatile i32 = &reg as *volatile i32;
+    *p = 5;
+    *p += 2;
+    return *p;
+}

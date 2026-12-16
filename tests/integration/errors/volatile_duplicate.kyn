@@ -1,0 +1,7 @@
+// A pointer type repeats a qualifier: `*volatile volatile i32` is rejected
+// rather than silently treated as `*volatile i32`.
+fn main() i32 {
+    var value: i32 = 0;
+    let p: *volatile volatile i32 = &value as *volatile i32;
+    return 0;
+}
