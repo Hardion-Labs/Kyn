@@ -1160,10 +1160,17 @@ re-read after a store. It is the form for memory-mapped registers.
 - Volatile is not atomicity or ordering. It does not make a sequence of
   accesses atomic and does not order them against other memory.
 
-Not yet volatile-lowered: member and index access through a volatile pointer
-(`p->field`, `p[i]`) and aggregate assignment through one. Those accesses are
-ordinary accesses today and must not be used for device registers until they
-are. They are the next step of the volatile work.
+The volatility of a member or element follows the location it names: `p->f`,
+`(*p).f`, `(*a)[i]` and a bitfield member are volatile when the pointer they go
+through is. Reads and writes of the bitfield unit that holds the member are
+volatile too.
+
+Not yet volatile-lowered, and not safe for device registers:
+
+- Aggregate assignment through a volatile pointer (`*p = s` for a struct or an
+  array value). Its stores and its read-back are ordinary accesses.
+- Slices. A slice does not carry volatility, so accesses through a slice made
+  from a volatile array are ordinary accesses.
 
 ## 6. Entry point and process behavior
 
