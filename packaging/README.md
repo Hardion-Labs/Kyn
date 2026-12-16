@@ -21,7 +21,7 @@ via `ZIG=/path/to/zig`). No network access is needed; no downloads happen.
 
 ```sh
 packaging/make-dist.sh                 # version from build.zig.zon
-ZIG=/path/to/zig packaging/make-dist.sh 0.1.0-alpha.3
+ZIG=/path/to/zig packaging/make-dist.sh 0.1.0-alpha.6
 ```
 
 Artifacts land in `dist/` (git-ignored):

@@ -231,9 +231,9 @@ fn buildTarget(
     for (target.include_dirs.items) |dir| hasher.update(dir);
     for (target.libs.items) |lib| hasher.update(lib);
     for (target.lib_dirs.items) |dir| hasher.update(dir);
-    hasher.update(kync);
-    hasher.update(opts.cc);
-    hasher.update(opts.zig);
+    try hashTool(arena, io, &hasher, kync);
+    try hashTool(arena, io, &hasher, opts.cc);
+    try hashTool(arena, io, &hasher, opts.zig);
     var digest: [32]u8 = undefined;
     hasher.final(&digest);
     const digest_hex = std.fmt.bytesToHex(digest, .lower);
@@ -390,6 +390,25 @@ fn outputPath(
     };
 }
 
+/// Hashes a tool so that replacing its binary invalidates the cache. A bare
+/// name (found through PATH) has no file to read here, so its name is the best
+/// identity available and is recorded as such.
+fn hashTool(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    hasher: *std.crypto.hash.sha2.Sha256,
+    tool: []const u8,
+) !void {
+    hasher.update("Tool\x00");
+    hasher.update(tool);
+    if (std.fs.path.dirname(tool) == null) return;
+    const data = std.Io.Dir.cwd().readFileAlloc(io, tool, arena, .limited(256 * 1024 * 1024)) catch |err| {
+        std.debug.print("kyn-build: cannot read tool '{s}': {s}\n", .{ tool, @errorName(err) });
+        return error.FileNotFound;
+    };
+    hasher.update(data);
+}
+
 fn hashFile(
     arena: std.mem.Allocator,
     io: std.Io,
@@ -466,6 +485,14 @@ fn hashCIncludes(
         const resolved = try resolveInclude(arena, io, project_dir, path, include, search_dirs);
         if (visited.contains(resolved)) continue;
         try visited.put(resolved, {});
+        if (!fileExists(io, resolved)) {
+            // A missing include is the compiler's diagnostic to report. It may sit
+            // in a branch the preprocessor never takes (`#if 0`), so the build must
+            // not fail here. The miss is recorded in the digest instead.
+            hasher.update("CMissingInclude\x00");
+            hasher.update(include);
+            continue;
+        }
         hasher.update("CInclude\x00");
         hasher.update(resolved);
         try hashFile(arena, io, hasher, ".", resolved);

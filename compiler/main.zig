@@ -115,10 +115,14 @@ pub fn main(init: std.process.Init) !u8 {
     var stdout_buffer: [4096]u8 = undefined;
     var stdout: std.Io.File.Writer = .initStreaming(.stdout(), io, &stdout_buffer);
     const out = &stdout.interface;
+    // Errors and usage failures go to stderr so `kync ... > file` and pipes stay clean.
+    var stderr_buffer: [4096]u8 = undefined;
+    var stderr: std.Io.File.Writer = .initStreaming(.stderr(), io, &stderr_buffer);
+    const errout = &stderr.interface;
 
     const parsed = parseArgs(arena, args) catch |err| {
-        try out.print("kyn: {s}\n\n{s}", .{ @errorName(err), usage_text });
-        try out.flush();
+        try errout.print("kyn: {s}\n\n{s}", .{ @errorName(err), usage_text });
+        try errout.flush();
         return 2;
     } orelse {
         try out.writeAll(usage_text);
@@ -140,14 +144,14 @@ pub fn main(init: std.process.Init) !u8 {
         .failure => |message| {
             // The message names the offending argument; the usage text follows so
             // the user can see what was expected without a second invocation.
-            try out.print("kyn: {s}\n\n{s}", .{ message, usage_text });
-            try out.flush();
+            try errout.print("kyn: {s}\n\n{s}", .{ message, usage_text });
+            try errout.flush();
             return 2;
         },
     };
     if (opts.file == null) {
-        try out.print("kyn: no source file given\n\n{s}", .{usage_text});
-        try out.flush();
+        try errout.print("kyn: no source file given\n\n{s}", .{usage_text});
+        try errout.flush();
         return 2;
     }
 
@@ -218,8 +222,8 @@ pub fn main(init: std.process.Init) !u8 {
     var program: ?*ast.Program = null;
 
     const result = driver.compile(arena, io, path, opts.profile, target, &src, &reporter, &program) catch |err| {
-        try out.print("kyn: internal compiler error: {s}\n", .{@errorName(err)});
-        try out.flush();
+        try errout.print("kyn: internal compiler error: {s}\n", .{@errorName(err)});
+        try errout.flush();
         return 70;
     };
     if (result == null) return 1;
@@ -254,8 +258,8 @@ pub fn main(init: std.process.Init) !u8 {
         try std.fmt.allocPrint(arena, "{s}.ll", .{stem});
 
     std.Io.Dir.cwd().writeFile(io, .{ .sub_path = ll_target, .data = result.?.ll }) catch |err| {
-        try out.print("kyn: cannot write '{s}': {s}\n", .{ ll_target, @errorName(err) });
-        try out.flush();
+        try errout.print("kyn: cannot write '{s}': {s}\n", .{ ll_target, @errorName(err) });
+        try errout.flush();
         return 2;
     };
 
@@ -297,8 +301,8 @@ pub fn main(init: std.process.Init) !u8 {
             try clang_args.appendSlice(arena, opts.profile.optimizationFlags());
             try clang_args.append(arena, "-fno-strict-aliasing");
             const tool = try driver.runTool(arena, io, opts.cc, clang_args.items);
-            if (!tool.ok) return 3;
             if (!opts.keep_ir) std.Io.Dir.cwd().deleteFile(io, ll_target) catch {};
+            if (!tool.ok) return 3;
             if (opts.command == .build) {
                 try out.print("built {s}\n", .{exe_path});
                 try out.flush();
