@@ -628,3 +628,15 @@ not run.
   `(*q)[1]` is the working form. Not changed in this cycle.
 - **Gates:** fmt clean; `zig build test` passes; integration 377/0 Debug and
   377/0 ReleaseSafe (`volatile_members` case, exit 21, and an IR check in `run.sh`).
+
+## Volatile: reject the two forms that cannot be lowered yet
+
+- **Decision:** aggregate assignment through a volatile pointer (`E0498`) and
+  slicing a volatile array (`E0499`) are compile errors instead of ordinary
+  accesses. The alternative, lowering both, needs element-wise volatile stores and
+  a qualified slice type; that is a larger change, recorded as the next step.
+- **Mechanism:** `isVolatileLocation` in `sema.zig` applies the same rule as the
+  backend's `isVolatileAccess`, so the checker and the lowering cannot disagree.
+- **Gates:** fmt clean; `zig build test` passes; integration 379/0 in Debug and
+  379/0 in ReleaseSafe (`volatile_aggregate_assign` E0498 and `volatile_slice` E0499
+  added to `errors/`); docs checks pass (166 codes).

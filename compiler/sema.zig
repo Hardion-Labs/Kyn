@@ -94,6 +94,12 @@ const CleanupKind = enum {
 pub const outcome_ok_tag: i128 = 0;
 pub const outcome_err_tag: i128 = 1;
 
+/// True when `ty` is a pointer whose pointee is volatile-qualified.
+fn isVolatilePointerType(ty: ?*types.Type) bool {
+    const t = ty orelse return false;
+    return t.* == .pointer and t.pointer.is_volatile;
+}
+
 pub const Sema = struct {
     allocator: std.mem.Allocator,
     reporter: *diagnostics.Reporter,
@@ -1946,6 +1952,18 @@ pub const Sema = struct {
         return true;
     }
 
+    /// True when the location `expr` names is reached through a `*volatile T`
+    /// (a deref of one, or a field or element of such a location). The backend
+    /// keeps every access to such a location volatile; this is the same rule.
+    fn isVolatileLocation(self: *const Sema, expr: *ast.Expr) bool {
+        return switch (expr.kind) {
+            .unary => |unary| unary.op == .dereference and isVolatilePointerType(unary.operand.ty),
+            .field => |field| if (field.through_pointer) isVolatilePointerType(field.base.ty) else self.isVolatileLocation(field.base),
+            .index => |index| if (index.base.ty) |base_ty| (if (base_ty.* == .pointer) base_ty.pointer.is_volatile else self.isVolatileLocation(index.base)) else false,
+            else => false,
+        };
+    }
+
     fn checkAssign(self: *Sema, expr: *ast.Expr, assign: ast.Expr.Kind.Assign) Error!*Type {
         const target_ty = try self.checkExpr(assign.target, null);
         if (!self.isLvalue(assign.target)) {
@@ -1955,6 +1973,11 @@ pub const Sema = struct {
         }
         if (!self.lvalueMutable(assign.target)) {
             try self.reporter.err("E0442", assign.target.span, "cannot assign to immutable location", .{});
+        }
+        // Aggregate stores are element-wise and not volatile-lowered yet; reject
+        // them rather than let the device access silently become an ordinary one.
+        if (assign.op == .assign and target_ty.isAggregate() and self.isVolatileLocation(assign.target)) {
+            try self.reporter.err("E0498", assign.target.span, "assigning an aggregate through a volatile pointer is not supported yet; assign its scalar fields instead", .{});
         }
         const value_ty = try self.checkExpr(assign.value, target_ty);
 
@@ -2446,6 +2469,11 @@ pub const Sema = struct {
         expected: ?*Type,
     ) Error!*Type {
         const base_ty = try self.checkExpr(slice_expr.base, null);
+        // A slice does not carry volatility, so a slice of a volatile array would
+        // make its accesses ordinary. Reject it until slices can carry the qualifier.
+        if (self.isVolatileLocation(slice_expr.base) or (base_ty.* == .pointer and base_ty.pointer.is_volatile)) {
+            try self.reporter.err("E0499", slice_expr.base.span, "slicing a volatile array is not supported yet; access its elements through the pointer", .{});
+        }
         if (slice_expr.start) |start_expr| {
             const start_ty = try self.checkExpr(start_expr, null);
             if (!self.isIntegerType(start_ty) and start_ty.* != .comptime_int) {

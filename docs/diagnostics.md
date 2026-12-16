@@ -166,6 +166,8 @@ unsupported construct or an internal compiler invariant violation.
 | `E0495` | a `match` has no wildcard arm, so it is not exhaustive; or more than one wildcard |
 | `E0496` | a `match` arm can never run: it follows the wildcard, or it repeats a value already matched |
 | `E0497` | a pointer type repeats a qualifier, such as `*volatile volatile i32` or `*const const i32` |
+| `E0498` | an aggregate is assigned through a `*volatile T` pointer, which is not volatile-lowered yet |
+| `E0499` | a volatile array is sliced, which would make its accesses ordinary; a slice does not carry volatility |
 | `E0507` | a tagged union's variant declares an explicit discriminant, which is assigned automatically |
 | `E0508` | a tagged union's payload has no known size or a layout the emitted type cannot mirror |
 | `E0509` | a variant construction passes the wrong number of arguments, or a payload of the wrong type |
