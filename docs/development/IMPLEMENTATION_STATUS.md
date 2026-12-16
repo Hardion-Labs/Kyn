@@ -15,7 +15,7 @@ wins; reconcile immediately. The long-form engineering record stays in
 
 | Item | Status | Evidence |
 | --- | --- | --- |
-| Source manager, lexer, tokens, diagnostics with stable codes | `[DONE]` | `compiler/source.zig`, `lexer.zig`, `diagnostics.zig`; 163 documented codes checked in CI |
+| Source manager, lexer, tokens, diagnostics with stable codes | `[DONE]` | `compiler/source.zig`, `lexer.zig`, `diagnostics.zig`; 164 documented codes checked in CI |
 | Recursive-descent parser, AST, spans, recovery | `[DONE]` | `parser.zig`, `ast.zig`; parser unit tests |
 | Name resolution, modules, relative imports, aliases, `private` | `[DONE]` | `sema.zig`; `modules/`, `module_*` fixtures |
 | Type system: primitives, widths `uN`/`iN`, pointers, slices, arrays | `[DONE]` | `types.zig`; `structs`, `arrays`, `const_slices` fixtures |
@@ -70,6 +70,7 @@ wins; reconcile immediately. The long-form engineering record stays in
 | HAL / BSP | `[MISSING]` |
 | Device definitions, memory maps, linker-script generator | `[MISSING]` |
 | Freestanding x86_64 executables | `[PARTIAL]` — `kync build --target x86_64-unknown-none` links a `_start` with `-nostdlib -static` and runs it on a Linux host (§79); `--entry`, `--link-script`. No inline asm, intrinsics, volatile/atomics, interrupt ABI, `kyn-build` support, QEMU run |
+| `*volatile T` pointers: reads, writes and compound assignment through `*p` | `[PARTIAL]` — qualifier in the type (`E0497` for repeats), volatile `load`/`store` in LLVM IR, `volatile_pointer` case and IR check in `run.sh`; member and index access and aggregate assignment through a volatile pointer are not yet volatile-lowered (language reference §5.11) |
 | RTOS integration | `[BLOCKED]` — needs bare-metal first |
 | Debugging integration for embedded | `[MISSING]` |
 

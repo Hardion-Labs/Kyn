@@ -594,3 +594,21 @@ not run.
   `build` (compile and link in one step) of a freestanding program sometimes
   prints `warning: overriding the module target triple`. The object path does
   not. The output is correct; the warning is the shim's.
+
+## Volatile pointers, slice 1 (`*volatile T`)
+
+- **Scope:** `volatile` is a reserved keyword and a pointer qualifier. Reads
+  and writes through `*p`, including compound assignment, lower to LLVM
+  `load volatile` and `store volatile`. A volatile assignment does not read the
+  location back.
+- **Not in this slice:** member and index access through a volatile pointer,
+  aggregate assignment through one, atomics, ordering. Documented in
+  `docs/language-reference.md` §5.11 and marked `[PARTIAL]` in
+  `IMPLEMENTATION_STATUS.md`.
+- **Decision:** the qualifier is part of the pointer type and follows the same
+  rules as `const`: no implicit conversion either way, explicit casts may add or
+  drop it.
+- **Gates:** `zig fmt --check` clean; `zig build test` passes, including the new
+  `types.zig` test; `zig build integration` 375 passed, 0 failed (Debug).
+- **Reserved word:** no test, example or std source used `volatile` as an
+  identifier (checked before reserving it).

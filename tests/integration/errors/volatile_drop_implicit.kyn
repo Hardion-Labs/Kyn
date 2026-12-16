@@ -1,0 +1,8 @@
+// A plain pointer does not convert implicitly to a volatile one, and a
+// volatile pointer does not convert implicitly to a plain one: the qualifier
+// must be written with an explicit cast, as for `const`.
+fn main() i32 {
+    var value: i32 = 0;
+    let p: *volatile i32 = &value;
+    return 0;
+}

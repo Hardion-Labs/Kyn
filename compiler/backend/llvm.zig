@@ -448,8 +448,9 @@ pub const Lowering = struct {
     /// A store to a location that may be a bitfield. `bitfield` is the reference
     /// the `field_ptr` carried, so this is the only place that has to know a
     /// write merges bits rather than overwriting storage.
-    fn emitFieldStore(self: *Lowering, ptr: ir.Value, value: ir.Value, ty: *types.Type, bitfield: ?ir.BitfieldRef) Error!void {
-        const ref = bitfield orelse return self.emitValueStore(.{ .ptr = ptr, .value = value, .ty = ty });
+    fn emitFieldStore(self: *Lowering, ptr: ir.Value, value: ir.Value, ty: *types.Type, bitfield: ?ir.BitfieldRef, is_volatile: bool) Error!void {
+        // A bitfield unit is never a volatile deref target, so only the plain store carries the flag.
+        const ref = bitfield orelse return self.emitValueStore(.{ .ptr = ptr, .value = value, .ty = ty, .is_volatile = is_volatile });
         const unit = ref.unit;
         const current = try self.reg(unit);
         try self.emit(.{ .load = .{ .dst = current, .ptr = ptr, .ty = unit } });
@@ -475,15 +476,15 @@ pub const Lowering = struct {
         try self.emit(.{ .store = .{ .ptr = ptr, .value = .{ .reg = merged }, .ty = unit } });
     }
 
-    fn emitValueStore(self: *Lowering, args: struct { ptr: ir.Value, value: ir.Value, ty: *types.Type }) Error!void {
+    fn emitValueStore(self: *Lowering, args: struct { ptr: ir.Value, value: ir.Value, ty: *types.Type, is_volatile: bool = false }) Error!void {
         if (args.ty.* != .bool) {
-            try self.emit(.{ .store = .{ .ptr = args.ptr, .value = args.value, .ty = args.ty } });
+            try self.emit(.{ .store = .{ .ptr = args.ptr, .value = args.value, .ty = args.ty, .is_volatile = args.is_volatile } });
             return;
         }
         const i8_ty = try self.simpleType(.{ .int = .{ .bits = 8, .signed = false } });
         const dst = try self.reg(i8_ty);
         try self.emit(.{ .cast = .{ .dst = dst, .kind = .bool_to_int, .from = args.ty, .to = i8_ty, .value = args.value } });
-        try self.emit(.{ .store = .{ .ptr = args.ptr, .value = .{ .reg = dst }, .ty = i8_ty } });
+        try self.emit(.{ .store = .{ .ptr = args.ptr, .value = .{ .reg = dst }, .ty = i8_ty, .is_volatile = args.is_volatile } });
     }
 
     fn emit(self: *Lowering, inst: ir.Inst) Error!void {
@@ -1686,7 +1687,7 @@ pub const Lowering = struct {
                 if (unary.operand.ty) |pointer_ty| try self.emitNullCheck(pointer_ty, ptr);
                 const ty = expr.ty orelse return .none;
                 const dst = try self.reg(ty);
-                try self.emit(.{ .load = .{ .dst = dst, .ptr = ptr, .ty = ty } });
+                try self.emit(.{ .load = .{ .dst = dst, .ptr = ptr, .ty = ty, .is_volatile = isVolatilePointer(unary.operand.ty) } });
                 return .{ .reg = dst };
             },
             else => {},
@@ -1865,26 +1866,41 @@ pub const Lowering = struct {
         return .{ .reg = result };
     }
 
+    /// True for `*p` where `p` is a `*volatile T`: the access must be kept.
+    fn isVolatileDeref(expr: *ast.Expr) bool {
+        return switch (expr.kind) {
+            .unary => |unary| unary.op == .dereference and isVolatilePointer(unary.operand.ty),
+            else => false,
+        };
+    }
+
     fn lowerAssign(self: *Lowering, expr: *ast.Expr, assign: ast.Expr.Kind.Assign) Error!ir.Value {
         _ = expr;
         const target_ty = assign.target.ty orelse return .none;
         const ptr = try self.lowerLvalue(assign.target);
         const bitfield = self.pendingBitfieldRef();
+        const volatile_target = isVolatileDeref(assign.target);
 
         if (assign.op == .assign) {
+            var stored: ir.Value = .none;
             if (target_ty.isAggregate() and isAggregateInitializer(assign.value)) {
                 try self.lowerAggregateInto(ptr, target_ty, assign.value);
             } else {
                 const value = try self.lowerExpr(assign.value);
-                try self.emitFieldStore(ptr, value, target_ty, bitfield);
+                try self.emitFieldStore(ptr, value, target_ty, bitfield, volatile_target);
+                stored = value;
             }
+            // The store is the whole access to a volatile location: reading it back
+            // would be a second, observable device access. The assignment's value is
+            // the value that was stored.
+            if (volatile_target and !target_ty.isAggregate()) return stored;
             const dst = try self.reg(target_ty);
             try self.emit(.{ .load = .{ .dst = dst, .ptr = ptr, .ty = target_ty } });
             return .{ .reg = dst };
         }
 
         const current = try self.reg(target_ty);
-        try self.emit(.{ .load = .{ .dst = current, .ptr = ptr, .ty = target_ty } });
+        try self.emit(.{ .load = .{ .dst = current, .ptr = ptr, .ty = target_ty, .is_volatile = volatile_target } });
         const rhs = try self.lowerExpr(assign.value);
         const rhs_ty = assign.value.ty orelse return .none;
         const op: ir.BinaryOp = switch (assign.op) {
@@ -1906,7 +1922,7 @@ pub const Lowering = struct {
             try self.emitShiftBoundsCheck(target_ty, rhs, rhs_ty);
         }
         const result = try self.lowerCheckedBinary(op, .{ .reg = current }, target_ty, rhs, rhs_ty, target_ty);
-        try self.emitValueStore(.{ .ptr = ptr, .value = result, .ty = target_ty });
+        try self.emitValueStore(.{ .ptr = ptr, .value = result, .ty = target_ty, .is_volatile = volatile_target });
         return result;
     }
 
@@ -2856,7 +2872,7 @@ pub const Lowering = struct {
                         try self.lowerAggregateInto(.{ .reg = dst }, member_ty, field.value);
                     } else {
                         const value = try self.lowerExpr(field.value);
-                        try self.emitFieldStore(.{ .reg = dst }, value, member_ty, ref);
+                        try self.emitFieldStore(.{ .reg = dst }, value, member_ty, ref, false);
                     }
                 }
             },
@@ -3041,6 +3057,17 @@ fn findFunction(module: *ir.Module, name: []const u8) ?*ir.Function {
         if (std.mem.eql(u8, function.name, name)) return function;
     }
     return null;
+}
+
+/// The LLVM keyword for a volatile access, with its trailing space, or "".
+fn volatileWord(is_volatile: bool) []const u8 {
+    return if (is_volatile) "volatile " else "";
+}
+
+/// True when `ty` is a pointer whose pointee is volatile-qualified.
+fn isVolatilePointer(ty: ?*types.Type) bool {
+    const t = ty orelse return false;
+    return t.* == .pointer and t.pointer.is_volatile;
 }
 
 fn isAggregateInitializer(expr: *ast.Expr) bool {
@@ -3738,13 +3765,13 @@ pub const Emitter = struct {
                 try writer.writeByte('\n');
             },
             .load => |load| {
-                try writer.print("  %t{d} = load {s}, ptr ", .{ load.dst, try self.typeString(load.ty) });
+                try writer.print("  %t{d} = load {s}{s}, ptr ", .{ load.dst, volatileWord(load.is_volatile), try self.typeString(load.ty) });
                 try self.emitValue(writer, load.ptr, null);
                 if (isAbiTransport(load.ty)) try writer.print(", align {d}", .{abiTransportAlignment(load.ty)});
                 try writer.writeByte('\n');
             },
             .store => |store| {
-                try writer.print("  store {s} ", .{try self.typeString(store.ty)});
+                try writer.print("  store {s}{s} ", .{ volatileWord(store.is_volatile), try self.typeString(store.ty) });
                 try self.emitValue(writer, store.value, store.ty);
                 try writer.writeAll(", ptr ");
                 try self.emitValue(writer, store.ptr, null);

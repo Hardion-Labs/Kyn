@@ -183,8 +183,9 @@ Enums use their declared integer backing type as their representation.
 
 ## 5. Concurrency and atomics
 
-v0.1 has no threads, atomics, memory-ordering annotations or `volatile`
-syntax. Programs that call into platform threading APIs do so through
+v0.1 has no threads, atomics or memory-ordering annotations. Volatile access
+exists only through `*volatile T` pointers (§5.11 of the language reference),
+which is not a synchronization primitive. Programs that call into platform threading APIs do so through
 `extern` declarations and are responsible for synchronization. The compiler
 does not reorder source-level loads and stores beyond what LLVM's optimizer is
 allowed to do for the generated IR.

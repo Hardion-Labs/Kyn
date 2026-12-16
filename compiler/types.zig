@@ -95,6 +95,7 @@ pub const IntInfo = struct {
 pub const PointerInfo = struct {
     elem: *Type,
     is_const: bool,
+    is_volatile: bool = false,
 };
 
 pub const ArrayInfo = struct {
@@ -370,7 +371,7 @@ pub const Type = union(enum) {
                 else => false,
             },
             .pointer => |ap| switch (b.*) {
-                .pointer => |bp| ap.is_const == bp.is_const and eql(ap.elem, bp.elem),
+                .pointer => |bp| ap.is_const == bp.is_const and ap.is_volatile == bp.is_volatile and eql(ap.elem, bp.elem),
                 else => false,
             },
             .fn_ptr => |af| switch (b.*) {
@@ -421,8 +422,9 @@ pub const Type = union(enum) {
                 @tagName(pair.first),
                 @tagName(pair.second),
             }) catch "<ABI pair>",
-            .pointer => |p| std.fmt.bufPrint(buffer, "*{s}{s}", .{
+            .pointer => |p| std.fmt.bufPrint(buffer, "*{s}{s}{s}", .{
                 if (p.is_const) "const " else "",
+                if (p.is_volatile) "volatile " else "",
                 p.elem.displayName(buffer[@min(buffer.len, 8)..]),
             }) catch "*?",
             .array => |a| std.fmt.bufPrint(buffer, "[{d}]?", .{a.len}) catch "[?]",
@@ -481,6 +483,7 @@ fn structuralHashInto(hasher: *std.hash.Wyhash, ty: *const Type) void {
         .float => |bits| hashInt(hasher, bits),
         .pointer => |info| {
             hashBool(hasher, info.is_const);
+            hashBool(hasher, info.is_volatile);
             structuralHashInto(hasher, info.elem);
         },
         .array => |info| {
@@ -553,8 +556,13 @@ pub fn fnInfoEql(a: *const FnInfo, b: *const FnInfo) bool {
 
 /// Allocates and interns nothing: callers create types through these helpers.
 pub fn makePointer(allocator: std.mem.Allocator, elem: *Type, is_const: bool) !*Type {
+    return makePointerQ(allocator, elem, is_const, false);
+}
+
+/// A pointer with its qualifiers; `makePointer` is the unqualified-volatile form.
+pub fn makePointerQ(allocator: std.mem.Allocator, elem: *Type, is_const: bool, is_volatile: bool) !*Type {
     const ty = try allocator.create(Type);
-    ty.* = .{ .pointer = .{ .elem = elem, .is_const = is_const } };
+    ty.* = .{ .pointer = .{ .elem = elem, .is_const = is_const, .is_volatile = is_volatile } };
     return ty;
 }
 
@@ -800,4 +808,23 @@ test "structuralHash agrees with Type.eql for freshly allocated types" {
     failing.fn_type.throws = p.i32;
     try std.testing.expect(!fnInfoEql(plain.fn_type, failing.fn_type));
     try std.testing.expect(structuralHash(plain) != structuralHash(failing));
+}
+
+test "volatile pointers are distinct types from plain pointers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const elem = try allocator.create(Type);
+    elem.* = .void;
+    const plain = try makePointer(allocator, elem, false);
+    const volatile_ptr = try makePointerQ(allocator, elem, false, true);
+    const const_volatile = try makePointerQ(allocator, elem, true, true);
+
+    // A qualifier is part of the type: it neither converts silently nor hashes alike.
+    try std.testing.expect(!Type.eql(plain, volatile_ptr));
+    try std.testing.expect(!Type.eql(volatile_ptr, const_volatile));
+    try std.testing.expect(structuralHash(plain) != structuralHash(volatile_ptr));
+    // Equal qualifiers stay equal, and `makePointer` is the unqualified form.
+    try std.testing.expect(Type.eql(volatile_ptr, try makePointerQ(allocator, elem, false, true)));
+    try std.testing.expect(Type.eql(plain, try makePointerQ(allocator, elem, false, false)));
 }

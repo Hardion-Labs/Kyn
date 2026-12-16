@@ -1516,7 +1516,7 @@ pub const Sema = struct {
             },
             .pointer => |p| blk: {
                 const elem = try self.resolveType(p.elem);
-                break :blk try types.makePointer(self.allocator, elem, p.is_const);
+                break :blk try types.makePointerQ(self.allocator, elem, p.is_const, p.is_volatile);
             },
             .slice => |s| blk: {
                 const elem = try self.resolveType(s.elem);
@@ -3010,10 +3010,11 @@ pub const Sema = struct {
             .abi_f64_v2f32 => "<internal ABI pair>",
             .abi_v2f32_f64 => "<internal ABI pair>",
             .abi_pair => "<internal ABI pair>",
-            .pointer => |p| std.fmt.allocPrint(self.allocator, "*{s}{s}", .{
+            .pointer => |p| std.fmt.allocPrint(self.allocator, "*{s}{s}{s}", .{
                 if (p.is_const) "const " else "",
+                if (p.is_volatile) "volatile " else "",
                 self.typeName(p.elem),
-            }) catch (if (p.is_const) "*const ?" else "*?"),
+            }) catch (if (p.is_const) "*const ?" else if (p.is_volatile) "*volatile ?" else "*?"),
             .array => |a| std.fmt.allocPrint(self.allocator, "[{d}]{s}", .{
                 a.len,
                 self.typeName(a.elem),
