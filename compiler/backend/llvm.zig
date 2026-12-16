@@ -1585,6 +1585,8 @@ pub const Lowering = struct {
             else
                 try self.lowerCall(expr, call),
             .va_arg => |va_arg| try self.lowerVaArg(expr, va_arg),
+            .atomic_load => |atomic| try self.lowerAtomicLoad(expr, atomic),
+            .atomic_store => |atomic| try self.lowerAtomicStore(atomic),
             .try_expr => |try_expr| try self.lowerTry(expr, try_expr),
             .catch_expr => |catch_expr| try self.lowerCatch(expr, catch_expr),
             .cast => |cast| try self.lowerCast(expr, cast),
@@ -1979,6 +1981,25 @@ pub const Lowering = struct {
     /// `va_arg()` is one instruction: the retrieval type is the one the checker
     /// put on the expression, never a default, so a `double` is read as a
     /// `double` and an `i32` as an `i32`.
+    fn lowerAtomicLoad(self: *Lowering, expr: *ast.Expr, atomic: ast.Expr.Kind.AtomicLoad) Error!ir.Value {
+        const ptr = try self.lowerExpr(atomic.ptr);
+        if (atomic.ptr.ty) |pointer_ty| try self.emitNullCheck(pointer_ty, ptr);
+        const ty = expr.ty orelse return .none;
+        const dst = try self.reg(ty);
+        try self.emit(.{ .load = .{ .dst = dst, .ptr = ptr, .ty = ty, .is_volatile = isVolatilePointer(atomic.ptr.ty), .ordering = atomic.order } });
+        return .{ .reg = dst };
+    }
+
+    fn lowerAtomicStore(self: *Lowering, atomic: ast.Expr.Kind.AtomicStore) Error!ir.Value {
+        const ptr = try self.lowerExpr(atomic.ptr);
+        if (atomic.ptr.ty) |pointer_ty| try self.emitNullCheck(pointer_ty, ptr);
+        const pointer_ty = atomic.ptr.ty orelse return .none;
+        if (pointer_ty.* != .pointer) return .none;
+        const value = try self.lowerExpr(atomic.value);
+        try self.emit(.{ .store = .{ .ptr = ptr, .value = value, .ty = pointer_ty.pointer.elem, .is_volatile = isVolatilePointer(atomic.ptr.ty), .ordering = atomic.order } });
+        return .none;
+    }
+
     fn lowerVaArg(self: *Lowering, expr: *ast.Expr, va_arg: ast.Expr.Kind.VaArg) Error!ir.Value {
         _ = expr;
         const ty = va_arg.ty orelse return .none;
@@ -3050,6 +3071,29 @@ fn findFunction(module: *ir.Module, name: []const u8) ?*ir.Function {
     return null;
 }
 
+/// The LLVM keyword for an atomic access, with its trailing space, or "".
+fn atomicWord(ordering: ?types.MemoryOrder) []const u8 {
+    return if (ordering != null) "atomic " else "";
+}
+
+/// The LLVM ordering name. LLVM spells Relaxed as `monotonic`.
+fn llvmOrdering(order: types.MemoryOrder) []const u8 {
+    return switch (order) {
+        .relaxed => "monotonic",
+        .acquire => "acquire",
+        .release => "release",
+        .acq_rel => "acq_rel",
+        .seq_cst => "seq_cst",
+    };
+}
+
+/// The natural alignment of an atomic scalar: its size, which LLVM requires for an
+/// atomic access. A pointer is 8 bytes on every 64-bit target the matrix supports.
+fn atomicAlignment(ty: *types.Type) u16 {
+    if (ty.* == .pointer) return 8;
+    return (intBits(ty) orelse 64) / 8;
+}
+
 /// The LLVM keyword for a volatile access, with its trailing space, or "".
 fn volatileWord(is_volatile: bool) []const u8 {
     return if (is_volatile) "volatile " else "";
@@ -3770,17 +3814,21 @@ pub const Emitter = struct {
                 try writer.writeByte('\n');
             },
             .load => |load| {
-                try writer.print("  %t{d} = load {s}{s}, ptr ", .{ load.dst, volatileWord(load.is_volatile), try self.typeString(load.ty) });
+                try writer.print("  %t{d} = load {s}{s}{s}, ptr ", .{ load.dst, atomicWord(load.ordering), volatileWord(load.is_volatile), try self.typeString(load.ty) });
                 try self.emitValue(writer, load.ptr, null);
-                if (isAbiTransport(load.ty)) try writer.print(", align {d}", .{abiTransportAlignment(load.ty)});
+                if (load.ordering) |order| {
+                    try writer.print(" {s}, align {d}", .{ llvmOrdering(order), atomicAlignment(load.ty) });
+                } else if (isAbiTransport(load.ty)) try writer.print(", align {d}", .{abiTransportAlignment(load.ty)});
                 try writer.writeByte('\n');
             },
             .store => |store| {
-                try writer.print("  store {s}{s} ", .{ volatileWord(store.is_volatile), try self.typeString(store.ty) });
+                try writer.print("  store {s}{s}{s} ", .{ atomicWord(store.ordering), volatileWord(store.is_volatile), try self.typeString(store.ty) });
                 try self.emitValue(writer, store.value, store.ty);
                 try writer.writeAll(", ptr ");
                 try self.emitValue(writer, store.ptr, null);
-                if (isAbiTransport(store.ty)) try writer.print(", align {d}", .{abiTransportAlignment(store.ty)});
+                if (store.ordering) |order| {
+                    try writer.print(" {s}, align {d}", .{ llvmOrdering(order), atomicAlignment(store.ty) });
+                } else if (isAbiTransport(store.ty)) try writer.print(", align {d}", .{abiTransportAlignment(store.ty)});
                 try writer.writeByte('\n');
             },
             .br => |branch| {

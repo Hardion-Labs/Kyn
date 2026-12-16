@@ -1,0 +1,6 @@
+fn main() i32 {
+    var x: u32 = 0;
+    let p: *const u32 = &x as *const u32;
+    atomic_store(p, 1, relaxed);
+    return 0;
+}

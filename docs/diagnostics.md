@@ -168,6 +168,11 @@ unsupported construct or an internal compiler invariant violation.
 | `E0497` | a pointer type repeats a qualifier, such as `*volatile volatile i32` or `*const const i32` |
 | `E0498` | an aggregate is assigned through a `*volatile T` pointer, which is not volatile-lowered yet |
 | `E0499` | a volatile array is sliced, which would make its accesses ordinary; a slice does not carry volatility |
+| `E0523` | an atomic access names a memory order other than relaxed, acquire, release, acq_rel or seq_cst |
+| `E0524` | an atomic builtin is called with the wrong number of arguments (`atomic_load` takes 2, `atomic_store` takes 3) |
+| `E0525` | a function is declared with the name of an atomic builtin, which would shadow the builtin's calls |
+| `E0526` | an atomic access names a type it does not support: a pointer to an integer wider than 64 bits, an aggregate, or a non-pointer operand |
+| `E0527` | a memory order is invalid for the operation: a load cannot be release or acq_rel, a store cannot be acquire or acq_rel |
 | `E0507` | a tagged union's variant declares an explicit discriminant, which is assigned automatically |
 | `E0508` | a tagged union's payload has no known size or a layout the emitted type cannot mirror |
 | `E0509` | a variant construction passes the wrong number of arguments, or a payload of the wrong type |

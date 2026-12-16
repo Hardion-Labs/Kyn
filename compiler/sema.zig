@@ -1644,6 +1644,8 @@ pub const Sema = struct {
             .assign => |assign| try self.checkAssign(expr, assign),
             .call => |*call| try self.checkCall(expr, call),
             .va_arg => |*va_arg| try self.checkVaArg(expr, va_arg, expected),
+            .atomic_load => |*atomic| try self.checkAtomicLoad(expr, atomic),
+            .atomic_store => |*atomic| try self.checkAtomicStore(expr, atomic),
             .try_expr => |*try_expr| try self.checkTry(expr, try_expr),
             .catch_expr => |*catch_expr| try self.checkCatch(expr, catch_expr),
             .cast => |cast| try self.checkCast(expr, cast),
@@ -2024,6 +2026,57 @@ pub const Sema = struct {
     /// rule integer literals follow. There is deliberately no default: guessing
     /// `i32` would read a `double` out of the wrong half of the register save
     /// area and produce a plausible wrong number instead of a diagnostic.
+    /// The element type an atomic access names through the pointer type `ptr_ty`,
+    /// or null after a diagnostic. Atomic accesses are defined for integers of at
+    /// most 64 bits and for pointers: the widths that are lock-free on the 64-bit
+    /// targets the matrix supports. A 128-bit or aggregate access is rejected rather
+    /// than silently lowered to a library call.
+    fn atomicElement(self: *Sema, expr: *ast.Expr, ptr_ty: *Type) Error!?*Type {
+        if (ptr_ty.* != .pointer) {
+            try self.reporter.err("E0526", expr.span, "an atomic access needs a pointer, found '{s}'", .{self.typeName(ptr_ty)});
+            return null;
+        }
+        const elem = ptr_ty.pointer.elem;
+        const supported = switch (elem.*) {
+            .int => |info| info.bits <= 64,
+            .pointer => true,
+            else => false,
+        };
+        if (!supported) {
+            try self.reporter.err("E0526", expr.span, "an atomic access needs a pointer to an integer of at most 64 bits or to a pointer; found '{s}'", .{self.typeName(elem)});
+            return null;
+        }
+        return elem;
+    }
+
+    fn checkAtomicLoad(self: *Sema, expr: *ast.Expr, atomic: *ast.Expr.Kind.AtomicLoad) Error!*Type {
+        const ptr_ty = try self.checkExpr(atomic.ptr, null);
+        const elem = (try self.atomicElement(expr, ptr_ty)) orelse return self.prims.invalid;
+        // A load has no store half, so release and acq_rel have nothing to order.
+        if (atomic.order == .release or atomic.order == .acq_rel) {
+            try self.reporter.err("E0527", expr.span, "an atomic load cannot use '{s}' ordering; use relaxed, acquire or seq_cst", .{@tagName(atomic.order)});
+        }
+        return elem;
+    }
+
+    fn checkAtomicStore(self: *Sema, expr: *ast.Expr, atomic: *ast.Expr.Kind.AtomicStore) Error!*Type {
+        const ptr_ty = try self.checkExpr(atomic.ptr, null);
+        const elem = (try self.atomicElement(expr, ptr_ty)) orelse {
+            _ = try self.checkExpr(atomic.value, null);
+            return self.prims.invalid;
+        };
+        if (ptr_ty.pointer.is_const) {
+            try self.reporter.err("E0442", atomic.ptr.span, "cannot store through a pointer to const", .{});
+        }
+        // A store has no load half, so acquire and acq_rel have nothing to order.
+        if (atomic.order == .acquire or atomic.order == .acq_rel) {
+            try self.reporter.err("E0527", expr.span, "an atomic store cannot use '{s}' ordering; use relaxed, release or seq_cst", .{@tagName(atomic.order)});
+        }
+        const value_ty = try self.checkExpr(atomic.value, elem);
+        try self.requireAssignable(elem, atomic.value, value_ty, true);
+        return self.prims.void;
+    }
+
     fn checkVaArg(self: *Sema, expr: *ast.Expr, va_arg: *ast.Expr.Kind.VaArg, expected: ?*Type) Error!*Type {
         // The function that receives `...` is the only one whose frame has a
         // `va_list` to walk, so there is nothing to retrieve anywhere else.

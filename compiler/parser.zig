@@ -5,6 +5,7 @@
 //! synchronization point so that one error does not hide the rest of the file.
 
 const std = @import("std");
+const types = @import("types.zig");
 const source = @import("source.zig");
 const token = @import("token.zig");
 const ast = @import("ast.zig");
@@ -207,6 +208,33 @@ pub const Parser = struct {
         }
     }
 
+    /// `atomic_load(p, order)` and `atomic_store(p, v, order)` are builtins, like
+    /// `va_arg()`: the order is a bare name in the last argument and is read here,
+    /// so no word is reserved. A function cannot take either name, because a call to
+    /// it would be read as the builtin.
+    fn atomicAccess(self: *Parser, callee: *ast.Expr, args: []*ast.Expr) !?ast.Expr.Kind {
+        if (callee.kind != .ident) return null;
+        const name = callee.kind.ident.name;
+        const is_load = std.mem.eql(u8, name, "atomic_load");
+        const is_store = std.mem.eql(u8, name, "atomic_store");
+        if (!is_load and !is_store) return null;
+        const want: usize = if (is_load) 2 else 3;
+        if (args.len != want) {
+            try self.reporter.err("E0524", callee.span, "'{s}' takes {d} arguments", .{ name, want });
+            return null;
+        }
+        const order_expr = args[want - 1];
+        const order: types.MemoryOrder = blk: {
+            if (order_expr.kind != .ident) break :blk null;
+            break :blk types.MemoryOrder.fromName(order_expr.kind.ident.name);
+        } orelse {
+            try self.reporter.err("E0523", order_expr.span, "unknown memory order; expected relaxed, acquire, release, acq_rel or seq_cst", .{});
+            return null;
+        };
+        if (is_load) return .{ .atomic_load = .{ .ptr = args[0], .order = order } };
+        return .{ .atomic_store = .{ .ptr = args[0], .value = args[1], .order = order } };
+    }
+
     fn parseFn(self: *Parser, is_extern: bool, is_export: bool) !?*ast.Decl {
         const start = self.peek().span;
         _ = try self.expect(.kw_fn, "to begin function declaration");
@@ -215,6 +243,9 @@ pub const Parser = struct {
             return null;
         }
         const name_tok = self.advance();
+        if (std.mem.eql(u8, name_tok.lexeme, "atomic_load") or std.mem.eql(u8, name_tok.lexeme, "atomic_store")) {
+            try self.reporter.err("E0525", name_tok.span, "'{s}' is a builtin and cannot be declared as a function", .{name_tok.lexeme});
+        }
 
         var params: std.ArrayList(ast.Param) = .empty;
         var is_variadic = false;
@@ -1199,10 +1230,13 @@ pub const Parser = struct {
                     // Recognising it here keeps `va_arg` an ordinary identifier
                     // everywhere else, so no token is reserved for it.
                     const is_va_arg = expr.kind == .ident and std.mem.eql(u8, expr.kind.ident.name, "va_arg") and args.items.len == 0;
+                    const atomic = if (expr.kind == .ident) try self.atomicAccess(expr, args.items) else null;
                     node.* = .{
                         .span = Span.join(expr.span, self.peek().span),
                         .kind = if (is_va_arg)
                             .{ .va_arg = .{} }
+                        else if (atomic) |access|
+                            access
                         else
                             .{ .call = .{ .callee = expr, .args = try args.toOwnedSlice(self.allocator) } },
                     };
@@ -1758,6 +1792,58 @@ test "parse union and packed declarations" {
     const plain = program.decls[3].kind.struct_decl;
     try testing.expect(!plain.is_union);
     try testing.expect(!plain.is_packed);
+}
+
+test "atomic builtins parse with a memory order and no diagnostics" {
+    var ctx: TestContext = undefined;
+    try ctx.init(
+        \\fn main() i32 {
+        \\    var x: u32 = 0;
+        \\    let p: *u32 = &x;
+        \\    atomic_store(p, 5, release);
+        \\    return atomic_load(p, acquire) as i32;
+        \\}
+    );
+    defer ctx.deinit();
+    _ = try parseTest(ctx.src.text, &ctx);
+    try testing.expect(!ctx.reporter.hasErrors());
+}
+
+test "an unknown memory order is E0523" {
+    var ctx: TestContext = undefined;
+    try ctx.init(
+        \\fn main() i32 {
+        \\    var x: u32 = 0;
+        \\    let p: *u32 = &x;
+        \\    return atomic_load(p, sequential) as i32;
+        \\}
+    );
+    defer ctx.deinit();
+    _ = try parseTest(ctx.src.text, &ctx);
+    try testing.expect(ctx.reporter.hasErrors());
+    try testing.expectEqualStrings("E0523", ctx.reporter.list.items[0].code);
+}
+
+test "an atomic builtin takes exactly its operands: E0524" {
+    var ctx: TestContext = undefined;
+    try ctx.init(
+        \\fn main() i32 {
+        \\    var x: u32 = 0;
+        \\    let p: *u32 = &x;
+        \\    return atomic_load(p) as i32;
+        \\}
+    );
+    defer ctx.deinit();
+    _ = try parseTest(ctx.src.text, &ctx);
+    try testing.expectEqualStrings("E0524", ctx.reporter.list.items[0].code);
+}
+
+test "a function cannot be declared with a builtin atomic name: E0525" {
+    var ctx: TestContext = undefined;
+    try ctx.init("fn atomic_store() i32 { return 0; }");
+    defer ctx.deinit();
+    _ = try parseTest(ctx.src.text, &ctx);
+    try testing.expectEqualStrings("E0525", ctx.reporter.list.items[0].code);
 }
 
 test "a 'packed' that does not modify an aggregate is rejected" {
