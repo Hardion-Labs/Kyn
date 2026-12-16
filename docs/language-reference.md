@@ -1165,12 +1165,14 @@ The volatility of a member or element follows the location it names: `p->f`,
 through is. Reads and writes of the bitfield unit that holds the member are
 volatile too.
 
-Not yet volatile-lowered, and not safe for device registers:
+Two forms are rejected rather than lowered, so that no device access can
+silently become an ordinary one:
 
-- Aggregate assignment through a volatile pointer (`*p = s` for a struct or an
-  array value). Its stores and its read-back are ordinary accesses.
-- Slices. A slice does not carry volatility, so accesses through a slice made
-  from a volatile array are ordinary accesses.
+- Assigning an aggregate (a struct, union or array value) through a volatile
+  pointer, `*p = s`, is `E0498`. Assign its scalar fields through `p->field`.
+- Slicing a volatile array, `(*p)[0..n]` or a slice of a `*volatile [N]T`, is
+  `E0499`. A slice does not carry volatility. Access the elements through the
+  pointer instead.
 
 ## 6. Entry point and process behavior
 
