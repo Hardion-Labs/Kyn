@@ -449,11 +449,10 @@ pub const Lowering = struct {
     /// the `field_ptr` carried, so this is the only place that has to know a
     /// write merges bits rather than overwriting storage.
     fn emitFieldStore(self: *Lowering, ptr: ir.Value, value: ir.Value, ty: *types.Type, bitfield: ?ir.BitfieldRef, is_volatile: bool) Error!void {
-        // A bitfield unit is never a volatile deref target, so only the plain store carries the flag.
         const ref = bitfield orelse return self.emitValueStore(.{ .ptr = ptr, .value = value, .ty = ty, .is_volatile = is_volatile });
         const unit = ref.unit;
         const current = try self.reg(unit);
-        try self.emit(.{ .load = .{ .dst = current, .ptr = ptr, .ty = unit } });
+        try self.emit(.{ .load = .{ .dst = current, .ptr = ptr, .ty = unit, .is_volatile = is_volatile } });
         // The value arrives as the field's own type; it has to be widened to the
         // unit before the shift, and `bit_insert` masks it to the field width.
         const widened = try self.reg(unit);
@@ -473,7 +472,7 @@ pub const Lowering = struct {
             .bit_offset = ref.bit_offset,
             .width = ref.width,
         } });
-        try self.emit(.{ .store = .{ .ptr = ptr, .value = .{ .reg = merged }, .ty = unit } });
+        try self.emit(.{ .store = .{ .ptr = ptr, .value = .{ .reg = merged }, .ty = unit, .is_volatile = is_volatile } });
     }
 
     fn emitValueStore(self: *Lowering, args: struct { ptr: ir.Value, value: ir.Value, ty: *types.Type, is_volatile: bool = false }) Error!void {
@@ -1639,14 +1638,14 @@ pub const Lowering = struct {
                 const ty = expr.ty orelse return .none;
                 if (try self.loadBitfield(expr, ptr)) |value| break :blk value;
                 const dst = try self.reg(ty);
-                try self.emit(.{ .load = .{ .dst = dst, .ptr = ptr, .ty = ty } });
+                try self.emit(.{ .load = .{ .dst = dst, .ptr = ptr, .ty = ty, .is_volatile = isVolatileAccess(expr) } });
                 break :blk .{ .reg = dst };
             },
             .index => blk: {
                 const ptr = try self.lowerLvalue(expr);
                 const ty = expr.ty orelse return .none;
                 const dst = try self.reg(ty);
-                try self.emit(.{ .load = .{ .dst = dst, .ptr = ptr, .ty = ty } });
+                try self.emit(.{ .load = .{ .dst = dst, .ptr = ptr, .ty = ty, .is_volatile = isVolatileAccess(expr) } });
                 break :blk .{ .reg = dst };
             },
             .slice => |slice| try self.lowerSlice(expr, slice),
@@ -1866,20 +1865,12 @@ pub const Lowering = struct {
         return .{ .reg = result };
     }
 
-    /// True for `*p` where `p` is a `*volatile T`: the access must be kept.
-    fn isVolatileDeref(expr: *ast.Expr) bool {
-        return switch (expr.kind) {
-            .unary => |unary| unary.op == .dereference and isVolatilePointer(unary.operand.ty),
-            else => false,
-        };
-    }
-
     fn lowerAssign(self: *Lowering, expr: *ast.Expr, assign: ast.Expr.Kind.Assign) Error!ir.Value {
         _ = expr;
         const target_ty = assign.target.ty orelse return .none;
         const ptr = try self.lowerLvalue(assign.target);
         const bitfield = self.pendingBitfieldRef();
-        const volatile_target = isVolatileDeref(assign.target);
+        const volatile_target = isVolatileAccess(assign.target);
 
         if (assign.op == .assign) {
             var stored: ir.Value = .none;
@@ -2553,7 +2544,7 @@ pub const Lowering = struct {
 
         const unit_ty = placed.storage_ty orelse return null;
         const unit = try self.reg(unit_ty);
-        try self.emit(.{ .load = .{ .dst = unit, .ptr = ptr, .ty = unit_ty } });
+        try self.emit(.{ .load = .{ .dst = unit, .ptr = ptr, .ty = unit_ty, .is_volatile = isVolatileAccess(expr) } });
         // The slice happens in the unit's width, so the result carries the unit's
         // type; narrowing it to the field's own type is what makes the rest of
         // the expression see `u3` rather than `u8`.
@@ -3062,6 +3053,20 @@ fn findFunction(module: *ir.Module, name: []const u8) ?*ir.Function {
 /// The LLVM keyword for a volatile access, with its trailing space, or "".
 fn volatileWord(is_volatile: bool) []const u8 {
     return if (is_volatile) "volatile " else "";
+}
+
+/// True when the location `expr` names is reached through a `*volatile T`: a
+/// deref of one, a field of such a location, or an element of an array that is
+/// one. A pointer's own field or element (`p->f`, `p[i]` on a pointer to array)
+/// counts when the pointer is volatile. Slices do not carry volatility and are
+/// not followed.
+fn isVolatileAccess(expr: *ast.Expr) bool {
+    return switch (expr.kind) {
+        .unary => |unary| unary.op == .dereference and isVolatilePointer(unary.operand.ty),
+        .field => |field| if (field.through_pointer) isVolatilePointer(field.base.ty) else isVolatileAccess(field.base),
+        .index => |index| if (index.base.ty) |base_ty| (if (base_ty.* == .pointer) isVolatilePointer(base_ty) else isVolatileAccess(index.base)) else false,
+        else => false,
+    };
 }
 
 /// True when `ty` is a pointer whose pointee is volatile-qualified.

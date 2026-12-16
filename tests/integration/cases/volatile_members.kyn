@@ -1,0 +1,24 @@
+// Member and element access through a `*volatile` pointer keeps every access.
+//
+// Expected exit is 21: a register field written and read back (7), an array
+// element written through `(*q)[i]` (9), and a bitfield written and read (5).
+struct Regs { ctrl: u32, data: u32 }
+struct Flags { low: u3, high: u5 }
+
+fn main() i32 {
+    var r: Regs = Regs { ctrl: 0, data: 0 };
+    let p: *volatile Regs = &r as *volatile Regs;
+    p->ctrl = 3;
+    p->data = p->ctrl + 4;
+
+    var arr: [4]u32 = [0, 0, 0, 0];
+    let q: *volatile [4]u32 = &arr as *volatile [4]u32;
+    (*q)[2] = 9;
+
+    var f: Flags = Flags { low: 0, high: 0 };
+    let g: *volatile Flags = &f as *volatile Flags;
+    g->high = 5;
+
+    let high: u32 = g->high as u32;
+    return (p->data + (*q)[2] + high) as i32;
+}

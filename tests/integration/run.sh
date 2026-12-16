@@ -844,6 +844,15 @@ if "$KYNC" emit-llvm "$ROOT/tests/integration/cases/volatile_pointer.kyn" -o "$v
 else
     bad "volatile pointer lowers to volatile load and store" "$(cat "$TMP/volatile-llvm.stderr")"
 fi
+# Member, element and bitfield access through a volatile pointer are volatile too.
+volatile_members_ll="$TMP/volatile_members.ll"
+if "$KYNC" emit-llvm "$ROOT/tests/integration/cases/volatile_members.kyn" -o "$volatile_members_ll" >/dev/null 2>"$TMP/volatile-members-llvm.stderr" \
+    && grep -q "store volatile i32 3" "$volatile_members_ll" && grep -q "store volatile i32 9" "$volatile_members_ll" \
+    && grep -q "load volatile i8" "$volatile_members_ll"; then
+    ok "volatile member, element and bitfield access lower to volatile accesses"
+else
+    bad "volatile member, element and bitfield access lower to volatile accesses" "$(cat "$TMP/volatile-members-llvm.stderr")"
+fi
 
 obj_file="$TMP/hello.o"
 if "$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" -o "$obj_file" >/dev/null 2>"$TMP/emit-obj.stderr" \

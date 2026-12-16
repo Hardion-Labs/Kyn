@@ -612,3 +612,19 @@ not run.
   `types.zig` test; `zig build integration` 375 passed, 0 failed (Debug).
 - **Reserved word:** no test, example or std source used `volatile` as an
   identifier (checked before reserving it).
+
+## Volatile access through members, elements and bitfields
+
+- **Gap closed:** `p->f`, `(*p).f`, `(*a)[i]` and bitfield members of a volatile
+  location were ordinary accesses, which made `*volatile` silently unsafe for
+  registers laid out as structs. They now lower to `load volatile`/`store volatile`,
+  including the bitfield unit read and write.
+- **Mechanism:** one predicate, `isVolatileAccess`, decides volatility for every
+  read and write path; it follows field and element chains down to the pointer.
+- **Still open, documented:** aggregate assignment through a volatile pointer and
+  slices of volatile arrays (language reference §5.11, status PARTIAL).
+- **Found while testing:** indexing a pointer to an array directly (`q[1]` with
+  `q: *[4]u32`) is a type error without `volatile` too. It is not a volatile bug;
+  `(*q)[1]` is the working form. Not changed in this cycle.
+- **Gates:** fmt clean; `zig build test` passes; integration 377/0 Debug and
+  377/0 ReleaseSafe (`volatile_members` case, exit 21, and an IR check in `run.sh`).
