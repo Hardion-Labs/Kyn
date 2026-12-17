@@ -236,7 +236,32 @@ pub const Stmt = struct {
         /// `raise expr;` -- exits the current function with an error of exactly
         /// the type the signature declares in its `throws E` clause.
         raise_stmt: *RaiseStmt,
+        /// `asm("template" : outputs : inputs : clobbers);` -- inline
+        /// assembly. Statement-shaped and always opaque to the optimizer
+        /// (design: docs/development/INLINE_ASSEMBLY_DESIGN.md).
+        asm_stmt: *AsmStmt,
         empty: void,
+    };
+
+    /// One `asm` statement: the template plus the three colon-separated
+    /// sections. The constraint strings are kept exactly as written; `sema`
+    /// validates them against the target's vocabulary and the emitter maps
+    /// them to LLVM's spelling.
+    pub const AsmStmt = struct {
+        span: Span,
+        /// The decoded template string, in the source spelling (`%N`
+        /// references, `%%` for a literal percent).
+        template: []const u8,
+        outputs: []AsmOperand,
+        inputs: []AsmOperand,
+        clobbers: []const []const u8,
+    };
+
+    pub const AsmOperand = struct {
+        /// The source constraint, e.g. `"=r"` or `"m"`.
+        constraint: []const u8,
+        constraint_span: Span,
+        value: *Expr,
     };
 
     /// `defer { body }` -- runs when the enclosing block is left, however it is
