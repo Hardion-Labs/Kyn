@@ -890,6 +890,33 @@ else
     bad "volatile atomic access keeps both properties" "$(cat "$TMP/atomic-vol-llvm.stderr" 2>/dev/null)"
 fi
 
+# Read-modify-write, compare-exchange and fences must reach LLVM as atomic
+# instructions carrying the requested orderings, and a relaxed fence must
+# emit no instruction — a stronger one would invent an ordering.
+atomic_rmw_ll="$TMP/atomic_rmw.ll"
+if "$KYNC" emit-llvm "$ROOT/tests/integration/cases/atomic_rmw.kyn" -o "$atomic_rmw_ll" >/dev/null 2>"$TMP/atomic-rmw-llvm.stderr" \
+    && grep -q "atomicrmw xchg ptr .* seq_cst" "$atomic_rmw_ll" \
+    && grep -q "atomicrmw add ptr .* monotonic" "$atomic_rmw_ll" \
+    && grep -q "atomicrmw and ptr .* release" "$atomic_rmw_ll" \
+    && grep -q "cmpxchg ptr .* acq_rel acquire" "$atomic_rmw_ll" \
+    && grep -q "fence seq_cst" "$atomic_rmw_ll" \
+    && [ "$(grep -c 'fence ' "$atomic_rmw_ll")" -eq 1 ]; then
+    ok "atomic read-modify-write, compare-exchange and fences lower to LLVM atomics"
+else
+    bad "atomic read-modify-write, compare-exchange and fences lower to LLVM atomics" "$(cat "$TMP/atomic-rmw-llvm.stderr")"
+fi
+
+# `noreturn` reaches the IR on both the definition and the extern declaration:
+# without the attribute LLVM would let a caller assume control comes back.
+noreturn_ll="$TMP/noreturn.ll"
+if "$KYNC" emit-llvm "$ROOT/tests/integration/cases/noreturn.kyn" -o "$noreturn_ll" >/dev/null 2>"$TMP/noreturn-llvm.stderr" \
+    && grep -q "define .*spin() noreturn" "$noreturn_ll" \
+    && grep -q "declare void @exit(i32 .*noreturn" "$noreturn_ll"; then
+    ok "noreturn reaches the IR on definitions and declarations"
+else
+    bad "noreturn reaches the IR on definitions and declarations" "$(cat "$TMP/noreturn-llvm.stderr")"
+fi
+
 atomic_src="$TMP/atomic_seq_cst.kyn"
 atomic_obj="$TMP/atomic_seq_cst.o"
 printf '%s\n' 'var shared: u32 = 0;' 'fn main() i32 {' '    let p: *u32 = &shared;' '    atomic_store(p, 5, seq_cst);' '    return 0;' '}' >"$atomic_src"
@@ -902,6 +929,22 @@ elif "$KYNC" emit-obj "$atomic_src" -o "$atomic_obj" --profile release >/dev/nul
     ok "seq_cst store is a barrier on x86_64"
 else
     bad "seq_cst store is a barrier on x86_64" "$(cat "$TMP/atomic-obj.stderr" 2>/dev/null)"
+fi
+
+# A lock-free claim is made only where it is measured: on x86-64 the exchange
+# compiles to `xchg` and the fetch operations to locked instructions, which is
+# the machine code that makes them lock-free at this width.
+atomic_rmw_obj="$TMP/atomic_rmw.o"
+if ! command -v objdump >/dev/null 2>&1; then
+    bad "atomic read-modify-write lowers to locked instructions on x86_64" "objdump not found; it is required to check instruction selection"
+elif [ "$(uname -m)" != "x86_64" ]; then
+    bad "atomic read-modify-write lowers to locked instructions on x86_64" "this check runs on an x86_64 host, found $(uname -m)"
+elif "$KYNC" emit-obj "$ROOT/tests/integration/cases/atomic_rmw.kyn" -o "$atomic_rmw_obj" --profile release >/dev/null 2>"$TMP/atomic-rmw-obj.stderr" \
+    && objdump -d --no-show-raw-insn "$atomic_rmw_obj" | grep -q "xchg" \
+    && objdump -d --no-show-raw-insn "$atomic_rmw_obj" | grep -q "lock"; then
+    ok "atomic read-modify-write lowers to locked instructions on x86_64"
+else
+    bad "atomic read-modify-write lowers to locked instructions on x86_64" "$(cat "$TMP/atomic-rmw-obj.stderr" 2>/dev/null)"
 fi
 
 obj_file="$TMP/hello.o"

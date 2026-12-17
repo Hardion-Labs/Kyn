@@ -217,3 +217,19 @@ Consequences accepted with it:
   is added in this increment.
 - The LLVM bare-metal spelling `<arch>-unknown-none` is accepted and rewritten to
   Zig's `<arch>-freestanding`, because Zig does not parse the LLVM form.
+
+## AD-15 — `noreturn` is a declaration attribute, not a type
+
+- AD-14 recorded that divergence is a property of the loop and that no
+  `noreturn` type is added. This increment keeps that decision: `noreturn`
+  is a *modifier on a function declaration* — it has no type-level meaning,
+  no implicit conversions, and no effect on values.
+- The attribute does three things and nothing else: sema rejects a body
+  that returns, raises, or may reach its end (`E0541`); the
+  end-reachability analysis treats a call to a `noreturn` function as
+  diverging (so a function may end on such a call, and `E0414` is
+  satisfied by it); the back end prints the LLVM `noreturn` function
+  attribute on the `define` and on any `declare`.
+- C's `_Noreturn` and Zig's `noreturn` are both spellings of a
+  declaration-level promise; Kyn takes the declaration-level meaning and
+  keeps the type system out of it.

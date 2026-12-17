@@ -213,6 +213,7 @@ pub const Lowering = struct {
                 // see the same type, which is what `expr.ty` carries.
                 .ret = if (fd.outcome_ty) |ot| ot else info.ret,
                 .linkage = linkage,
+                .noreturn = fd.is_noreturn,
             };
             try self.module.functions.append(self.allocator, function);
             return;
@@ -288,6 +289,7 @@ pub const Lowering = struct {
             .ret = ret_ty,
             .linkage = linkage,
             .variadic = fd.is_variadic,
+            .noreturn = fd.is_noreturn,
             .sret = ret_class.eql(.memory),
             .sret_type = sret_info,
         };
@@ -1591,6 +1593,10 @@ pub const Lowering = struct {
             .va_arg => |va_arg| try self.lowerVaArg(expr, va_arg),
             .atomic_load => |atomic| try self.lowerAtomicLoad(expr, atomic),
             .atomic_store => |atomic| try self.lowerAtomicStore(atomic),
+            .atomic_exchange => |atomic| try self.lowerAtomicExchange(expr, atomic),
+            .atomic_compare_exchange => |atomic| try self.lowerAtomicCompareExchange(expr, atomic),
+            .atomic_fetch => |atomic| try self.lowerAtomicFetch(expr, atomic),
+            .atomic_fence => |atomic| try self.lowerAtomicFence(atomic),
             .layout_query => |query| try self.lowerLayoutQuery(expr, query),
             .offset_query => |query| try self.lowerOffsetQuery(expr, query),
             .try_expr => |try_expr| try self.lowerTry(expr, try_expr),
@@ -2013,6 +2019,87 @@ pub const Lowering = struct {
         if (pointer_ty.* != .pointer) return .none;
         const value = try self.lowerExpr(atomic.value);
         try self.emit(.{ .store = .{ .ptr = ptr, .value = value, .ty = pointer_ty.pointer.elem, .is_volatile = isVolatilePointer(atomic.ptr.ty), .ordering = atomic.order } });
+        return .none;
+    }
+
+    fn lowerAtomicExchange(self: *Lowering, expr: *ast.Expr, atomic: ast.Expr.Kind.AtomicExchange) Error!ir.Value {
+        const ptr = try self.lowerExpr(atomic.ptr);
+        if (atomic.ptr.ty) |pointer_ty| try self.emitNullCheck(pointer_ty, ptr);
+        const ty = expr.ty orelse return .none;
+        const value = try self.lowerExpr(atomic.value);
+        const dst = try self.reg(ty);
+        try self.emit(.{ .atomic_rmw = .{
+            .dst = dst,
+            .op = .xchg,
+            .ptr = ptr,
+            .value = value,
+            .ty = ty,
+            .ordering = atomic.order,
+            .is_volatile = isVolatilePointer(atomic.ptr.ty),
+        } });
+        return .{ .reg = dst };
+    }
+
+    fn lowerAtomicFetch(self: *Lowering, expr: *ast.Expr, atomic: ast.Expr.Kind.AtomicFetch) Error!ir.Value {
+        const ptr = try self.lowerExpr(atomic.ptr);
+        if (atomic.ptr.ty) |pointer_ty| try self.emitNullCheck(pointer_ty, ptr);
+        const ty = expr.ty orelse return .none;
+        const value = try self.lowerExpr(atomic.value);
+        const dst = try self.reg(ty);
+        try self.emit(.{ .atomic_rmw = .{
+            .dst = dst,
+            .op = atomic.op,
+            .ptr = ptr,
+            .value = value,
+            .ty = ty,
+            .ordering = atomic.order,
+            .is_volatile = isVolatilePointer(atomic.ptr.ty),
+        } });
+        return .{ .reg = dst };
+    }
+
+    fn lowerAtomicCompareExchange(self: *Lowering, expr: *ast.Expr, atomic: ast.Expr.Kind.AtomicCompareExchange) Error!ir.Value {
+        const ptr = try self.lowerExpr(atomic.ptr);
+        if (atomic.ptr.ty) |pointer_ty| try self.emitNullCheck(pointer_ty, ptr);
+        const expected_ptr = try self.lowerExpr(atomic.expected);
+        if (atomic.expected.ty) |pointer_ty| try self.emitNullCheck(pointer_ty, expected_ptr);
+        const pointer_ty = atomic.ptr.ty orelse return .none;
+        if (pointer_ty.* != .pointer) return .none;
+        const ty = pointer_ty.pointer.elem;
+        // The comparison value is what the expected pointer holds right now.
+        // That object is the caller's scratch (the API contract makes it
+        // thread-local), so the read is an ordinary load.
+        const cmp = try self.reg(ty);
+        try self.emit(.{ .load = .{ .dst = cmp, .ptr = expected_ptr, .ty = ty } });
+        const desired = try self.lowerExpr(atomic.desired);
+        const bool_ty = expr.ty orelse return .none;
+        const dst = try self.reg(ty);
+        const ok = try self.reg(bool_ty);
+        try self.emit(.{ .cmpxchg = .{
+            .dst = dst,
+            .ok = ok,
+            .ptr = ptr,
+            .cmp = .{ .reg = cmp },
+            .desired = desired,
+            .ty = ty,
+            .success = atomic.success,
+            .failure = atomic.failure,
+            .is_volatile = isVolatilePointer(atomic.ptr.ty),
+        } });
+        // `dst` now holds the value that was in memory: on failure that is the
+        // observed value the expected pointer must receive, and on success it
+        // equals what the pointer already held, so the value is unchanged
+        // either way (the same write-back clang emits).
+        try self.emit(.{ .store = .{ .ptr = expected_ptr, .value = .{ .reg = dst }, .ty = ty } });
+        return .{ .reg = ok };
+    }
+
+    fn lowerAtomicFence(self: *Lowering, atomic: ast.Expr.Kind.AtomicFence) Error!ir.Value {
+        // A relaxed fence orders nothing (C11 defines it as ordering no
+        // access), so no instruction is emitted: a stronger fence would invent
+        // an ordering the source did not ask for.
+        if (atomic.order == .relaxed) return .none;
+        try self.emit(.{ .fence = .{ .ordering = atomic.order } });
         return .none;
     }
 
@@ -3480,7 +3567,11 @@ pub const Emitter = struct {
                     if (function.params.len > 0) try writer.writeAll(", ");
                     try writer.writeAll("...");
                 }
-                try writer.writeAll(")\n");
+                try writer.writeAll(")");
+                // `declare void @abort() noreturn` — the attribute tells LLVM
+                // the call never returns, so code after it is unreachable.
+                if (function.noreturn) try writer.writeAll(" noreturn");
+                try writer.writeAll("\n");
             } else {
                 try self.emitFunction(writer, function);
             }
@@ -3585,7 +3676,11 @@ pub const Emitter = struct {
             if (function.params.len > 0) try writer.writeAll(", ");
             try writer.writeAll("...");
         }
-        try writer.writeAll(") {\n");
+        try writer.writeAll(")");
+        // `define ... @f() noreturn {` — same attribute as the declaration,
+        // so a body that never returns is verified as one that never does.
+        if (function.noreturn) try writer.writeAll(" noreturn");
+        try writer.writeAll(" {\n");
 
         for (function.blocks.items, 0..) |block, index| {
             if (index == 0) {
@@ -3884,6 +3979,45 @@ pub const Emitter = struct {
                     try writer.print(" {s}, align {d}", .{ llvmOrdering(order), atomicAlignment(store.ty) });
                 } else if (isAbiTransport(store.ty)) try writer.print(", align {d}", .{abiTransportAlignment(store.ty)});
                 try writer.writeByte('\n');
+            },
+            .atomic_rmw => |rmw| {
+                const name: []const u8 = switch (rmw.op) {
+                    .xchg => "xchg",
+                    .add => "add",
+                    .sub => "sub",
+                    .bit_and => "and",
+                    .bit_or => "or",
+                    .bit_xor => "xor",
+                };
+                try writer.print("  %t{d} = atomicrmw {s}{s} ptr ", .{ rmw.dst, volatileWord(rmw.is_volatile), name });
+                try self.emitValue(writer, rmw.ptr, null);
+                try writer.writeAll(", ");
+                try self.emitType(writer, rmw.ty);
+                try writer.writeByte(' ');
+                try self.emitValue(writer, rmw.value, rmw.ty);
+                try writer.print(" {s}, align {d}\n", .{ llvmOrdering(rmw.ordering), atomicAlignment(rmw.ty) });
+            },
+            .cmpxchg => |cx| {
+                // One instruction produces `{ ty, i1 }`; the two results are
+                // extracted the same way an overflow check extracts its pair.
+                const result_reg = self.module.temp();
+                try writer.print("  %t{d} = cmpxchg {s}ptr ", .{ result_reg, volatileWord(cx.is_volatile) });
+                try self.emitValue(writer, cx.ptr, null);
+                try writer.writeAll(", ");
+                try self.emitType(writer, cx.ty);
+                try writer.writeByte(' ');
+                try self.emitValue(writer, cx.cmp, cx.ty);
+                try writer.writeAll(", ");
+                try self.emitType(writer, cx.ty);
+                try writer.writeByte(' ');
+                try self.emitValue(writer, cx.desired, cx.ty);
+                try writer.print(" {s} {s}, align {d}\n", .{ llvmOrdering(cx.success), llvmOrdering(cx.failure), atomicAlignment(cx.ty) });
+                const type_name = try self.typeString(cx.ty);
+                try writer.print("  %t{d} = extractvalue {{ {s}, i1 }} %t{d}, 0\n", .{ cx.dst, type_name, result_reg });
+                try writer.print("  %t{d} = extractvalue {{ {s}, i1 }} %t{d}, 1\n", .{ cx.ok, type_name, result_reg });
+            },
+            .fence => |fence_| {
+                try writer.print("  fence {s}\n", .{llvmOrdering(fence_.ordering)});
             },
             .br => |branch| {
                 try writer.writeAll("  br label %");
@@ -5043,6 +5177,80 @@ test "an aggregate store through a volatile pointer is volatile with no read-bac
     try testing.expect(std.mem.indexOf(u8, ll, "load volatile") == null);
 }
 
+test "atomic read-modify-write, compare-exchange and fence lower to LLVM atomics" {
+    const lexer = @import("../lexer.zig");
+    const parser = @import("../parser.zig");
+    const source = @import("../source.zig");
+    const analyzer_mod = @import("../analyzer.zig");
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Every operation reaches LLVM as the instruction that carries the
+    // requested ordering, never a stronger one: the fetch orderings are
+    // monotonic/release exactly as written, the compare-exchange keeps its
+    // two halves, and the relaxed fence emits no instruction at all — a
+    // stronger fence would invent an ordering the source did not ask for
+    // (docs/language-reference.md §5.12).
+    const text =
+        \\fn main() i32 {
+        \\    var x: u32 = 0;
+        \\    let p: *u32 = &x;
+        \\    let old: u32 = atomic_exchange(p, 7, seq_cst);
+        \\    let sum: u32 = atomic_fetch_add(p, 1, relaxed);
+        \\    let masked: u32 = atomic_fetch_and(p, 3, release);
+        \\    var expected: u32 = 8;
+        \\    let ok: bool = atomic_compare_exchange(p, &expected, 9, acq_rel, acquire);
+        \\    atomic_fence(seq_cst);
+        \\    atomic_fence(relaxed);
+        \\    return 0;
+        \\}
+    ;
+    var src = try source.Source.init(a, "test.kyn", text);
+    var reporter = diagnostics.Reporter.init(a, &src);
+    var prims = try types.Primitives.init(a);
+    var lx = lexer.Lexer.init(a, &src, &reporter);
+    const tokens = try lx.tokenize();
+    var p = parser.Parser.init(a, tokens, &reporter);
+    const program = try p.parse();
+    var sema = sema_mod.Sema.init(a, &reporter, &prims);
+    try sema.analyze(program);
+    var analyzer_pass = analyzer_mod.Analyzer.init(a, &reporter);
+    try analyzer_pass.analyze(program);
+    try testing.expect(!reporter.hasErrors());
+
+    var module = ir.Module.init(a);
+    var lowering = Lowering.init(a, &reporter, &module, .all);
+    try lowering.lower(program);
+    try testing.expect(!reporter.hasErrors());
+
+    var output: std.Io.Writer.Allocating = .init(a);
+    var emitter = Emitter.init(a, &module);
+    try emitter.emit(&output.writer);
+    const ll = try output.toOwnedSlice();
+
+    // The read-modify-writes are atomicrmw with the orderings as written.
+    try testing.expect(std.mem.indexOf(u8, ll, "atomicrmw xchg ptr") != null);
+    try testing.expect(std.mem.indexOf(u8, ll, "monotonic, align") != null);
+    try testing.expect(std.mem.indexOf(u8, ll, "atomicrmw and ptr") != null);
+    try testing.expect(std.mem.indexOf(u8, ll, "release, align") != null);
+    // The compare-exchange keeps its two orderings and extracts both results.
+    try testing.expect(std.mem.indexOf(u8, ll, "cmpxchg ptr") != null);
+    try testing.expect(std.mem.indexOf(u8, ll, "acq_rel acquire, align") != null);
+    try testing.expect(std.mem.indexOf(u8, ll, "extractvalue { i32, i1 }") != null);
+    // One fence instruction: seq_cst emitted, relaxed not.
+    const fence_needle = "fence ";
+    var fences: usize = 0;
+    var rest = ll;
+    while (std.mem.indexOf(u8, rest, fence_needle)) |idx| {
+        fences += 1;
+        rest = rest[idx + fence_needle.len ..];
+    }
+    try testing.expectEqual(@as(usize, 1), fences);
+    try testing.expect(std.mem.indexOf(u8, ll, "fence seq_cst") != null);
+}
+
 test "the division trap is lowered for i128 without overflowing the compiler" {
     const lexer = @import("../lexer.zig");
     const parser = @import("../parser.zig");
@@ -5170,4 +5378,56 @@ test "the lowered integer info names the width a constant is emitted with" {
     try testing.expect(!char_info.signed);
     // A non-integer has no such answer.
     try testing.expect(loweredIntInfo(prims.f64) == null);
+}
+
+test "noreturn reaches the IR text on definitions and declarations" {
+    const lexer = @import("../lexer.zig");
+    const parser = @import("../parser.zig");
+    const source = @import("../source.zig");
+    const analyzer_mod = @import("../analyzer.zig");
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const text =
+        \\fn main() i32 {
+        \\    spin();
+        \\    return 0;
+        \\}
+        \\noreturn fn spin() void {
+        \\    while (true) {
+        \\    }
+        \\}
+        \\extern noreturn fn halt() void;
+    ;
+    var src = try source.Source.init(a, "test.kyn", text);
+    var reporter = diagnostics.Reporter.init(a, &src);
+    var prims = try types.Primitives.init(a);
+    var lx = lexer.Lexer.init(a, &src, &reporter);
+    const tokens = try lx.tokenize();
+    var p = parser.Parser.init(a, tokens, &reporter);
+    const program = try p.parse();
+    var sema = sema_mod.Sema.init(a, &reporter, &prims);
+    try sema.analyze(program);
+    var analyzer_pass = analyzer_mod.Analyzer.init(a, &reporter);
+    try analyzer_pass.analyze(program);
+    try testing.expect(!reporter.hasErrors());
+
+    var module = ir.Module.init(a);
+    var lowering = Lowering.init(a, &reporter, &module, .all);
+    try lowering.lower(program);
+    try testing.expect(!reporter.hasErrors());
+
+    var output: std.Io.Writer.Allocating = .init(a);
+    var emitter = Emitter.init(a, &module);
+    try emitter.emit(&output.writer);
+    const ll = try output.toOwnedSlice();
+
+    // The definition carries the attribute so LLVM verifies the body as one
+    // that never returns... (the definition's name is module-qualified.)
+    try testing.expect(std.mem.indexOf(u8, ll, "spin() noreturn {") != null);
+    // ...and so does the extern declaration, which is what makes a call to
+    // it end the caller's path.
+    try testing.expect(std.mem.indexOf(u8, ll, "declare void @halt() noreturn") != null);
 }

@@ -168,10 +168,10 @@ unsupported construct or an internal compiler invariant violation.
 | `E0497` | a pointer type repeats a qualifier, such as `*volatile volatile i32` or `*const const i32` |
 | `E0499` | a slice is formed from a volatile pointer — by slicing `(*p)[0..n]` or by casting `q as []T` — which would make its accesses ordinary; a slice does not carry volatility |
 | `E0523` | an atomic access names a memory order other than relaxed, acquire, release, acq_rel or seq_cst |
-| `E0524` | an atomic builtin is called with the wrong number of arguments (`atomic_load` takes 2, `atomic_store` takes 3) |
+| `E0524` | an atomic builtin is called with the wrong number of arguments (`atomic_load` takes 2; `atomic_store`, `atomic_exchange` and `atomic_fetch_*` take 3; `atomic_compare_exchange` takes 5; `atomic_fence` takes 1) |
 | `E0525` | a function is declared with the name of an atomic builtin, which would shadow the builtin's calls |
-| `E0526` | an atomic access names a type it does not support: a pointer to an integer wider than 64 bits, an aggregate, or a non-pointer operand |
-| `E0527` | a memory order is invalid for the operation: a load cannot be release or acq_rel, a store cannot be acquire or acq_rel |
+| `E0526` | an atomic access names a type it does not support: a pointer to an integer wider than 64 bits, an aggregate, a non-pointer operand, a fetch operation on a pointer element, or a compare-exchange expected pointer that does not point to the target's type |
+| `E0527` | a memory order is invalid for the operation: a load cannot be release or acq_rel, a store cannot be acquire or acq_rel, a compare-exchange failure ordering must be a load ordering and no stronger than its success ordering |
 | `E0528` | `sizeof(T)` or `alignof(T)` names a type with no size (`void`, a slice), or has no type between its parentheses |
 | `E0531` | a `_Static_assert` condition is `false`; the message is shown in the diagnostic |
 | `E0532` | a `_Static_assert` condition needs a runtime value (an identifier, a call, a load), so it is not a constant expression |
@@ -230,6 +230,7 @@ Warnings:
 | `E0605` | internal: unsupported cast from the semantic layer |
 | `E0606` | internal: expected an aggregate initializer |
 | `E0607` | internal: a synthesized outcome transport could not be laid out or is missing |
+| `E0541` | a `noreturn` function returns, raises, or may reach its end: it must never give control back to its caller |
 | `E0608` | internal: a layout query reached the backend for a type the frontend does not size |
 
 `E0604` and `E0607` are user-facing only in the sense that they are reported as

@@ -93,6 +93,10 @@ pub const FnDecl = struct {
     body: ?*Block,
     is_extern: bool,
     is_export: bool,
+    /// `noreturn fn ...` — the function never gives control back to its
+    /// caller. Checked by `sema` (the body must not return, raise, or reach
+    /// its end) and carried into the LLVM `noreturn` attribute.
+    is_noreturn: bool = false,
     ty: ?*Type = null,
     sym: ?*symbol.Symbol = null,
 };
@@ -390,6 +394,22 @@ pub const Expr = struct {
         atomic_load: AtomicLoad,
         /// `atomic_store(p, v, order)` -- a builtin atomic write of `v` to `*p`.
         atomic_store: AtomicStore,
+        /// `atomic_exchange(p, v, order)` -- a builtin read-modify-write that
+        /// swaps `v` into `*p` and returns the previous value. Its type is the
+        /// pointee's.
+        atomic_exchange: AtomicExchange,
+        /// `atomic_compare_exchange(p, &expected, desired, success, failure)` --
+        /// a builtin that compares `*p` with `*expected`: on success it stores
+        /// `desired`, on failure it stores the value it observed into
+        /// `*expected`. Its type is `bool`.
+        atomic_compare_exchange: AtomicCompareExchange,
+        /// `atomic_fetch_add(p, v, order)` and the other `atomic_fetch_*`
+        /// builtins -- a read-modify-write that applies the operation to `*p`
+        /// and returns the previous value. Its type is the pointee's.
+        atomic_fetch: AtomicFetch,
+        /// `atomic_fence(order)` -- a builtin atomic thread fence. It has no
+        /// operands and its type is void.
+        atomic_fence: AtomicFence,
         /// `sizeof(T)` and `alignof(T)` -- a builtin constant of type `usize`
         /// whose value the target's layout decides. The operand is a type, not
         /// an expression, so it is parsed by the postfix rule that names the
@@ -507,6 +527,33 @@ pub const Expr = struct {
         pub const AtomicStore = struct {
             ptr: *Expr,
             value: *Expr,
+            order: types.MemoryOrder,
+        };
+
+        pub const AtomicExchange = struct {
+            ptr: *Expr,
+            value: *Expr,
+            order: types.MemoryOrder,
+        };
+
+        pub const AtomicCompareExchange = struct {
+            ptr: *Expr,
+            /// The pointer to the comparison value: it holds what `*p` is
+            /// compared against and receives the observed value on failure.
+            expected: *Expr,
+            desired: *Expr,
+            success: types.MemoryOrder,
+            failure: types.MemoryOrder,
+        };
+
+        pub const AtomicFetch = struct {
+            op: types.AtomicRmwOp,
+            ptr: *Expr,
+            value: *Expr,
+            order: types.MemoryOrder,
+        };
+
+        pub const AtomicFence = struct {
             order: types.MemoryOrder,
         };
 

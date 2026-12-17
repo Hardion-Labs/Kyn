@@ -43,7 +43,7 @@ implemented from planned claims.
 | Undefined behavior | [../safety-model.md](../safety-model.md) §3 · [../memory-model.md](../memory-model.md) §6 | Implemented (documented UB list) |
 | Volatile | [../language-reference.md](../language-reference.md) §5.11 | Implemented: scalar, member, element and bitfield access plus aggregate assignment lower to volatile accesses; forming a slice from volatile memory is rejected (`E0499`) |
 | Atomics | [../language-reference.md](../language-reference.md) §5.12 · [../memory-model.md](../memory-model.md) §5 | Partial: load/store with orders; RMW and fences **Defined, not implemented** |
-| Concurrency | [../memory-model.md](../memory-model.md) §5 | Partial: atomics only; threads and synchronization **Proposed** (std-layer) |
+| Concurrency | [../memory-model.md](../memory-model.md) §5 | Atomics implemented (load, store, exchange, compare-exchange, fetch, fence — language reference §5.12); threads and synchronization **Proposed** (std-layer) |
 | Diagnostics | [../diagnostics.md](../diagnostics.md) | Implemented (181 stable codes) |
 | Targets and code generation | [../abi.md](../abi.md) §8 · `compiler/target.zig` | Implemented (target matrix; execution validated for x86_64 Linux only) |
 

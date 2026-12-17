@@ -453,7 +453,9 @@ Keep documentation aligned with the implementation. The canonical set:
   `docs/development/ARCHITECTURE_DECISIONS.md`.
 - **Development:** `docs/development/IMPLEMENTATION_STATUS.md`,
   `IMPLEMENTATION_ORDER.md`, `IMPLEMENTATION_LOG.md`,
-  `PROJECT_ARCHITECTURE_AUDIT.md`, `TECHNICAL_DEBT.md`, `docs/roadmap.md`.
+  `PROJECT_ARCHITECTURE_AUDIT.md`, `TECHNICAL_DEBT.md`, `docs/roadmap.md`,
+  `docs/development/INLINE_ASSEMBLY_DESIGN.md` (the inline-assembly design
+  must exist and be followed before any assembly code lands).
 - **Tools:** `docs/tools/kyn.md`, `docs/tools/elf.md`,
   `docs/diagnostics.md`.
 

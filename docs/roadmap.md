@@ -47,10 +47,19 @@ testable and useful to more than one area. One item per cycle.
       slice-cast hole — TD-4; forming a slice from volatile memory stays
       rejected by design (§5.11). Full CI suite green on PR #116, 4m7s;
       merged as `8bf2bea`.
-- [ ] Complete atomics: exchange, compare-exchange, fetch operations,
-      fences — TD-5, with generated-code tests.
-- [ ] Inline assembly, compiler intrinsics, `noreturn`, calling-convention
+- [x] Complete atomics: exchange, compare-exchange, fetch operations,
+      fences — TD-5, with generated-code tests (IR-shape test, `objdump`
+      machine-code check, negative order tests; `atomic_rmw` case exits 130).
+      Full CI suite green on PR #118, 2m25s; merged as `a6ea810`.
+- [ ] Inline assembly, compiler intrinsics, calling-convention
       and section/export attributes — each with semantic and IR tests.
+      (`noreturn` landed as its own slice on 2026-12-17 — grammar, `E0541`,
+      divergence-aware end-reachability, LLVM `define`/`declare` attribute,
+      PR #119; see IMPLEMENTATION_LOG.md. Inline assembly has its written
+      design at `docs/development/INLINE_ASSEMBLY_DESIGN.md` (status:
+      proposed, resting on executed toolchain measurements); its
+      implementation follows §10 of that document. The rest of the bundle
+      remains.)
 - [ ] Control-flow completeness decision (`switch` vs `match`; `do`,
       labels, `goto`) recorded as a language decision before any syntax
       work.

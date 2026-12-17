@@ -17,8 +17,31 @@ to more than one area. Correctness and diagnostics outrank features.
    done (2026-12-17): aggregate assignment through a `*volatile T` lowers as
    one volatile store of the complete value with no read-back, and every
    slice formed from a volatile pointer is refused with `E0499` (slicing and
-   cast forms); see `IMPLEMENTATION_LOG.md`. Next in queue:
-   **Increment 4 — P1 atomics** (TD-5).
+   cast forms); see `IMPLEMENTATION_LOG.md`.
+   **Increment 4 — P1 atomics** (TD-5) is done (2026-12-17):
+   `atomic_exchange`, `atomic_compare_exchange` (success/failure ordering
+   rules), `atomic_fetch_*` and `atomic_fence` lower to
+   `atomicrmw`/`cmpxchg`/`fence` with the requested orderings — never
+   strengthened, never weakened; a relaxed fence emits no instruction; the
+   x86_64 machine code is checked with `objdump`. See
+   `IMPLEMENTATION_LOG.md`.
+   **Increment 5 — function attributes (`noreturn` first)** is done
+   (2026-12-17): the `noreturn` keyword and grammar (either modifier
+   order), `E0541` for a body that returns, raises, or may reach its end,
+   end-reachability that counts a `noreturn` call as diverging, and the
+   LLVM `noreturn` attribute on `define` and `declare`. The remaining
+   attributes (section, callconv, inline, intrinsics) are recorded as
+   audit rows, not implemented. See `IMPLEMENTATION_LOG.md`.
+   **Increment 6 — the inline-assembly design doc** is done (2026-12-17):
+   `docs/development/INLINE_ASSEMBLY_DESIGN.md`, status **proposed**,
+   resting on five executed measurements of this toolchain (clang's exact
+   `call ... asm sideeffect` spellings for 0/1/N outputs, the GNU→LLVM
+   template escaping rules, a hand-written `.ll` re-parsed and assembled,
+   `objdump` confirmation of `nop`/`mov`/`cpuid`). Implementation follows
+   §10 of that document as later increments — the doc lands **before any
+   assembly code**, as required. Next in queue: **the review→main
+   promotion (PR) and the §17 final report**; the inline-assembly
+   implementation itself follows the design document's §10 afterwards.
 1. **Validated error handling — landed and merged** (PRs #77, #78 → `review`).
    `throws`/`raise`/`try`/`catch`/`errdefer`, with the transport-identity and
    handler-typing fixes from §66.

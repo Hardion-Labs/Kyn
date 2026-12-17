@@ -363,6 +363,7 @@ pub const Sema = struct {
                     if (fd.sym) |sym| {
                         sym.is_extern = fd.is_extern;
                         sym.is_export = fd.is_export;
+                        sym.is_noreturn = fd.is_noreturn;
                         sym.is_variadic = fd.is_variadic;
                     }
                 },
@@ -962,6 +963,7 @@ pub const Sema = struct {
             sym.ty = fn_ty;
             sym.is_extern = fd.is_extern;
             sym.is_export = fd.is_export;
+            sym.is_noreturn = fd.is_noreturn;
             sym.is_variadic = fd.is_variadic;
         }
         try self.checkEntryPoint(fd, params, ret);
@@ -1134,9 +1136,23 @@ pub const Sema = struct {
         }
         try self.checkBlock(body);
 
-        const ret = fd.ty.?.fn_type.ret;
-        if (ret.* != .void and !blockAlwaysReturns(body) and !self.reporter.hasErrors()) {
-            try self.reporter.err("E0414", fd.span, "function '{s}' may reach the end without returning a value", .{fd.name});
+        // A `noreturn` function carries the sharper contract: it must never
+        // return, never raise, and never reach its end, because every call
+        // site is allowed to assume control never comes back.
+        if (fd.is_noreturn) {
+            if (!self.reporter.hasErrors()) {
+                if (findReturnOrRaise(body)) |offending| {
+                    const action = if (std.meta.activeTag(offending.kind) == .return_stmt) "return" else "raise";
+                    try self.reporter.err("E0541", offending.span, "a noreturn function must not {s}", .{action});
+                } else if (!blockAlwaysReturns(body)) {
+                    try self.reporter.err("E0541", fd.span, "function '{s}' is noreturn but may reach its end", .{fd.name});
+                }
+            }
+        } else {
+            const ret = fd.ty.?.fn_type.ret;
+            if (ret.* != .void and !blockAlwaysReturns(body) and !self.reporter.hasErrors()) {
+                try self.reporter.err("E0414", fd.span, "function '{s}' may reach the end without returning a value", .{fd.name});
+            }
         }
     }
 
@@ -1738,6 +1754,10 @@ pub const Sema = struct {
             .layout_query => |*query| try self.checkLayoutQuery(expr, query),
             .offset_query => |*query| try self.checkOffsetQuery(expr, query),
             .atomic_store => |*atomic| try self.checkAtomicStore(expr, atomic),
+            .atomic_exchange => |*atomic| try self.checkAtomicExchange(expr, atomic),
+            .atomic_compare_exchange => |*atomic| try self.checkAtomicCompareExchange(expr, atomic),
+            .atomic_fetch => |*atomic| try self.checkAtomicFetch(expr, atomic),
+            .atomic_fence => self.prims.void,
             .try_expr => |*try_expr| try self.checkTry(expr, try_expr),
             .catch_expr => |*catch_expr| try self.checkCatch(expr, catch_expr),
             .cast => |cast| try self.checkCast(expr, cast),
@@ -2281,6 +2301,90 @@ pub const Sema = struct {
         const value_ty = try self.checkExpr(atomic.value, elem);
         try self.requireAssignable(elem, atomic.value, value_ty, true);
         return self.prims.void;
+    }
+
+    fn checkAtomicExchange(self: *Sema, expr: *ast.Expr, atomic: *ast.Expr.Kind.AtomicExchange) Error!*Type {
+        const ptr_ty = try self.checkExpr(atomic.ptr, null);
+        const elem = (try self.atomicElement(expr, ptr_ty)) orelse {
+            _ = try self.checkExpr(atomic.value, null);
+            return self.prims.invalid;
+        };
+        if (ptr_ty.pointer.is_const) {
+            try self.reporter.err("E0442", atomic.ptr.span, "cannot store through a pointer to const", .{});
+        }
+        // An exchange is a full read-modify-write: it reads and writes, so
+        // every ordering is meaningful and none needs to be rejected.
+        const value_ty = try self.checkExpr(atomic.value, elem);
+        try self.requireAssignable(elem, atomic.value, value_ty, true);
+        return elem;
+    }
+
+    fn checkAtomicCompareExchange(self: *Sema, expr: *ast.Expr, atomic: *ast.Expr.Kind.AtomicCompareExchange) Error!*Type {
+        const ptr_ty = try self.checkExpr(atomic.ptr, null);
+        const elem = (try self.atomicElement(expr, ptr_ty)) orelse {
+            _ = try self.checkExpr(atomic.expected, null);
+            _ = try self.checkExpr(atomic.desired, null);
+            return self.prims.invalid;
+        };
+        if (ptr_ty.pointer.is_const) {
+            try self.reporter.err("E0442", atomic.ptr.span, "cannot store through a pointer to const", .{});
+        }
+        // The comparison value is read and, on failure, written: it is a
+        // pointer to the same type the target holds, and not a pointer to const.
+        const expected_ty = try self.checkExpr(atomic.expected, null);
+        if (expected_ty.* != .pointer or !Type.eql(expected_ty.pointer.elem, elem)) {
+            try self.reporter.err("E0526", atomic.expected.span, "an atomic compare-exchange needs a pointer to the same type as its target; found '{s}'", .{self.typeName(expected_ty)});
+        } else if (expected_ty.pointer.is_const) {
+            try self.reporter.err("E0442", atomic.expected.span, "cannot store through a pointer to const", .{});
+        }
+        const desired_ty = try self.checkExpr(atomic.desired, elem);
+        try self.requireAssignable(elem, atomic.desired, desired_ty, true);
+        // The failure half is a load: release and acq_rel have no load half to
+        // express, and it may never be stronger than the success half — the
+        // rule C11 states and LLVM verifies (language reference §5.12).
+        if (!atomic.failure.isLoadOrder()) {
+            try self.reporter.err("E0527", expr.span, "an atomic compare-exchange cannot use '{s}' as its failure ordering; use relaxed, acquire or seq_cst", .{@tagName(atomic.failure)});
+        } else if (orderStronger(atomic.failure, atomic.success)) {
+            try self.reporter.err("E0527", expr.span, "an atomic compare-exchange failure ordering '{s}' cannot be stronger than its success ordering '{s}'", .{ @tagName(atomic.failure), @tagName(atomic.success) });
+        }
+        return self.prims.bool;
+    }
+
+    fn checkAtomicFetch(self: *Sema, expr: *ast.Expr, atomic: *ast.Expr.Kind.AtomicFetch) Error!*Type {
+        const ptr_ty = try self.checkExpr(atomic.ptr, null);
+        const elem = (try self.atomicElement(expr, ptr_ty)) orelse {
+            _ = try self.checkExpr(atomic.value, null);
+            return self.prims.invalid;
+        };
+        // The arithmetic and bitwise operations are defined on integers: a
+        // pointer element supports exchange and compare-exchange, not fetch.
+        if (!elem.isInteger()) {
+            try self.reporter.err("E0526", expr.span, "an atomic fetch operation needs a pointer to an integer; found '{s}'", .{self.typeName(elem)});
+            _ = try self.checkExpr(atomic.value, null);
+            return self.prims.invalid;
+        }
+        if (ptr_ty.pointer.is_const) {
+            try self.reporter.err("E0442", atomic.ptr.span, "cannot store through a pointer to const", .{});
+        }
+        const value_ty = try self.checkExpr(atomic.value, elem);
+        try self.requireAssignable(elem, atomic.value, value_ty, true);
+        return elem;
+    }
+
+    /// Whether ordering `a` orders strictly more than ordering `b` — the
+    /// comparison C11 and LLVM use for a compare-exchange failure half. seq_cst
+    /// is stronger than everything, acq_rel than the one-sided halves, acquire
+    /// and release than relaxed, and the two one-sided halves are incomparable:
+    /// a failure of `acquire` under a `success` of `release` is allowed.
+    fn orderStronger(a: types.MemoryOrder, b: types.MemoryOrder) bool {
+        if (a == b) return false;
+        return switch (a) {
+            .relaxed => false,
+            .acquire => b == .relaxed,
+            .release => b == .relaxed,
+            .acq_rel => b == .relaxed or b == .acquire or b == .release,
+            .seq_cst => true,
+        };
     }
 
     fn checkVaArg(self: *Sema, expr: *ast.Expr, va_arg: *ast.Expr.Kind.VaArg, expected: ?*Type) Error!*Type {
@@ -4087,6 +4191,39 @@ pub fn blockAlwaysReturns(block: *ast.Block) bool {
     return false;
 }
 
+/// The first `return` or `raise` reachable through `block`'s own control
+/// flow — the statements that would hand control back to the caller. A
+/// `noreturn` function rejects every one of them, so the walk descends into
+/// the statements an `if`, loop, `match`, or `defer` body can hold.
+fn findReturnOrRaise(block: *ast.Block) ?*ast.Stmt {
+    for (block.stmts) |stmt| {
+        if (findReturnOrRaiseInStmt(stmt)) |found| return found;
+    }
+    return null;
+}
+
+fn findReturnOrRaiseInStmt(stmt: *ast.Stmt) ?*ast.Stmt {
+    switch (stmt.kind) {
+        .return_stmt, .raise_stmt => return stmt,
+        .block => |nested| return findReturnOrRaise(nested),
+        .if_stmt => |if_stmt| {
+            if (findReturnOrRaise(if_stmt.then_branch)) |found| return found;
+            if (if_stmt.else_branch) |else_stmt| return findReturnOrRaiseInStmt(else_stmt);
+            return null;
+        },
+        .while_stmt => |while_stmt| return findReturnOrRaise(while_stmt.body),
+        .for_stmt => |for_stmt| return findReturnOrRaise(for_stmt.body),
+        .match_stmt => |match_stmt| {
+            for (match_stmt.arms) |arm| {
+                if (findReturnOrRaise(arm.body)) |found| return found;
+            }
+            return null;
+        },
+        .defer_stmt, .errdefer_stmt => |defer_stmt| return findReturnOrRaise(defer_stmt.body),
+        else => return null,
+    }
+}
+
 fn isAlwaysTrue(expr: *ast.Expr) bool {
     return switch (expr.kind) {
         .bool_lit => |value| value,
@@ -4154,8 +4291,26 @@ fn stmtAlwaysReturns(stmt: *ast.Stmt) bool {
             }
             break :blk has_wildcard;
         },
+        // An expression statement that calls a `noreturn` function never comes
+        // back, so a path ending in one does not fall off the end. This is
+        // what lets a function end on `abort();` without an unreachable
+        // `return` after it.
+        .expr => |e| callIsNoreturn(e),
         else => false,
     };
+}
+
+/// True when `expr` is a call to a function declared `noreturn`, whose
+/// control never comes back to the statement after it. The callee's symbol is
+/// filled in while the body is checked and this analysis runs afterwards, so
+/// the flag is already there. Only a direct call by name is recognised;
+/// anything else stays conservatively "returns".
+fn callIsNoreturn(expr: *ast.Expr) bool {
+    if (expr.kind != .call) return false;
+    const callee = expr.kind.call.callee;
+    if (callee.kind != .ident) return false;
+    const sym = callee.kind.ident.sym orelse return false;
+    return sym.is_noreturn;
 }
 
 // ---------------------------------------------------------------------------
@@ -4267,6 +4422,76 @@ fn expectClean(text: []const u8) !void {
         for (ctx.reporter.list.items) |diag| std.debug.print("  {s}: {s}\n", .{ diag.code, diag.message });
         return error.UnexpectedDiagnostic;
     }
+}
+
+test "semantic accepts the atomic read-modify-write builtins and a fence" {
+    try expectClean(
+        \\fn main() i32 {
+        \\    var x: u32 = 0;
+        \\    let p: *u32 = &x;
+        \\    let old: u32 = atomic_exchange(p, 7, acq_rel);
+        \\    let sum: u32 = atomic_fetch_add(p, 1, relaxed);
+        \\    let masked: u32 = atomic_fetch_and(p, 3, release);
+        \\    var expected: u32 = 8;
+        \\    let ok: bool = atomic_compare_exchange(p, &expected, 9, seq_cst, acquire);
+        \\    atomic_fence(seq_cst);
+        \\    return (old + sum + masked + (ok as u32)) as i32;
+        \\}
+    );
+}
+
+test "a compare-exchange failure ordering must be a load ordering" {
+    // Release and acq_rel have no load half to express, so the failure side
+    // rejects them the same way a load does.
+    try expectOnlyError(
+        \\fn main() i32 {
+        \\    var x: u32 = 0;
+        \\    var expected: u32 = 0;
+        \\    let ok: bool = atomic_compare_exchange(&x, &expected, 1, acquire, release);
+        \\    return ok as i32;
+        \\}
+    , "E0527");
+}
+
+test "a compare-exchange failure ordering may not be stronger than its success" {
+    // A relaxed success with an acquire failure would give the failure half
+    // ordering the success half never promised (C11; LLVM verifies the same
+    // rule, so accepting it here would emit IR the verifier rejects).
+    try expectOnlyError(
+        \\fn main() i32 {
+        \\    var x: u32 = 0;
+        \\    var expected: u32 = 0;
+        \\    let ok: bool = atomic_compare_exchange(&x, &expected, 1, relaxed, acquire);
+        \\    return ok as i32;
+        \\}
+    , "E0527");
+}
+
+test "an atomic fetch needs a pointer to an integer" {
+    // Exchange and compare-exchange are defined on pointers too; the fetch
+    // operations are arithmetic, so a pointer element is rejected by name.
+    try expectOnlyError(
+        \\fn main() i32 {
+        \\    var x: u32 = 0;
+        \\    var p: *u32 = &x;
+        \\    let q: **u32 = &p;
+        \\    let old: **u32 = atomic_fetch_add(q, p, relaxed);
+        \\    return 0;
+        \\}
+    , "E0526");
+}
+
+test "a compare-exchange expected operand points to the target's type" {
+    // The failure half writes the observed value through that pointer, so it
+    // must be a pointer to the same type the target holds.
+    try expectOnlyError(
+        \\fn main() i32 {
+        \\    var x: u32 = 0;
+        \\    var other: u64 = 0;
+        \\    let ok: bool = atomic_compare_exchange(&x, &other, 1, seq_cst, seq_cst);
+        \\    return ok as i32;
+        \\}
+    , "E0526");
 }
 
 test "C ABI boundary classification follows Clang's leaf registers" {
@@ -6308,4 +6533,25 @@ test "a fallible boundary outcome is classified like any aggregate" {
     try testing.expect(i64_outcome != null);
     const wide_class = aggregateBoundaryClassFor(i64_outcome.?, true).?;
     try testing.expect(wide_class.eql(.{ .pair = .{ .first = .i8, .second = .i64 } }));
+}
+
+test "a call to a noreturn function ends the path it is on" {
+    // The callee never comes back, so a function may end on the call with
+    // no `return` after it -- this is the E0414 contract, honoured.
+    try expectClean("fn main() i32 {\n fail();\n}\n" ++ "noreturn fn fail() void {\n while (true) {\n}\n}\n");
+    // Same through an extern declaration: the attribute lives on the symbol.
+    try expectClean("fn main() i32 {\n exit(3);\n}\nextern noreturn fn exit(code: i32) void;\n");
+    // A non-void noreturn function may diverge in a loop like any other.
+    try expectClean("fn main() i32 {\n return 0;\n}\nnoreturn fn spin() i32 {\n while (true) {\n}\n}\n");
+}
+
+test "E0541: a noreturn function must not return, raise, or reach its end" {
+    // Falls off the end: nothing diverges.
+    try expectOnlyError("noreturn fn bad() void {\n}\n", "E0541");
+    // An explicit return hands control straight back.
+    try expectOnlyError("noreturn fn bad() i32 {\n return 1;\n}\n", "E0541");
+    // A raise comes back to the caller as an error outcome -- also a return.
+    try expectOnlyError("enum E {\n A,\n}\nnoreturn fn bad() void throws E {\n raise E.A;\n}\n", "E0541");
+    // A return nested in an `if` is still a return.
+    try expectOnlyError("noreturn fn bad() i32 {\n if (true) {\n return 1;\n }\n while (true) {\n}\n}\n", "E0541");
 }

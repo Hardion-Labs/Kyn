@@ -6,6 +6,170 @@ not run.
 
 ---
 
+## 2026-12-17 — Inline-assembly design doc (increment 6)
+
+- **Area:** documentation only — the roadmap requires a written design
+  *before* any inline-assembly code; this is that document.
+- **What changed:** new
+  [`docs/development/INLINE_ASSEMBLY_DESIGN.md`](INLINE_ASSEMBLY_DESIGN.md),
+  status **proposed**: language surface (`asm` statement, GNU-ordered
+  colon sections, positional `%N` operands, no `volatile` marker because
+  every statement is `sideeffect`), specified evaluation order, memory
+  semantics (`"memory"` is a compiler barrier, not a fence), control-flow
+  rules (`asm` does not diverge; the `E0541`/`while (true)` interplay
+  spelled out), unchecked-by-decision safety posture (no `unsafe` block —
+  design-principles §6), the IR/LLVM mapping, a diagnostics table whose
+  codes are allocated only at implementation, an explicit out-of-scope
+  list, and a five-step implementation plan (§10) with gates.
+- **Measurements it rests on (executed this increment, clang 22.1.8 via
+  the `zig cc` shim):** the exact `call ... asm sideeffect` spellings for
+  0, 1 and 2 outputs (`void`, scalar, `{ i32, i32 }` struct with
+  `extractvalue`); the GNU→LLVM template escaping rules (`%N`→`$N`,
+  `%%`→`%`, `$`→`$$`, `\n`→`\0A`, `\t`→`\09`); a hand-written minimal
+  `.ll` re-parsed with `zig cc -c` **without** clang's implicit clobbers;
+  `objdump` confirmation of `nop`, `mov %edi,%eax` and `cpuid` (`0f a2`)
+  in the assembled objects.
+- **Also linked from:** `roadmap.md` (bundle item), `IMPLEMENTATION_ORDER.md`,
+  `IMPLEMENTATION_STATUS.md` (new `defined-not-implemented` row),
+  `AGENTE.md` §13 canonical development set.
+- **Gates (local):** `zig fmt --check` ok (no code touched);
+  `check_docs_links.py` 37 files ok; `check_diagnostic_docs.py` 182 codes
+  unchanged ok; `zig build` / `zig build test` / integration unaffected
+  (documentation only) and re-run green before the PR — 424/0 in both
+  profiles. All gates ran in CI on PR #120: **Build and test passed,
+  2m33s**; merged to `review` as `638fd88`.
+
+## 2026-12-17 — Function attribute: `noreturn` (increment 5)
+
+- **Area:** function declarations and IR attributes (P1 increment 5 of the
+  P0/P1 plan; the first of the audited attributes, per the queue in
+  `IMPLEMENTATION_ORDER.md`).
+- **What changed (code):**
+  - `token.zig` — `noreturn` is a keyword (`kw_noreturn`).
+  - `parser.zig` — statement/declaration modifier like `extern` and
+    `export`, accepted in either order: `noreturn fn`, `extern noreturn
+    fn`, `noreturn extern fn`, `export noreturn fn`, `noreturn export fn`.
+    A `noreturn` that is not followed by `fn` is `E0201` (the existing
+    generic "expected a specific token" code — no new parse code).
+  - `ast.zig` / `symbol.zig` — `FnDecl.is_noreturn` and
+    `Symbol.is_noreturn`, set alongside `is_extern`/`is_export` at both
+    symbol-creation sites.
+  - `sema.zig` — `checkFunction` gives a `noreturn` function the sharper
+    contract: a body that `return`s, `raise`s, or may reach its end is
+    `E0541` (one code, three message variants, following the `E0527`
+    precedent). The end-reachability analysis (`stmtAlwaysReturns`) now
+    treats an expression statement that calls a `noreturn` function as
+    diverging, so (a) a `noreturn` body may end on such a call and (b) a
+    value function ending on one no longer trips `E0414` — the call's
+    callee symbol is already filled when the analysis runs. The loop
+    divergence rule (AD-14) is untouched.
+  - `ir.zig` / `backend/llvm.zig` — `Function.noreturn`, set from
+    `fd.is_noreturn` at both `ir.Function` creation sites; the emitters
+    print the LLVM `noreturn` attribute on `define` and on `declare`
+    (precedent: `declare void @llvm.trap() noreturn nounwind`).
+- **Attribute audit (recorded, not implemented here):** linkage
+  (`export`/`extern`/`private`), `variadic` and `throws` were already
+  implemented; `section`, `callconv`, `inline`, `pure`/`const` and
+  `alias`/`weak` remain defined-not-implemented and are now rows in
+  `IMPLEMENTATION_STATUS.md` and the §4 queue of
+  `PROJECT_ARCHITECTURE_AUDIT.md`. Each needs a language decision before
+  syntax.
+- **Design note:** `noreturn` is a declaration attribute, not a type —
+  recorded as AD-15, consistent with the freestanding increment's
+  decision that no `noreturn` type exists.
+- **Tests:** parser (all five modifier orders parse; `noreturn var` →
+  `E0201`); sema (`expectClean`: a function ending on a `noreturn` call,
+  an extern `exit`, a diverging non-void `noreturn`; four `E0541`
+  negatives: falls off the end, `return`, `raise`, `return` nested in an
+  `if`); `zig build test` IR-text test asserting `@spin() noreturn {` on
+  the definition and `declare void @halt() noreturn` on the extern;
+  positive case `tests/integration/cases/noreturn.kyn` — `classify`
+  ends on `exit(2)` with no `return` after it and `main` ends on
+  `exit(...)` (the end-reachability extension exercised as a fixture),
+  exits 42 (`noreturn.exit`); `run.sh` IR greps for both the `define`
+  and the `declare` attribute.
+- **Gates (local, Zig 0.17.0 via the PyPI wheel, `clang` shimmed with
+  `zig cc`):** `zig fmt --check build.zig compiler build-system tools`
+  ok; `zig build` ok; `zig build test` 201/201; `check_docs_links.py`
+  36 files ok; `check_diagnostic_docs.py` 182 codes ok (E0541 added —
+  the first new code since the audit baseline); integration **424/0 in
+  Debug and 424/0 in ReleaseSafe** (shim toolchain, reported as local;
+  CI remains the authority for the gate claim). The integration run
+  itself executes both doc checks and the new IR greps. All gates ran in
+  CI on PR #119: **Build and test passed, 1m49s**; merged to `review` as
+  `3d75ad0`.
+- **Not done:** the remaining attributes in the audit table (each needs
+  its own decision + increment); intrinsic recognition (queue: increment
+  6 is the assembly design doc); no `noreturn` *type* (AD-15); a
+  module-qualified callee (`mod.fail()`) is not yet recognised by the
+  divergence analysis — only a direct call by name is (conservative:
+  such a call still counts as returning, which can only over-report
+  `E0414`, never under-report it).
+
+## 2026-12-17 — P1 atomics: exchange, compare-exchange, fetch operations, fences (TD-5)
+
+- **Area:** compiler atomics (P1 increment 4 of the P0/P1 plan).
+- **What changed (code):**
+  - `types.zig` — `AtomicRmwOp` (shared by the AST and the IR, like
+    `MemoryOrder`) and `MemoryOrder.isLoadOrder()`.
+  - `ast.zig` / `parser.zig` — four new builtin forms recognized in call
+    position, no word reserved: `atomic_exchange(p, v, order)`,
+    `atomic_compare_exchange(p, &expected, desired, success, failure)`,
+    `atomic_fetch_{add,sub,and,or,xor}(p, v, order)` and
+    `atomic_fence(order)`. `E0524` covers the new arities, `E0525` the new
+    reserved names, `E0523` reads both compare-exchange orders.
+  - `sema.zig` — checks per operation: exchange and the fetch operations
+    accept every order (each reads and writes); the compare-exchange failure
+    half must be a load ordering and no stronger than its success half
+    (`orderStronger`, the C11/LLVM lattice: `acquire` under `release` is
+    allowed, `seq_cst` under either one-sided half is not) — `E0527`; a
+    fetch needs an integer element and the expected operand a pointer to the
+    target's type — `E0526`; const targets — `E0442`. The order checker was
+    extended in place, not replaced.
+  - `ir.zig` / `backend/llvm.zig` — `atomic_rmw`, `cmpxchg` and `fence`
+    instructions; the lowering emits `atomicrmw`, `cmpxchg` (with the
+    observed-value write-back clang also emits) and `fence`. A relaxed fence
+    emits **no instruction**: C11 defines it as ordering no access, and a
+    stronger fence would invent an ordering the source did not ask for. A
+    `*volatile T` keeps both properties (`atomicrmw volatile`, `cmpxchg
+    volatile`).
+- **Semantics recorded (§5.12, now "Atomic operations"):** operations table,
+  the order rules for every operation, test-and-set/clear as the
+  exchange/store pattern on a one-byte object (C11's `atomic_flag` follows
+  the same route), and lock-free statements only where `objdump` measures
+  them.
+- **Tests:** parser (all builtins parse; `E0523`/`E0524`/`E0525` on the new
+  names); sema (`expectClean` for the valid forms plus four negatives: a
+  release failure, a failure stronger than its success, a fetch on a pointer
+  element, a mismatched expected pointer); `zig build test` IR test asserting
+  the orderings as written and exactly one `fence` (seq_cst emitted, relaxed
+  not); positive case `tests/integration/cases/atomic_rmw.kyn` (all six
+  read-modify-writes, both compare-exchange outcomes, both fences; exit 130);
+  `run.sh` IR greps and an `objdump` machine-code check (`xchg` and locked
+  fetch instructions on x86_64 — the only place a lock-free statement is
+  made).
+- **Local toolchain note:** `clang` is absent, but Zig 0.17.0's bundled
+  clang runs through a `zig cc` shim, which made two extra local checks
+  possible: the emitted `.ll` is parsed by LLVM (`zig cc -c`) and the full
+  integration suite runs — **422/0 in Debug and 422/0 in ReleaseSafe**. CI
+  remains the authority for the integration gate.
+- **Gates (local, Zig 0.17.0):** `zig fmt --check build.zig compiler
+  build-system tools` ok; `zig build` ok; `zig build test` 196/196;
+  `check_docs_links.py` 36 files ok; `check_diagnostic_docs.py` 181 codes ok
+  (no new codes: the existing five cover the new surface); integration
+  422/0 Debug and 422/0 ReleaseSafe (shim toolchain, informational).
+  Both ran in CI on PR #118: **Build and test passed, 2m25s**. Merged to
+  `review` as `a6ea810`.
+- **Also this turn:** PR #117 promoted the then-current `review` state
+  (increments 1–3) to `main` — CI pass 2m57s, merged as `d01d03c`. The
+  GitHub merge API returned 500s for about 25 minutes (all methods,
+  including REST); the merge succeeded unchanged once the service
+  recovered.
+- **Not done:** threads and a concurrency harness (v0.1 has no threads,
+  memory-model §5); a distinct `atomic_flag` type (documented as the
+  exchange/store pattern instead); 128-bit atomics (rejected by `E0526`, as
+  before).
+
 ## 2026-12-17 — P1 volatile: aggregate assignment lowered, slice-cast hole closed (TD-4)
 
 - **Area:** compiler volatile lowering (P1 increment 3 of the P0/P1 plan).
