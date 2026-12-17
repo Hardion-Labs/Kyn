@@ -53,9 +53,11 @@ not run.
     as `i64 1`, `i64 10`, `i64 2`; zero `getelementptr` in the module.
   - `check_docs_links.py`, `check_diagnostic_docs.py` — pass (182 codes).
 - **Not executed here:** `zig build integration` (needs clang, absent in
-  this sandbox) and `check_versions.py` (needs built binaries on PATH — the
-  suite runs in CI). The ABI differential fixture is therefore validated by
-  CI, not locally.
+  this sandbox) and `check_versions.py` (needs built binaries on PATH).
+  Both ran in CI on PR #115: **Build and test passed, 2m9s** — fmt, build,
+  unit tests, the full integration suite (Debug and ReleaseSafe, including
+  the new `abi/layout_bitfield_offset` clang differential) and the
+  ReleaseSafe toolchain build. Merged to `review` as `45440ec`.
 - **Not changed:** no language surface change; every existing fixture keeps
   its expected values (they were already the frontend's numbers).
 

@@ -35,10 +35,11 @@ testable and useful to more than one area. One item per cycle.
       `sizeof`/`alignof`/`offsetof` in lowered code (audit F-2 / TD-2) —
       done 2026-12-17: backend returns frontend constants; the IR layout
       query instructions are deleted; `E0608` internal backstop.
-- [ ] Re-run `zig build test` + `zig build integration` and record results
-      in [IMPLEMENTATION_LOG.md](development/IMPLEMENTATION_LOG.md)
-      (`zig build test` green locally on 2026-12-17 with Zig 0.17.0;
-      integration runs in CI — record when the increment's CI is green).
+- [x] Re-run `zig build test` + `zig build integration` and record results
+      in [IMPLEMENTATION_LOG.md](development/IMPLEMENTATION_LOG.md) —
+      `zig build test` green locally on 2026-12-17 (Zig 0.17.0) and the
+      full CI suite (fmt, build, unit, integration Debug + ReleaseSafe,
+      ReleaseSafe build) green on PR #115, 2m9s.
 
 ### P1 — Core systems capabilities
 
