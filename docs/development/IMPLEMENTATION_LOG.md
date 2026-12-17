@@ -38,6 +38,9 @@ not run.
   (documentation only) and re-run green before the PR — 424/0 in both
   profiles. All gates ran in CI on PR #120: **Build and test passed,
   2m33s**; merged to `review` as `638fd88`.
+- **Promotion:** PR #121 promoted `review` (increments 1–6) to `main` —
+  CI pass 3m46s, merged as `0bfc0c2`. `main` and `review` now carry the
+  same increment line.
 
 ## 2026-12-17 — Function attribute: `noreturn` (increment 5)
 
