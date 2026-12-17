@@ -1,8 +1,11 @@
 // A slice does not carry volatility, so slicing a volatile array would make its
-// accesses ordinary. It is rejected until slices can carry the qualifier.
+// accesses ordinary. Both the slicing form and the cast forms that build the
+// same slice from a volatile pointer are rejected (language reference §5.11).
 fn main() i32 {
     var arr: [4]u32 = [0, 0, 0, 0];
     let q: *volatile [4]u32 = &arr as *volatile [4]u32;
     let part: []u32 = (*q)[0..2];
+    let via_cast: []u32 = q as []u32;
+    let via_addr: []u32 = &(*q) as []u32;
     return 0;
 }

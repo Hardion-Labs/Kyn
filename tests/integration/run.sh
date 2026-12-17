@@ -854,6 +854,18 @@ else
     bad "volatile member, element and bitfield access lower to volatile accesses" "$(cat "$TMP/volatile-members-llvm.stderr")"
 fi
 
+# An aggregate store through a volatile pointer is one volatile store of the
+# complete value; the target is never read back, so the module must contain no
+# volatile load at all (the assignment's value comes from the stored value).
+volatile_agg_ll="$TMP/volatile_aggregate_assign.ll"
+if "$KYNC" emit-llvm "$ROOT/tests/integration/cases/volatile_aggregate_assign.kyn" -o "$volatile_agg_ll" >/dev/null 2>"$TMP/volatile-aggregate-llvm.stderr" \
+    && grep -q "store volatile %struct" "$volatile_agg_ll" \
+    && ! grep -q "load volatile" "$volatile_agg_ll"; then
+    ok "volatile aggregate store lowers to a volatile store with no read-back"
+else
+    bad "volatile aggregate store lowers to a volatile store with no read-back" "$(cat "$TMP/volatile-aggregate-llvm.stderr")"
+fi
+
 # Atomic accesses: the memory order must reach LLVM, a volatile atomic must keep
 # both properties, and on x86_64 a seq_cst store must be a full barrier (xchg).
 # The instruction check needs objdump; a missing tool is a failure, not a skip.
