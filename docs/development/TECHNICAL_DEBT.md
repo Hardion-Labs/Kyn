@@ -75,21 +75,35 @@ resolution and validation.
 - **Validation:** unit tests over two target widths plus an executed 32-bit
   fixture before any matrix change.
 
-### TD-4 — Volatile is partial — `OPEN` (P1, Increment 3)
+### TD-4 — Volatile is partial — `FIXED` (2026-12-17, P1 Increment 3)
 
 - **Root cause:** aggregate assignment through a volatile pointer (`E0498`)
   and slicing a volatile array (`E0499`) were rejected rather than lowered
-  — an honest refusal, but it blocks MMIO structs.
-- **Architectural impact:** MMIO code cannot copy a register block or take
-  a volatile slice; no correctness risk, a capability gap.
-- **Dependencies:** element-wise lowering through the existing volatile
-  load/store path; no layout work required (P0 now stable).
-- **Resolution:** lower both forms as element-wise volatile access where
-  volatile semantics are preservable; keep a precise diagnostic for any
-  form that cannot be lowered correctly.
-- **Validation:** IR tests asserting `load volatile`/`store volatile` for
-  every supported form, MMIO-oriented fixtures, and negative tests for the
-  remaining refusals.
+  — an honest refusal, but it blocked MMIO structs. A second hole let
+  `address_of` drop the qualifier: `&(*q)` for a `q: *volatile [N]T` produced
+  a plain `*[N]T`, so the cast `&(*q) as []T` (and `q as []T`, which never
+  checked the qualifier) formed a slice without ever tripping `E0499`.
+- **Architectural impact:** MMIO code could not copy a register block; the
+  slice refusal could be walked around with a cast, silently making every
+  access through the slice ordinary.
+- **Dependencies:** none beyond the volatile load/store path (P0 layout work
+  was already merged).
+- **Resolution:** aggregate assignment now lowers as a single volatile store
+  of the complete value — the value is materialized once, written with one
+  `store volatile`, and the target is never read back, so the value of the
+  assignment is the value stored (language reference §5.11). `address_of`
+  keeps the qualifier of a volatile location, and `checkCast` rejects every
+  slice formed from a volatile pointer (`q as []T`, `&(*q) as []T`) with
+  `E0499`, which now has one meaning: a slice cannot carry volatility.
+  Slice formation stays rejected by design — carrying `volatile` on a slice
+  would be a type-system feature, not a lowering gap.
+- **Validation:** positive case `tests/integration/cases/volatile_aggregate_assign.kyn`
+  (copy, initializer and value forms, exit 22), an IR check in `run.sh`
+  (a `store volatile %struct` with no `load volatile` in the module) and the
+  `zig build test` IR test `an aggregate store through a volatile pointer is
+  volatile with no read-back` (exactly two volatile stores, zero volatile
+  loads); `tests/integration/errors/volatile_slice.kyn` covers all three
+  refused slice forms.
 
 ### TD-5 — Atomics are partial — `OPEN` (P1, Increment 4)
 

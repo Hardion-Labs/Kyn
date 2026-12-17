@@ -41,7 +41,7 @@ implemented from planned claims.
 | Modules and imports | [../language-reference.md](../language-reference.md) §3.1 | Implemented (packages/re-exports: Proposed) |
 | Safety model and profiles | [../safety-model.md](../safety-model.md) | Implemented (checks listed there) |
 | Undefined behavior | [../safety-model.md](../safety-model.md) §3 · [../memory-model.md](../memory-model.md) §6 | Implemented (documented UB list) |
-| Volatile | [../language-reference.md](../language-reference.md) §5.11 | Partial: implemented for scalar/member/element access; aggregate forms rejected (`E0498`/`E0499`) |
+| Volatile | [../language-reference.md](../language-reference.md) §5.11 | Implemented: scalar, member, element and bitfield access plus aggregate assignment lower to volatile accesses; forming a slice from volatile memory is rejected (`E0499`) |
 | Atomics | [../language-reference.md](../language-reference.md) §5.12 · [../memory-model.md](../memory-model.md) §5 | Partial: load/store with orders; RMW and fences **Defined, not implemented** |
 | Concurrency | [../memory-model.md](../memory-model.md) §5 | Partial: atomics only; threads and synchronization **Proposed** (std-layer) |
 | Diagnostics | [../diagnostics.md](../diagnostics.md) | Implemented (181 stable codes) |

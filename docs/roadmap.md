@@ -43,7 +43,9 @@ testable and useful to more than one area. One item per cycle.
 
 ### P1 — Core systems capabilities
 
-- [ ] Complete volatile lowering (aggregate assignment, slicing) — TD-4.
+- [x] Complete volatile lowering (aggregate assignment) and close the
+      slice-cast hole — TD-4; forming a slice from volatile memory stays
+      rejected by design (§5.11).
 - [ ] Complete atomics: exchange, compare-exchange, fetch operations,
       fences — TD-5, with generated-code tests.
 - [ ] Inline assembly, compiler intrinsics, `noreturn`, calling-convention
