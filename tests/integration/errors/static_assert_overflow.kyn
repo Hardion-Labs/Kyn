@@ -1,0 +1,2 @@
+_Static_assert((200 as u8) + (100 as u8) == 44, "wraps in a constant");
+fn main() i32 { return 0; }

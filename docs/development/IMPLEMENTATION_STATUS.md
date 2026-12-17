@@ -32,6 +32,12 @@ wins; reconcile immediately. The long-form engineering record stays in
 | Explicit code-generation targets (`--target`) | `[DONE]` | §39; `target.zig`; non-SysV targets reject aggregates (`E0473`) |
 | Target matrix (LP64 little-endian only; ILP32, big-endian and wasm refused with the reason) | `[DONE]` | §75; `target.zig` (`matrix`, `matrixLookup`); `abi.md` §8.1; 3 unit tests + 4 integration checks |
 | Fallible signatures at a C boundary | `[DONE]` | §74; `design-errors.md` §9, `abi.md` §12; `errors_cabi_fallible*` interop fixtures; only `main` rejected by `E0513` |
+| Constant evaluation (typed, no LLVM): literals, unary, binary, shifts, casts, short-circuit | `[PARTIAL]` | `compiler/consteval.zig`; overflow, division, shift and cast rules in `docs/constant-expressions.md`; identifiers not evaluated; older evaluators in `sema.zig`/`analyzer.zig` still separate |
+| `sizeof(T)`, `alignof(T)` | `[DONE]` for types | LLVM constant expressions (`llvm.zig`), `sizeof_*` checks; `E0528`; no expression form |
+| `offsetof(T, member)` (direct members of struct and union) | `[DONE]` | byte offset from the layout walk (`Placed.byte_offset`), LLVM slot at run time; Clang comparison in `docs/constant-expressions.md` §4; `E0535`–`E0538` |
+| `_Static_assert(cond, "msg");` (top level) | `[DONE]` | evaluated in sema, no IR; `E0531`–`E0534`; `layout_offsetof_static_assert` |
+| `_Static_assert` in a block, `const` globals in constant expressions | `[MISSING]` | not parsed / identifiers not evaluated |
+| `usize` derived from the target width | `[MISSING]` | fixed at 64 bits; see `CONSTANT_EVALUATION_ROADMAP.md` §4 |
 | Closures, lambdas | `[MISSING]` | needs an allocation/ownership story |
 | Generics, traits, operator overloading | `[MISSING]` | out of scope for v0.1 |
 | `switch`, `do`, `goto`, labels | `[MISSING]` | deliberately absent; `E0221` |

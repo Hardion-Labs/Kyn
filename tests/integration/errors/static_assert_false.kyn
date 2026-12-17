@@ -1,0 +1,2 @@
+_Static_assert(sizeof(u64) == 4, "u64 must be 8 bytes");
+fn main() i32 { return 0; }

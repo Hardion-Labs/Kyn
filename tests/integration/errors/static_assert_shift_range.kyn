@@ -1,0 +1,2 @@
+_Static_assert((1 as u8) << 9 == 0, "shift past the width");
+fn main() i32 { return 0; }

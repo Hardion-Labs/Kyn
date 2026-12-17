@@ -1,0 +1,2 @@
+_Static_assert(10 / (3 - 3) == 0, "division by zero");
+fn main() i32 { return 0; }

@@ -55,6 +55,12 @@ to more than one area. Correctness and diagnostics outrank features.
    in QEMU. QEMU is not installed in this environment and cannot be installed
    from the allowed hosts, so that last step is blocked.
 
+10. **Constant evaluation, `offsetof`, `_Static_assert` — partial** (`CONSTANT_EVALUATION_ROADMAP.md`,
+   `constant-expressions.md`). Typed evaluator, `offsetof` from the layout walk,
+   top-level `_Static_assert`. Still open: identifiers in constants, block-level
+   `_Static_assert`, folding the two older evaluators into one, and a
+   target-derived `usize`.
+
 ## Blocked
 
 | Item | Blocked by |
