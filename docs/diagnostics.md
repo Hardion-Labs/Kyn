@@ -144,7 +144,7 @@ unsupported construct or an internal compiler invariant violation.
 | `E0470` | imported module has no declaration with that name |
 | `E0471` | unqualified imported name is ambiguous |
 | `E0472` | external function symbol has conflicting declarations or definitions |
-| `E0473` | aggregate parameter or return layout is unsupported at the C ABI boundary |
+| `E0473` | aggregate parameter, return or outcome layout is unsupported at the C ABI boundary, or a boundary function with an aggregate signature is used as a function value |
 | `E0474` | variadic declaration is neither `export` nor `extern`, or has no fixed parameter |
 | `E0475` | argument cannot be passed to a variadic `extern` function |
 | `E0476` | exported global has a layout the C ABI target cannot represent |
@@ -165,13 +165,31 @@ unsupported construct or an internal compiler invariant violation.
 | `E0494` | a `match` scrutinee is not an integer, `bool` or enum, or a pattern's type cannot be compared with it |
 | `E0495` | a `match` has no wildcard arm, so it is not exhaustive; or more than one wildcard |
 | `E0496` | a `match` arm can never run: it follows the wildcard, or it repeats a value already matched |
+| `E0497` | a pointer type repeats a qualifier, such as `*volatile volatile i32` or `*const const i32` |
+| `E0498` | an aggregate is assigned through a `*volatile T` pointer, which is not volatile-lowered yet |
+| `E0499` | a volatile array is sliced, which would make its accesses ordinary; a slice does not carry volatility |
+| `E0523` | an atomic access names a memory order other than relaxed, acquire, release, acq_rel or seq_cst |
+| `E0524` | an atomic builtin is called with the wrong number of arguments (`atomic_load` takes 2, `atomic_store` takes 3) |
+| `E0525` | a function is declared with the name of an atomic builtin, which would shadow the builtin's calls |
+| `E0526` | an atomic access names a type it does not support: a pointer to an integer wider than 64 bits, an aggregate, or a non-pointer operand |
+| `E0527` | a memory order is invalid for the operation: a load cannot be release or acq_rel, a store cannot be acquire or acq_rel |
+| `E0528` | `sizeof(T)` or `alignof(T)` names a type with no size (`void`, a slice), or has no type between its parentheses |
+| `E0531` | a `_Static_assert` condition is `false`; the message is shown in the diagnostic |
+| `E0532` | a `_Static_assert` condition needs a runtime value (an identifier, a call, a load), so it is not a constant expression |
+| `E0533` | a `_Static_assert` condition is not `bool` (an integer is not a condition; compare it explicitly) |
+| `E0534` | the message of `_Static_assert` is not a string literal |
+| `E0535` | `offsetof` names a type that is not a struct or union, or one whose layout is not yet computed |
+| `E0536` | `offsetof` names a member the struct or union does not have as a direct member (promoted members are not found by name) |
+| `E0537` | `offsetof` names a bitfield, which has no byte offset |
+| `E0538` | `offsetof(T, member)` or `_Static_assert(cond, "msg");` is malformed: a missing part, or a member that is not a name |
+| `E0540` | a `const` depends on itself, directly or through other constants; the message names the chain, e.g. `A -> B -> A` |
 | `E0507` | a tagged union's variant declares an explicit discriminant, which is assigned automatically |
 | `E0508` | a tagged union's payload has no known size or a layout the emitted type cannot mirror |
 | `E0509` | a variant construction passes the wrong number of arguments, or a payload of the wrong type |
 | `E0510` | a match arm binds a payload for a variant that carries none |
 | `E0511` | `return`, `break` or `continue` inside a `defer`/`errdefer`: the body runs while the enclosing block is being left |
 | `E0512` | `throws` is not followed by an enum error type |
-| `E0513` | `throws` on an `extern`, `export` or entry-point function: errors have no C ABI representation in this increment |
+| `E0513` | `throws` on the entry-point function `main`: the C runtime calls it and expects its declared return type |
 | `E0514` | `raise` used inside a function that does not declare `throws E` |
 | `E0515` | `raise` argument is not exactly the function's declared error type |
 | `E0516` | `try` used inside a function that does not declare `throws E` |

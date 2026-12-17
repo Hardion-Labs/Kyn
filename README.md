@@ -15,7 +15,7 @@
 
 [![License](https://img.shields.io/badge/license-MIT-3DA639?style=for-the-badge&logo=opensourceinitiative&logoColor=white)](LICENSE)
 [![Status](https://img.shields.io/badge/status-alpha-critical?style=for-the-badge)](#-current-limitations)
-[![Version](https://img.shields.io/badge/version-0.1.0--alpha.4-blue?style=for-the-badge)](#)
+[![Version](https://img.shields.io/badge/version-0.1.0--alpha.6-blue?style=for-the-badge)](#)
 [![Zig](https://img.shields.io/badge/Zig-0.17.0-F7A41D?style=for-the-badge&logo=zig&logoColor=white)](https://ziglang.org)
 [![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen?style=for-the-badge)](https://github.com/Hardion-Labs/Kyn/pulls)
 
@@ -431,8 +431,10 @@ build.zig            Builds the toolchain and wires test steps
 | Milestone | Status |
 |:---|:---|
 | `v0.1.0-alpha.6` — current principal preview | ✅ [Published](https://github.com/Hardion-Labs/Kyn/releases/tag/v0.1.0-alpha.6) |
-| `v0.1.0-alpha.4` — previous preview | ✅ [Published](https://github.com/Hardion-Labs/Kyn/releases/tag/v0.1.0-alpha.4) |
+| `v0.1.0-alpha.5` — earlier preview | ✅ [Published](https://github.com/Hardion-Labs/Kyn/releases/tag/v0.1.0-alpha.5) |
+| `v0.1.0-alpha.4` — earlier preview | ✅ [Published](https://github.com/Hardion-Labs/Kyn/releases/tag/v0.1.0-alpha.4) |
 | Explicit code-generation targets (`kync --target`) with the `E0473` ABI guard | ✅ Shipped in `v0.1.0-alpha.6` |
+| Target matrix: LP64 little-endian only; ILP32, big-endian and wasm refused with the reason | ✅ Unreleased (this branch) |
 | Variadic `extern` declarations with C default argument promotions | ✅ Shipped in `v0.1.0-alpha.6` |
 | Variadic `export` definitions with context-typed `va_arg()` | ✅ Unreleased (this branch) |
 | First-class function values and indirect calls | ✅ Shipped in `v0.1.0-alpha.6` |

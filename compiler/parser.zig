@@ -5,6 +5,7 @@
 //! synchronization point so that one error does not hide the rest of the file.
 
 const std = @import("std");
+const types = @import("types.zig");
 const source = @import("source.zig");
 const token = @import("token.zig");
 const ast = @import("ast.zig");
@@ -182,6 +183,9 @@ pub const Parser = struct {
                 // from the modifier: only `align(` is a modifier, and a bare name
                 // keeps the generic error below.
                 const next_kind = self.peekAt(1).kind;
+                if (std.mem.eql(u8, tok.lexeme, "_Static_assert") and next_kind == .l_paren) {
+                    return try self.parseStaticAssert();
+                }
                 const is_align = std.mem.eql(u8, tok.lexeme, "align") and next_kind == .l_paren;
                 if (is_align) {
                     const align_start = self.peek().span;
@@ -207,6 +211,33 @@ pub const Parser = struct {
         }
     }
 
+    /// `atomic_load(p, order)` and `atomic_store(p, v, order)` are builtins, like
+    /// `va_arg()`: the order is a bare name in the last argument and is read here,
+    /// so no word is reserved. A function cannot take either name, because a call to
+    /// it would be read as the builtin.
+    fn atomicAccess(self: *Parser, callee: *ast.Expr, args: []*ast.Expr) !?ast.Expr.Kind {
+        if (callee.kind != .ident) return null;
+        const name = callee.kind.ident.name;
+        const is_load = std.mem.eql(u8, name, "atomic_load");
+        const is_store = std.mem.eql(u8, name, "atomic_store");
+        if (!is_load and !is_store) return null;
+        const want: usize = if (is_load) 2 else 3;
+        if (args.len != want) {
+            try self.reporter.err("E0524", callee.span, "'{s}' takes {d} arguments", .{ name, want });
+            return null;
+        }
+        const order_expr = args[want - 1];
+        const order: types.MemoryOrder = blk: {
+            if (order_expr.kind != .ident) break :blk null;
+            break :blk types.MemoryOrder.fromName(order_expr.kind.ident.name);
+        } orelse {
+            try self.reporter.err("E0523", order_expr.span, "unknown memory order; expected relaxed, acquire, release, acq_rel or seq_cst", .{});
+            return null;
+        };
+        if (is_load) return .{ .atomic_load = .{ .ptr = args[0], .order = order } };
+        return .{ .atomic_store = .{ .ptr = args[0], .value = args[1], .order = order } };
+    }
+
     fn parseFn(self: *Parser, is_extern: bool, is_export: bool) !?*ast.Decl {
         const start = self.peek().span;
         _ = try self.expect(.kw_fn, "to begin function declaration");
@@ -215,6 +246,9 @@ pub const Parser = struct {
             return null;
         }
         const name_tok = self.advance();
+        if (std.mem.eql(u8, name_tok.lexeme, "atomic_load") or std.mem.eql(u8, name_tok.lexeme, "atomic_store")) {
+            try self.reporter.err("E0525", name_tok.span, "'{s}' is a builtin and cannot be declared as a function", .{name_tok.lexeme});
+        }
 
         var params: std.ArrayList(ast.Param) = .empty;
         var is_variadic = false;
@@ -530,6 +564,7 @@ pub const Parser = struct {
             .name = name_tok.lexeme,
             .mutable = mutable,
             .is_global = true,
+            .is_const = start.kind == .kw_const,
             .ty_expr = ty_expr,
             .init = init_expr,
         };
@@ -593,12 +628,24 @@ pub const Parser = struct {
         }
         if (tok.kind == .star) {
             _ = self.advance();
-            const is_const = self.match(.kw_const);
+            var is_const = false;
+            var is_volatile = false;
+            while (true) {
+                if (self.check(.kw_const)) {
+                    const qualifier = self.advance();
+                    if (is_const) try self.reporter.err("E0497", qualifier.span, "duplicate 'const' qualifier on a pointer type", .{});
+                    is_const = true;
+                } else if (self.check(.kw_volatile)) {
+                    const qualifier = self.advance();
+                    if (is_volatile) try self.reporter.err("E0497", qualifier.span, "duplicate 'volatile' qualifier on a pointer type", .{});
+                    is_volatile = true;
+                } else break;
+            }
             const elem = (try self.parseType()) orelse return null;
             const expr = try self.allocator.create(ast.TypeExpr);
             expr.* = .{
                 .span = Span.join(tok.span, elem.span),
-                .kind = .{ .pointer = .{ .elem = elem, .is_const = is_const } },
+                .kind = .{ .pointer = .{ .elem = elem, .is_const = is_const, .is_volatile = is_volatile } },
             };
             return expr;
         }
@@ -1165,12 +1212,88 @@ pub const Parser = struct {
         return self.parsePostfix();
     }
 
+    /// `offsetof(T, member)`, after its `(` has been consumed. The member is a
+    /// bare identifier: it names a field, it is not an expression.
+    fn parseOffsetOf(self: *Parser, name_span: Span) Error!?*ast.Expr {
+        const type_expr = (try self.parseType()) orelse {
+            try self.reporter.err("E0538", name_span, "'offsetof' takes a type and a member: offsetof(T, member)", .{});
+            self.synchronize(.r_paren);
+            return null;
+        };
+        if (!try self.expect(.comma, "between the type and the member of 'offsetof'")) return null;
+        const member_tok = self.peek();
+        if (member_tok.kind != .identifier) {
+            try self.reporter.err("E0538", member_tok.span, "'offsetof' needs a member name, found {s}", .{token.describe(member_tok.kind)});
+            self.synchronize(.r_paren);
+            return null;
+        }
+        _ = self.advance();
+        if (!try self.expect(.r_paren, "after the member of 'offsetof'")) return null;
+        const node = try self.allocator.create(ast.Expr);
+        node.* = .{
+            .span = Span.join(name_span, self.peek().span),
+            .kind = .{ .offset_query = .{ .type_expr = type_expr, .member = member_tok.lexeme, .member_span = member_tok.span } },
+        };
+        return node;
+    }
+
+    /// `_Static_assert(condition, "message");`. The message must be a string
+    /// literal so the diagnostic can show it.
+    fn parseStaticAssert(self: *Parser) Error!?*ast.Decl {
+        const start = self.advance().span;
+        if (!try self.expect(.l_paren, "after '_Static_assert'")) return null;
+        const condition = (try self.parseExpr()) orelse {
+            try self.reporter.err("E0538", start, "'_Static_assert' needs a condition", .{});
+            self.synchronize(.semicolon);
+            return null;
+        };
+        if (!try self.expect(.comma, "between the condition and the message of '_Static_assert'")) return null;
+        const message_expr = (try self.parseExpr()) orelse return null;
+        if (message_expr.kind != .string_lit) {
+            try self.reporter.err("E0534", message_expr.span, "the message of '_Static_assert' must be a string literal", .{});
+            self.synchronize(.semicolon);
+            return null;
+        }
+        if (!try self.expect(.r_paren, "after the message of '_Static_assert'")) return null;
+        const end = self.peek().span;
+        if (!try self.expect(.semicolon, "after '_Static_assert(...)'")) return null;
+        const assert_node = try self.allocator.create(ast.Decl.StaticAssert);
+        assert_node.* = .{ .span = Span.join(start, end), .condition = condition, .message = message_expr.kind.string_lit.bytes };
+        const decl = try self.allocator.create(ast.Decl);
+        decl.* = .{ .span = assert_node.span, .kind = .{ .static_assert = assert_node } };
+        return decl;
+    }
+
     fn parsePostfix(self: *Parser) Error!?*ast.Expr {
         var expr = (try self.parsePrimary()) orelse return null;
         while (true) {
             switch (self.peek().kind) {
                 .l_paren => {
                     _ = self.advance();
+                    // `sizeof(T)` and `alignof(T)` name a type, which is not an
+                    // expression, so the operand is parsed as a type here.
+                    if (expr.kind == .ident and (std.mem.eql(u8, expr.kind.ident.name, "sizeof") or std.mem.eql(u8, expr.kind.ident.name, "alignof"))) {
+                        const is_align = std.mem.eql(u8, expr.kind.ident.name, "alignof");
+                        const type_expr = (try self.parseType()) orelse {
+                            try self.reporter.err("E0528", expr.span, "'{s}' needs a type between the parentheses", .{expr.kind.ident.name});
+                            return null;
+                        };
+                        _ = try self.expect(.r_paren, "after the type of 'sizeof' or 'alignof'");
+                        const node = try self.allocator.create(ast.Expr);
+                        node.* = .{
+                            .span = Span.join(expr.span, self.peek().span),
+                            .kind = .{ .layout_query = .{ .type_expr = type_expr, .is_align = is_align } },
+                        };
+                        expr = node;
+                        continue;
+                    }
+                    if (expr.kind == .ident and std.mem.eql(u8, expr.kind.ident.name, "offsetof")) {
+                        if (try self.parseOffsetOf(expr.span)) |node| {
+                            expr = node;
+                            continue;
+                        }
+                        return null;
+                    }
                     var args: std.ArrayList(*ast.Expr) = .empty;
                     if (!self.check(.r_paren)) {
                         while (true) {
@@ -1187,10 +1310,13 @@ pub const Parser = struct {
                     // Recognising it here keeps `va_arg` an ordinary identifier
                     // everywhere else, so no token is reserved for it.
                     const is_va_arg = expr.kind == .ident and std.mem.eql(u8, expr.kind.ident.name, "va_arg") and args.items.len == 0;
+                    const atomic = if (expr.kind == .ident) try self.atomicAccess(expr, args.items) else null;
                     node.* = .{
                         .span = Span.join(expr.span, self.peek().span),
                         .kind = if (is_va_arg)
                             .{ .va_arg = .{} }
+                        else if (atomic) |access|
+                            access
                         else
                             .{ .call = .{ .callee = expr, .args = try args.toOwnedSlice(self.allocator) } },
                     };
@@ -1746,6 +1872,58 @@ test "parse union and packed declarations" {
     const plain = program.decls[3].kind.struct_decl;
     try testing.expect(!plain.is_union);
     try testing.expect(!plain.is_packed);
+}
+
+test "atomic builtins parse with a memory order and no diagnostics" {
+    var ctx: TestContext = undefined;
+    try ctx.init(
+        \\fn main() i32 {
+        \\    var x: u32 = 0;
+        \\    let p: *u32 = &x;
+        \\    atomic_store(p, 5, release);
+        \\    return atomic_load(p, acquire) as i32;
+        \\}
+    );
+    defer ctx.deinit();
+    _ = try parseTest(ctx.src.text, &ctx);
+    try testing.expect(!ctx.reporter.hasErrors());
+}
+
+test "an unknown memory order is E0523" {
+    var ctx: TestContext = undefined;
+    try ctx.init(
+        \\fn main() i32 {
+        \\    var x: u32 = 0;
+        \\    let p: *u32 = &x;
+        \\    return atomic_load(p, sequential) as i32;
+        \\}
+    );
+    defer ctx.deinit();
+    _ = try parseTest(ctx.src.text, &ctx);
+    try testing.expect(ctx.reporter.hasErrors());
+    try testing.expectEqualStrings("E0523", ctx.reporter.list.items[0].code);
+}
+
+test "an atomic builtin takes exactly its operands: E0524" {
+    var ctx: TestContext = undefined;
+    try ctx.init(
+        \\fn main() i32 {
+        \\    var x: u32 = 0;
+        \\    let p: *u32 = &x;
+        \\    return atomic_load(p) as i32;
+        \\}
+    );
+    defer ctx.deinit();
+    _ = try parseTest(ctx.src.text, &ctx);
+    try testing.expectEqualStrings("E0524", ctx.reporter.list.items[0].code);
+}
+
+test "a function cannot be declared with a builtin atomic name: E0525" {
+    var ctx: TestContext = undefined;
+    try ctx.init("fn atomic_store() i32 { return 0; }");
+    defer ctx.deinit();
+    _ = try parseTest(ctx.src.text, &ctx);
+    try testing.expectEqualStrings("E0525", ctx.reporter.list.items[0].code);
 }
 
 test "a 'packed' that does not modify an aggregate is rejected" {

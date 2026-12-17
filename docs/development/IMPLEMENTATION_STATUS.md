@@ -15,7 +15,7 @@ wins; reconcile immediately. The long-form engineering record stays in
 
 | Item | Status | Evidence |
 | --- | --- | --- |
-| Source manager, lexer, tokens, diagnostics with stable codes | `[DONE]` | `compiler/source.zig`, `lexer.zig`, `diagnostics.zig`; 163 documented codes checked in CI |
+| Source manager, lexer, tokens, diagnostics with stable codes | `[DONE]` | `compiler/source.zig`, `lexer.zig`, `diagnostics.zig`; 171 documented codes checked in CI |
 | Recursive-descent parser, AST, spans, recovery | `[DONE]` | `parser.zig`, `ast.zig`; parser unit tests |
 | Name resolution, modules, relative imports, aliases, `private` | `[DONE]` | `sema.zig`; `modules/`, `module_*` fixtures |
 | Type system: primitives, widths `uN`/`iN`, pointers, slices, arrays | `[DONE]` | `types.zig`; `structs`, `arrays`, `const_slices` fixtures |
@@ -30,7 +30,15 @@ wins; reconcile immediately. The long-form engineering record stays in
 | Variadics: `extern` out, `export` in with `va_arg()` | `[DONE]` | §40, §52; `cabi_variadic*` |
 | First-class function values and indirect calls | `[DONE]` | §41; `errors_fn_ptr`, `cabi_function_pointer*` |
 | Explicit code-generation targets (`--target`) | `[DONE]` | §39; `target.zig`; non-SysV targets reject aggregates (`E0473`) |
-| Fallible signatures at a C boundary | `[MISSING]` | §8 of `design-errors.md`; rejected by `E0513` |
+| Target matrix (LP64 little-endian only; ILP32, big-endian and wasm refused with the reason) | `[DONE]` | §75; `target.zig` (`matrix`, `matrixLookup`); `abi.md` §8.1; 3 unit tests + 4 integration checks |
+| Fallible signatures at a C boundary | `[DONE]` | §74; `design-errors.md` §9, `abi.md` §12; `errors_cabi_fallible*` interop fixtures; only `main` rejected by `E0513` |
+| Constant evaluation (typed, no LLVM): literals, unary, binary, shifts, casts, short-circuit, one evaluator for every consumer | `[DONE]` | `compiler/consteval.zig`; `Sema.evalConstInt` removed; overflow, division, shift and cast rules in `docs/constant-expressions.md`; `E0503`–`E0505` from the checker and the analyzer alike |
+| `sizeof(T)`, `alignof(T)` | `[DONE]` for types | LLVM constant expressions (`llvm.zig`), `sizeof_*` checks; `E0528`; no expression form |
+| `offsetof(T, member)` (direct and promoted members) | `[DONE]` | byte offset from the layout walk (`Placed.byte_offset`); promoted members by the language's name rule, constant from the path sum; LLVM slot for direct members; Clang comparison in `docs/constant-expressions.md` §4 (x86_64 Linux); `E0535`–`E0538` |
+| `_Static_assert(cond, "msg");` (top level) | `[DONE]` | evaluated in sema, no IR; `E0531`–`E0534`; `layout_offsetof_static_assert` |
+| `const` globals in constant expressions (on-demand, cached, cycles as `E0540`) | `[DONE]` | `errors/const_cycle_*`, `errors/const_dep_*`, `cases/const_chain_cross`, `cases/const_cross_module` |
+| `_Static_assert` in a block | `[MISSING]` | not parsed |
+| `usize` derived from the target width | `[MISSING]` | fixed at 64 bits; see `CONSTANT_EVALUATION_ROADMAP.md` §4 |
 | Closures, lambdas | `[MISSING]` | needs an allocation/ownership story |
 | Generics, traits, operator overloading | `[MISSING]` | out of scope for v0.1 |
 | `switch`, `do`, `goto`, labels | `[MISSING]` | deliberately absent; `E0221` |
@@ -45,18 +53,18 @@ wins; reconcile immediately. The long-form engineering record stays in
 | Release-readiness gate | `[DONE]` | `tools/release-check.sh` |
 | Robustness/fuzz corpus | `[DONE]` | `tests/integration/robustness.py` (902 inputs) |
 | ELF header/section/symbol inspection | `[DONE]` | `tools/elf.zig` (library, 11 tests) + `kyn-elf`; `docs/tools/elf.md`; `elf inspection` integration section |
-| Project entry point (`kyn new/build/run/verify/inspect/clean`) | `[DONE]` | `tools/kyn.zig` + `tools/project.zig` (11 tests); `docs/tools/kyn.md`; `kyn entry point` integration section; shipped in release archives |
-| Binary size analyzer (per-symbol attribution, two-object comparison) | `[MISSING]` | next item; the section/symbol model it needs now exists |
-| Benchmark tool | `[MISSING]` | not started |
+| Binary size analyzer (per-symbol/per-section attribution) | `[DONE]` | `tools/size.zig` (library, 11 tests); `kyn-elf size\|size-json\|compare`; `kyn size [--compare]`; `docs/tools/elf.md` §3a |
+| Project entry point (`kyn new/build/run/verify/inspect/clean`) | `[DONE]` | `tools/kyn.zig` + `tools/project.zig` (15 tests); `docs/tools/kyn.md`; `kyn entry point` integration section; shipped in release archives |
+| Benchmark harness | `[DONE]` | `tools/bench.zig` (library, 12 tests); `kyn bench [--runs <n>]`; `docs/tools/kyn.md` §5b; `kyn entry point` integration section |
 | GDB/OpenOCD integration, flashing | `[MISSING]` | not started |
-| Project generator | `[MISSING]` | not started |
+| Project generator | `[DONE]` | `tools/project.zig`; `kyn new [--c] [--zig] [--lang c,zig]` scaffolds Kyn, C and Zig sources; `docs/tools/kyn.md` §3a |
 | Shared option parser | `[DONE]` | `compiler/cli.zig`, exported as `kyn_compiler_frontend.cli`; used by both tools; 13 unit tests and a `command line` integration section |
 
 ## 3. Standard library and runtime
 
 | Item | Status | Evidence |
 | --- | --- | --- |
-| `std/` | `[MISSING]` | only a README describing intent |
+| `std/` | `[PARTIAL]` | `std/core` (`math`, `mem`, `bytes`, `fmt`) is the freestanding slice; no allocator, OS or collections yet, and only decimal `u64` formatting |
 | `runtime/` | `[MISSING]` | only a README describing intent; the language has no hidden runtime |
 
 ## 4. Firmware, drivers, HAL/BSP, SDK, RTOS
@@ -68,7 +76,9 @@ wins; reconcile immediately. The long-form engineering record stays in
 | Drivers (GPIO, UART, SPI, I2C, PWM) | `[MISSING]` |
 | HAL / BSP | `[MISSING]` |
 | Device definitions, memory maps, linker-script generator | `[MISSING]` |
-| Bare-metal / freestanding targets | `[BLOCKED]` — needs a target matrix, `std` and a linking story |
+| Freestanding x86_64 executables | `[PARTIAL]` — `kync build --target x86_64-unknown-none` links a `_start` with `-nostdlib -static` and runs it on a Linux host (§79); `--entry`, `--link-script`. No inline asm, intrinsics, volatile/atomics, interrupt ABI, `kyn-build` support, QEMU run |
+| Atomic `load`/`store` with memory orders (`atomic_load`, `atomic_store`) | `[PARTIAL]` — integers up to 64 bits and pointers; orders checked per operation (`E0523`–`E0527`); LLVM `load atomic`/`store atomic`; x86_64 `seq_cst` store checked as `xchg`. Not implemented: exchange, compare-exchange, fetch operations, test-and-set, clear, fences; no multi-thread run (language reference §5.12) |
+| `*volatile T` pointers: reads, writes and compound assignment through `*p` | `[PARTIAL]` — qualifier in the type (`E0497` for repeats), volatile `load`/`store` in LLVM IR, `volatile_pointer` case and IR check in `run.sh`; member, element and bitfield access through a volatile pointer are volatile; aggregate assignment (`E0498`) and slicing a volatile array (`E0499`) are rejected until lowered (language reference §5.11) |
 | RTOS integration | `[BLOCKED]` — needs bare-metal first |
 | Debugging integration for embedded | `[MISSING]` |
 
@@ -82,11 +92,11 @@ silently claim one. The only machine-code target exercised today is
 | Gate | Current |
 | --- | --- |
 | `zig fmt --check build.zig compiler build-system tools` | clean |
-| `zig build test` | 188/188 (165 compiler + 23 tool tests) |
-| `bash tests/integration/run.sh --no-build` | 310/0 (Debug and ReleaseSafe) |
+| `zig build test` | 224/224 (174 compiler + 50 tool tests) |
+| `bash tests/integration/run.sh --no-build` | 371/0 (Debug and ReleaseSafe) |
 | Diagnostic-documentation check | 163 codes |
 | Documentation-link check | 30 Markdown files |
 | Version metadata | `0.1.0-alpha.6` consistent |
 | Robustness corpus | 902 inputs, deterministic |
-| Cross-compilation | only `x86_64-linux-gnu`; nothing else is exercised |
+| Cross-compilation | object generation verified for supported targets by `e_machine`/class; ILP32, big-endian, wasm and unlisted triples are refused; no emulator, so cross objects are inspected, not executed |
 | Hardware | none available in this environment; every such test is unrun |

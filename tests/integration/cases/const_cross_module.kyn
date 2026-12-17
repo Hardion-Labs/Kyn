@@ -1,0 +1,9 @@
+// Constants across a module boundary. The importing module names an imported
+// constant, and an imported constant names another one: both fold to values.
+import "modules/const_base.kyn";
+
+const LOCAL = DERIVED - BASE;
+
+fn main() i32 {
+    return DERIVED + LOCAL;
+}

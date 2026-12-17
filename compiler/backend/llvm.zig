@@ -104,7 +104,7 @@ pub const Lowering = struct {
             switch (decl.kind) {
                 .var_decl => |vd| try self.lowerGlobal(vd, decl.span),
                 .fn_decl => |fd| try self.createFunction(fd),
-                .struct_decl, .enum_decl => {},
+                .struct_decl, .enum_decl, .static_assert => {},
             }
         }
 
@@ -225,22 +225,15 @@ pub const Lowering = struct {
         const i64_ty = try self.simpleType(.{ .int = .{ .bits = 64, .signed = true } });
         const i128_ty = try self.simpleType(.{ .int = .{ .bits = 128, .signed = true } });
 
-        const ret_expr = fd.ret_expr;
-        const ret_aggregate: bool = if (ret_expr) |re| blk: {
-            const ty = re.resolved orelse break :blk false;
-            break :blk ty.isAggregate();
-        } else false;
-        const ret_class: BoundaryClass = if (ret_aggregate)
-            self.aggregateBoundaryParam(ret_expr.?.resolved.?)
-        else
-            no_boundary;
+        const ret_class: BoundaryClass = self.boundaryReturnClass(fd);
+        // The aggregate whose layout the boundary classifies: the outcome
+        // transport of a fallible signature, the declared return otherwise.
+        const boundary_ret_ty: ?*types.Type = fd.outcome_ty orelse if (fd.ret_expr) |re| re.resolved else null;
 
         var sret_info: ?*types.StructInfo = null;
         if (ret_class.eql(.memory)) {
-            if (ret_expr) |re| {
-                if (re.resolved) |ty| {
-                    if (ty.* == .struct_type) sret_info = ty.struct_type;
-                }
+            if (boundary_ret_ty) |ty| {
+                if (ty.* == .struct_type) sret_info = ty.struct_type;
             }
             try params_list.append(self.allocator, .{ .local = hidden_id, .ty = ptr_ty });
             hidden_id += 1;
@@ -282,8 +275,8 @@ pub const Lowering = struct {
 
         const ret_ty = switch (ret_class) {
             .memory => void_ty,
-            .none => if (fd.ret_expr == null) void_ty else info.ret,
-            .small_1 => try self.simpleType(.{ .int = .{ .bits = sema_mod.singleRegisterBits(fd.ret_expr.?.resolved.?), .signed = true } }),
+            .none => if (boundary_ret_ty == null) void_ty else boundary_ret_ty.?,
+            .small_1 => try self.simpleType(.{ .int = .{ .bits = sema_mod.singleRegisterBits(boundary_ret_ty.?), .signed = true } }),
             .small_2 => i128_ty,
             .sse_float, .sse_double, .sse_f32x2, .sse_f32x3, .sse_f32x4, .sse_f64x2, .pair => try self.sseReturnTransport(ret_class),
         };
@@ -320,6 +313,16 @@ pub const Lowering = struct {
         const expr = ret_expr orelse return no_boundary;
         const ty = expr.resolved orelse return no_boundary;
         return self.aggregateBoundaryParam(ty);
+    }
+
+    /// The C ABI return classification of a boundary function. A function that
+    /// declares `throws` crosses as the synthesized outcome transport
+    /// (docs/design-errors.md §9), so that is the type the boundary classifies
+    /// -- the same type `createFunction` emits and the boundary call site reads
+    /// back, which is what keeps a declaration and its call in agreement.
+    fn boundaryReturnClass(self: *Lowering, fd: *ast.FnDecl) BoundaryClass {
+        if (fd.outcome_ty) |ot| return self.aggregateBoundaryParam(ot);
+        return self.aggregateBoundaryRet(fd.ret_expr);
     }
 
     /// The argument registers a boundary class travels in.
@@ -445,11 +448,11 @@ pub const Lowering = struct {
     /// A store to a location that may be a bitfield. `bitfield` is the reference
     /// the `field_ptr` carried, so this is the only place that has to know a
     /// write merges bits rather than overwriting storage.
-    fn emitFieldStore(self: *Lowering, ptr: ir.Value, value: ir.Value, ty: *types.Type, bitfield: ?ir.BitfieldRef) Error!void {
-        const ref = bitfield orelse return self.emitValueStore(.{ .ptr = ptr, .value = value, .ty = ty });
+    fn emitFieldStore(self: *Lowering, ptr: ir.Value, value: ir.Value, ty: *types.Type, bitfield: ?ir.BitfieldRef, is_volatile: bool) Error!void {
+        const ref = bitfield orelse return self.emitValueStore(.{ .ptr = ptr, .value = value, .ty = ty, .is_volatile = is_volatile });
         const unit = ref.unit;
         const current = try self.reg(unit);
-        try self.emit(.{ .load = .{ .dst = current, .ptr = ptr, .ty = unit } });
+        try self.emit(.{ .load = .{ .dst = current, .ptr = ptr, .ty = unit, .is_volatile = is_volatile } });
         // The value arrives as the field's own type; it has to be widened to the
         // unit before the shift, and `bit_insert` masks it to the field width.
         const widened = try self.reg(unit);
@@ -469,18 +472,18 @@ pub const Lowering = struct {
             .bit_offset = ref.bit_offset,
             .width = ref.width,
         } });
-        try self.emit(.{ .store = .{ .ptr = ptr, .value = .{ .reg = merged }, .ty = unit } });
+        try self.emit(.{ .store = .{ .ptr = ptr, .value = .{ .reg = merged }, .ty = unit, .is_volatile = is_volatile } });
     }
 
-    fn emitValueStore(self: *Lowering, args: struct { ptr: ir.Value, value: ir.Value, ty: *types.Type }) Error!void {
+    fn emitValueStore(self: *Lowering, args: struct { ptr: ir.Value, value: ir.Value, ty: *types.Type, is_volatile: bool = false }) Error!void {
         if (args.ty.* != .bool) {
-            try self.emit(.{ .store = .{ .ptr = args.ptr, .value = args.value, .ty = args.ty } });
+            try self.emit(.{ .store = .{ .ptr = args.ptr, .value = args.value, .ty = args.ty, .is_volatile = args.is_volatile } });
             return;
         }
         const i8_ty = try self.simpleType(.{ .int = .{ .bits = 8, .signed = false } });
         const dst = try self.reg(i8_ty);
         try self.emit(.{ .cast = .{ .dst = dst, .kind = .bool_to_int, .from = args.ty, .to = i8_ty, .value = args.value } });
-        try self.emit(.{ .store = .{ .ptr = args.ptr, .value = .{ .reg = dst }, .ty = i8_ty } });
+        try self.emit(.{ .store = .{ .ptr = args.ptr, .value = .{ .reg = dst }, .ty = i8_ty, .is_volatile = args.is_volatile } });
     }
 
     fn emit(self: *Lowering, inst: ir.Inst) Error!void {
@@ -638,6 +641,10 @@ pub const Lowering = struct {
         }
         const from_bits: u16 = if (from_ty.* == .comptime_int) 64 else from_ty.intInfo().bits;
         const to_bits: u16 = if (to_ty.* == .comptime_int) 64 else to_ty.intInfo().bits;
+        // Same width: LLVM integers carry no signedness, so the value already has
+        // the destination's type. Emitting a `trunc` here is invalid IR, and it is
+        // what a `comptime_int` (lowered as i64) met by a `usize` used to produce.
+        if (from_bits == to_bits) return value;
         const signed = from_ty.isInteger() and from_ty.intInfo().signed;
         const kind: ir.CastKind = if (from_bits < to_bits) (if (signed) .sext else .zext) else .trunc;
         const dst = try self.reg(to_ty);
@@ -739,7 +746,7 @@ pub const Lowering = struct {
         }
 
         const boundary = fd.is_extern or fd.is_export;
-        var visible_index: usize = if (boundary and self.aggregateBoundaryRet(fd.ret_expr) == .memory) 1 else 0;
+        var visible_index: usize = if (boundary and self.boundaryReturnClass(fd) == .memory) 1 else 0;
         for (fd.params) |param| {
             const sym = param.sym orelse continue;
             const class = if (boundary) self.aggregateBoundaryParam(sym.ty) else no_boundary;
@@ -820,7 +827,7 @@ pub const Lowering = struct {
             const outcome = self.currentOutcomeType();
             if (outcome) |ot| {
                 const transport = try self.buildOutcome(sema_mod.outcome_ok_tag, ot, .none);
-                try self.emitOutcomeReturn(transport, ot);
+                try self.emitOutcomeExit(transport, ot);
             } else if (function.ret.* == .void) {
                 try self.emit(.{ .ret = .{ .value = null } });
             } else {
@@ -1024,6 +1031,79 @@ pub const Lowering = struct {
         try self.emit(.{ .ret = .{ .value = .{ .reg = result } } });
     }
 
+    /// Leaves the current function with the aggregate stored at `slot`,
+    /// transported as `ret_class` says. `.none` is the ordinary by-value return
+    /// of a Kyn-to-Kyn function; every other class is the C ABI transport of an
+    /// `extern`/`export` return (docs/abi.md §1), including the outcome
+    /// transport of a fallible signature (docs/design-errors.md §9).
+    fn emitAggregateReturn(self: *Lowering, slot: ir.Value, ty: *types.Type, ret_class: BoundaryClass) Error!void {
+        const function = self.currentFunction();
+        switch (ret_class) {
+            .none => {
+                const result = try self.reg(ty);
+                try self.emit(.{ .load = .{ .dst = result, .ptr = slot, .ty = ty } });
+                try self.emit(.{ .ret = .{ .value = .{ .reg = result } } });
+            },
+            .memory => {
+                // The hidden `sret` pointer is the first parameter.
+                const result = try self.reg(ty);
+                try self.emit(.{ .load = .{ .dst = result, .ptr = slot, .ty = ty } });
+                try self.emitValueStore(.{
+                    .ptr = .{ .param = function.params[0].local },
+                    .value = .{ .reg = result },
+                    .ty = ty,
+                });
+                try self.emit(.{ .ret = .{ .value = null } });
+            },
+            .small_1, .small_2 => {
+                const storage_ty = if (ret_class.eql(.small_1))
+                    try self.simpleType(.{ .int = .{ .bits = sema_mod.singleRegisterBits(ty), .signed = true } })
+                else
+                    try self.simpleType(.{ .int = .{ .bits = 128, .signed = true } });
+                const temp = self.module.ephemeral();
+                try self.addLocal(temp, "pack", storage_ty, null);
+                try self.emitValueStore(.{ .ptr = .{ .local = temp }, .value = .{ .int = 0 }, .ty = storage_ty });
+                // Only the aggregate's data bytes cross: the padding past its
+                // data end belongs to neither the source nor the transport, so
+                // it stays zero rather than whatever the stack held.
+                const storage_size: u64 = if (ret_class.eql(.small_1)) sema_mod.singleRegisterBits(ty) / 8 else 16;
+                const data_end = sema_mod.aggregateDataEnd(ty) orelse storage_size;
+                const copy_len = @min(data_end, storage_size);
+                if (copy_len > 0) {
+                    try self.emit(.{ .copy_bytes = .{
+                        .destination = .{ .local = temp },
+                        .source = slot,
+                        .length = @intCast(copy_len),
+                    } });
+                }
+                const loaded = try self.reg(storage_ty);
+                try self.emit(.{ .load = .{ .dst = loaded, .ptr = .{ .local = temp }, .ty = storage_ty } });
+                try self.emit(.{ .ret = .{ .value = .{ .reg = loaded } } });
+            },
+            .sse_float, .sse_double, .sse_f32x2, .sse_f32x3, .sse_f32x4, .sse_f64x2, .pair => {
+                const abi_ty = try self.sseReturnTransport(ret_class);
+                const value = try self.reg(abi_ty);
+                try self.emit(.{ .load = .{ .dst = value, .ptr = slot, .ty = abi_ty } });
+                try self.emit(.{ .ret = .{ .value = .{ .reg = value } } });
+            },
+        }
+    }
+
+    /// Leaves a function with the outcome transport stored at `slot`: through
+    /// the C ABI class of that transport when the function is a boundary one,
+    /// and by value otherwise.
+    fn emitOutcomeExit(self: *Lowering, slot: ir.Value, ty: *types.Type) Error!void {
+        const boundary_fd: ?*ast.FnDecl = blk: {
+            const fd = self.current_fd orelse break :blk null;
+            break :blk if (fd.is_extern or fd.is_export) fd else null;
+        };
+        if (boundary_fd) |fd| {
+            try self.emitAggregateReturn(slot, ty, self.boundaryReturnClass(fd));
+        } else {
+            try self.emitOutcomeReturn(slot, ty);
+        }
+    }
+
     /// An `i1` that is true when the outcome is an `Err`: the tag field,
     /// compared against the `Err` discriminant.
     fn outcomeIsErr(self: *Lowering, slot: ir.Value, outcome_info: *types.StructInfo) Error!ir.Value {
@@ -1085,11 +1165,23 @@ pub const Lowering = struct {
         const merge_block = try self.newBlock();
         try self.emit(.{ .cbr = .{ .cond = is_err, .then_block = err_block, .else_block = ok_block } });
 
-        // Error path: leave the function with the same failed outcome. This is
-        // an error exit, so both `defer` and `errdefer` bodies run.
+        // Error path: leave the function with the same *error*, rebuilt as this
+        // function's own outcome transport. The operand's transport has its own
+        // success type, so it is only the same value as the caller's when both
+        // functions return the same `T`; reading the error payload out and
+        // wrapping it again is what makes a `try` inside a function with a
+        // different `T` (or at a boundary with another success type) valid.
+        // This is an error exit, so both `defer` and `errdefer` bodies run.
         try self.switchBlock(err_block);
+        const err_payload = try self.loadOutcomePayload(outcome, outcome_info, sema_mod.outcome_err_tag);
+        const own_outcome = self.currentOutcomeType() orelse outcome_ty;
         try self.unwindDefersTo(0, true);
-        try self.emitOutcomeReturn(outcome, outcome_ty);
+        if (own_outcome == outcome_ty) {
+            try self.emitOutcomeExit(outcome, outcome_ty);
+        } else {
+            const rebuilt = try self.buildOutcome(sema_mod.outcome_err_tag, own_outcome, err_payload);
+            try self.emitOutcomeExit(rebuilt, own_outcome);
+        }
 
         try self.switchBlock(ok_block);
         const success_ty = expr.ty.?;
@@ -1170,81 +1262,32 @@ pub const Lowering = struct {
             .match_stmt => |match_stmt| try self.lowerMatch(match_stmt),
             .return_stmt => |ret_stmt| {
                 if (ret_stmt.value) |expr| {
-                    const function = self.currentFunction();
                     const boundary = if (self.current_fd) |fd| fd.is_extern or fd.is_export else false;
-                    const ret_class = if (self.current_fd) |fd| blk: {
-                        const ret = fd.ret_expr orelse break :blk no_boundary;
-                        const ret_ty = ret.resolved orelse break :blk no_boundary;
+                    // The type this exit crosses the boundary as: the outcome
+                    // transport of a fallible signature, the declared return
+                    // otherwise (docs/design-errors.md §9).
+                    const returned_outcome = self.currentOutcomeType();
+                    const returned_ty: ?*types.Type = returned_outcome orelse expr.ty;
+                    const ret_class: BoundaryClass = if (self.current_fd) |fd| blk: {
                         if (!boundary) break :blk no_boundary;
-                        break :blk self.aggregateBoundaryParam(ret_ty);
+                        break :blk self.boundaryReturnClass(fd);
                     } else no_boundary;
-                    const sse_abi_return = ret_class.isPair() or ret_class.eql(.sse_float) or ret_class.eql(.sse_double) or ret_class.eql(.sse_f32x2);
-                    // A function that declares `throws` returns the synthesized
-                    // outcome transport, so a value return carries it in an `Ok`
-                    // wrapper. Boundary functions never declare `throws`, so this
-                    // only ever applies to the ordinary Kyn-to-Kyn path.
-                    const value: ir.Value = if (sse_abi_return) .none else blk: {
-                        const raw = try self.lowerExpr(expr);
-                        if (self.currentOutcomeType()) |ot| break :blk try self.buildOutcome(sema_mod.outcome_ok_tag, ot, raw);
-                        break :blk raw;
-                    };
-                    const hidden_sret = boundary and ret_class.eql(.memory);
-                    if (hidden_sret) {
-                        try self.emitValueStore(.{
-                            .ptr = .{ .param = function.params[0].local },
-                            .value = value,
-                            .ty = expr.ty.?,
-                        });
+
+                    // The value the function leaves with: a normal `return`
+                    // inside a fallible function is the `Ok` case of its outcome
+                    // transport, whether the function is a boundary one or not.
+                    const raw = try self.lowerExpr(expr);
+                    if (returned_outcome) |ot| {
+                        const transport = try self.buildOutcome(sema_mod.outcome_ok_tag, ot, raw);
                         try self.unwindDefersTo(0, false);
-                        try self.emit(.{ .ret = .{ .value = null } });
+                        try self.emitAggregateReturn(transport, ot, ret_class);
+                    } else if (ret_class.crosses() and returned_ty != null and returned_ty.?.isAggregate()) {
+                        const slot = try self.lowerAggregateBase(expr, returned_ty.?);
+                        try self.unwindDefersTo(0, false);
+                        try self.emitAggregateReturn(slot, returned_ty.?, ret_class);
                     } else {
-                        if (sse_abi_return) {
-                            const aggregate_ptr = try self.lowerAggregateBase(expr, expr.ty.?);
-                            const abi_ty = try self.sseReturnTransport(ret_class);
-                            const field_value = try self.reg(abi_ty);
-                            try self.emit(.{ .load = .{
-                                .dst = field_value,
-                                .ptr = aggregate_ptr,
-                                .ty = abi_ty,
-                            } });
-                            try self.unwindDefersTo(0, false);
-                            try self.emit(.{ .ret = .{ .value = .{ .reg = field_value } } });
-                        } else if (ret_class.eql(.small_1) or ret_class.eql(.small_2)) {
-                            const storage_ty = if (ret_class.eql(.small_1))
-                                try self.simpleType(.{ .int = .{ .bits = sema_mod.singleRegisterBits(expr.ty orelse try self.simpleType(.invalid)), .signed = true } })
-                            else
-                                try self.simpleType(.{ .int = .{ .bits = 128, .signed = true } });
-                            const temp = self.module.ephemeral();
-                            try self.addLocal(temp, "pack", storage_ty, null);
-                            try self.emitValueStore(.{
-                                .ptr = .{ .local = temp },
-                                .value = .{ .int = 0 },
-                                .ty = storage_ty,
-                            });
-                            const storage_value_ty = expr.ty orelse try self.simpleType(.invalid);
-                            try self.emitValueStore(.{
-                                .ptr = .{ .local = temp },
-                                .value = value,
-                                .ty = storage_value_ty,
-                            });
-                            const loaded = try self.reg(storage_ty);
-                            try self.emit(.{ .load = .{
-                                .dst = loaded,
-                                .ptr = .{ .local = temp },
-                                .ty = storage_ty,
-                            } });
-                            try self.unwindDefersTo(0, false);
-                            try self.emit(.{ .ret = .{ .value = .{ .reg = loaded } } });
-                        } else {
-                            try self.unwindDefersTo(0, false);
-                            // With an outcome transport the `ret` names the
-                            // transport, which the value already is.
-                            if (self.currentOutcomeType()) |ot| {
-                                try self.emitOutcomeReturn(value, ot);
-                            } else {
-                                try self.emit(.{ .ret = .{ .value = value } });
-                            }
-                        }
+                        try self.unwindDefersTo(0, false);
+                        try self.emit(.{ .ret = .{ .value = raw } });
                     }
                 } else {
                     try self.unwindDefersTo(0, false);
@@ -1253,7 +1296,7 @@ pub const Lowering = struct {
                     const outcome = self.currentOutcomeType();
                     if (outcome) |ot| {
                         const transport = try self.buildOutcome(sema_mod.outcome_ok_tag, ot, .none);
-                        try self.emitOutcomeReturn(transport, ot);
+                        try self.emitOutcomeExit(transport, ot);
                     } else {
                         try self.emit(.{ .ret = .{ .value = null } });
                     }
@@ -1302,7 +1345,7 @@ pub const Lowering = struct {
                     return error.OutOfMemory;
                 }, err_value);
                 try self.unwindDefersTo(0, true);
-                try self.emitOutcomeReturn(transport, self.currentOutcomeType().?);
+                try self.emitOutcomeExit(transport, self.currentOutcomeType().?);
             },
             .empty => {},
         }
@@ -1546,6 +1589,10 @@ pub const Lowering = struct {
             else
                 try self.lowerCall(expr, call),
             .va_arg => |va_arg| try self.lowerVaArg(expr, va_arg),
+            .atomic_load => |atomic| try self.lowerAtomicLoad(expr, atomic),
+            .atomic_store => |atomic| try self.lowerAtomicStore(atomic),
+            .layout_query => |query| try self.lowerLayoutQuery(expr, query),
+            .offset_query => |query| try self.lowerOffsetQuery(expr, query),
             .try_expr => |try_expr| try self.lowerTry(expr, try_expr),
             .catch_expr => |catch_expr| try self.lowerCatch(expr, catch_expr),
             .cast => |cast| try self.lowerCast(expr, cast),
@@ -1599,14 +1646,14 @@ pub const Lowering = struct {
                 const ty = expr.ty orelse return .none;
                 if (try self.loadBitfield(expr, ptr)) |value| break :blk value;
                 const dst = try self.reg(ty);
-                try self.emit(.{ .load = .{ .dst = dst, .ptr = ptr, .ty = ty } });
+                try self.emit(.{ .load = .{ .dst = dst, .ptr = ptr, .ty = ty, .is_volatile = isVolatileAccess(expr) } });
                 break :blk .{ .reg = dst };
             },
             .index => blk: {
                 const ptr = try self.lowerLvalue(expr);
                 const ty = expr.ty orelse return .none;
                 const dst = try self.reg(ty);
-                try self.emit(.{ .load = .{ .dst = dst, .ptr = ptr, .ty = ty } });
+                try self.emit(.{ .load = .{ .dst = dst, .ptr = ptr, .ty = ty, .is_volatile = isVolatileAccess(expr) } });
                 break :blk .{ .reg = dst };
             },
             .slice => |slice| try self.lowerSlice(expr, slice),
@@ -1629,6 +1676,13 @@ pub const Lowering = struct {
         // through this path.
         if (sym.kind == .function) return .{ .func = sym.link_name };
         if (sym.kind == .struct_type or sym.kind == .enum_type) return .none;
+        // A resolved `const` is its value: no storage is read at run time.
+        if (sym.const_value) |value| {
+            return switch (value) {
+                .int => |v| .{ .int = v },
+                .boolean => |b| .{ .boolean = b },
+            };
+        }
         const ty = expr.ty orelse sym.ty;
         const ptr: ir.Value = if (sym.kind == .global)
             .{ .global = self.globals.get(sym.id) orelse return .none }
@@ -1647,7 +1701,7 @@ pub const Lowering = struct {
                 if (unary.operand.ty) |pointer_ty| try self.emitNullCheck(pointer_ty, ptr);
                 const ty = expr.ty orelse return .none;
                 const dst = try self.reg(ty);
-                try self.emit(.{ .load = .{ .dst = dst, .ptr = ptr, .ty = ty } });
+                try self.emit(.{ .load = .{ .dst = dst, .ptr = ptr, .ty = ty, .is_volatile = isVolatilePointer(unary.operand.ty) } });
                 return .{ .reg = dst };
             },
             else => {},
@@ -1831,21 +1885,28 @@ pub const Lowering = struct {
         const target_ty = assign.target.ty orelse return .none;
         const ptr = try self.lowerLvalue(assign.target);
         const bitfield = self.pendingBitfieldRef();
+        const volatile_target = isVolatileAccess(assign.target);
 
         if (assign.op == .assign) {
+            var stored: ir.Value = .none;
             if (target_ty.isAggregate() and isAggregateInitializer(assign.value)) {
                 try self.lowerAggregateInto(ptr, target_ty, assign.value);
             } else {
                 const value = try self.lowerExpr(assign.value);
-                try self.emitFieldStore(ptr, value, target_ty, bitfield);
+                try self.emitFieldStore(ptr, value, target_ty, bitfield, volatile_target);
+                stored = value;
             }
+            // The store is the whole access to a volatile location: reading it back
+            // would be a second, observable device access. The assignment's value is
+            // the value that was stored.
+            if (volatile_target and !target_ty.isAggregate()) return stored;
             const dst = try self.reg(target_ty);
             try self.emit(.{ .load = .{ .dst = dst, .ptr = ptr, .ty = target_ty } });
             return .{ .reg = dst };
         }
 
         const current = try self.reg(target_ty);
-        try self.emit(.{ .load = .{ .dst = current, .ptr = ptr, .ty = target_ty } });
+        try self.emit(.{ .load = .{ .dst = current, .ptr = ptr, .ty = target_ty, .is_volatile = volatile_target } });
         const rhs = try self.lowerExpr(assign.value);
         const rhs_ty = assign.value.ty orelse return .none;
         const op: ir.BinaryOp = switch (assign.op) {
@@ -1867,7 +1928,7 @@ pub const Lowering = struct {
             try self.emitShiftBoundsCheck(target_ty, rhs, rhs_ty);
         }
         const result = try self.lowerCheckedBinary(op, .{ .reg = current }, target_ty, rhs, rhs_ty, target_ty);
-        try self.emitValueStore(.{ .ptr = ptr, .value = result, .ty = target_ty });
+        try self.emitValueStore(.{ .ptr = ptr, .value = result, .ty = target_ty, .is_volatile = volatile_target });
         return result;
     }
 
@@ -1933,6 +1994,50 @@ pub const Lowering = struct {
     /// `va_arg()` is one instruction: the retrieval type is the one the checker
     /// put on the expression, never a default, so a `double` is read as a
     /// `double` and an `i32` as an `i32`.
+    fn lowerAtomicLoad(self: *Lowering, expr: *ast.Expr, atomic: ast.Expr.Kind.AtomicLoad) Error!ir.Value {
+        const ptr = try self.lowerExpr(atomic.ptr);
+        if (atomic.ptr.ty) |pointer_ty| try self.emitNullCheck(pointer_ty, ptr);
+        const ty = expr.ty orelse return .none;
+        const dst = try self.reg(ty);
+        try self.emit(.{ .load = .{ .dst = dst, .ptr = ptr, .ty = ty, .is_volatile = isVolatilePointer(atomic.ptr.ty), .ordering = atomic.order } });
+        return .{ .reg = dst };
+    }
+
+    fn lowerAtomicStore(self: *Lowering, atomic: ast.Expr.Kind.AtomicStore) Error!ir.Value {
+        const ptr = try self.lowerExpr(atomic.ptr);
+        if (atomic.ptr.ty) |pointer_ty| try self.emitNullCheck(pointer_ty, ptr);
+        const pointer_ty = atomic.ptr.ty orelse return .none;
+        if (pointer_ty.* != .pointer) return .none;
+        const value = try self.lowerExpr(atomic.value);
+        try self.emit(.{ .store = .{ .ptr = ptr, .value = value, .ty = pointer_ty.pointer.elem, .is_volatile = isVolatilePointer(atomic.ptr.ty), .ordering = atomic.order } });
+        return .none;
+    }
+
+    /// `sizeof(T)` is the offset of the element after the first `T` in an array
+    /// of `T`; `alignof(T)` is the offset of `T` after one byte of padding. Both
+    /// are LLVM constant expressions, so the target's layout decides the value.
+    fn lowerLayoutQuery(self: *Lowering, expr: *ast.Expr, query: ast.Expr.Kind.LayoutQuery) Error!ir.Value {
+        const ty = query.ty orelse return .none;
+        const dst = try self.reg(expr.ty orelse return .none);
+        try self.emit(.{ .layout_query = .{ .dst = dst, .ty = ty, .is_align = query.is_align } });
+        return .{ .reg = dst };
+    }
+
+    /// `offsetof(T, m)` is the offset of the member's slot in the emitted type,
+    /// which LLVM computes for the target. A union member is at offset 0 by
+    /// definition, so no slot is consulted for it.
+    fn lowerOffsetQuery(self: *Lowering, expr: *ast.Expr, query: ast.Expr.Kind.OffsetQuery) Error!ir.Value {
+        const ty = query.ty orelse return .none;
+        // A promoted member's offset is the sum recorded by the checker along
+        // its path. It is a constant, the same value the checker's assertions
+        // use, so it does not depend on a second walk in the backend.
+        if (query.nested) return .{ .int = @intCast(query.offset orelse return .none) };
+        const dst = try self.reg(expr.ty orelse return .none);
+        const slot = ty.struct_type.placed[query.field_index].emitted_index;
+        try self.emit(.{ .field_offset = .{ .dst = dst, .ty = ty, .slot = slot } });
+        return .{ .reg = dst };
+    }
+
     fn lowerVaArg(self: *Lowering, expr: *ast.Expr, va_arg: ast.Expr.Kind.VaArg) Error!ir.Value {
         _ = expr;
         const ty = va_arg.ty orelse return .none;
@@ -2448,9 +2553,21 @@ pub const Lowering = struct {
         return .{ .reg = data };
     }
 
+    /// The type a cast operand is lowered with. An unfolded literal has no width
+    /// in the type system: `comptime_int` is a signed 64-bit value and
+    /// `comptime_float` a `double`, as `loweredIntInfo` and the float lowering
+    /// already treat them. Without this, `0 as usize` reached `castKind` with a
+    /// `comptime_int` source and failed with an internal E0605.
+    fn castSourceType(self: *Lowering, ty: *types.Type) Error!*types.Type {
+        if (ty.* != .comptime_int and ty.* != .comptime_float) return ty;
+        const concrete = try self.allocator.create(types.Type);
+        concrete.* = if (ty.* == .comptime_int) .{ .int = .{ .bits = 64, .signed = true } } else .{ .float = 64 };
+        return concrete;
+    }
+
     fn lowerCast(self: *Lowering, expr: *ast.Expr, cast: ast.Expr.Kind.Cast) Error!ir.Value {
         const target = cast.target.resolved orelse return .none;
-        const source = cast.operand.ty orelse return .none;
+        const source = try self.castSourceType(cast.operand.ty orelse return .none);
         const value = try self.lowerExpr(cast.operand);
         if (source.* == .null_type or target.* == .invalid) return value;
         if (source.* == .slice and target.* == .slice) return value;
@@ -2486,7 +2603,7 @@ pub const Lowering = struct {
 
         const unit_ty = placed.storage_ty orelse return null;
         const unit = try self.reg(unit_ty);
-        try self.emit(.{ .load = .{ .dst = unit, .ptr = ptr, .ty = unit_ty } });
+        try self.emit(.{ .load = .{ .dst = unit, .ptr = ptr, .ty = unit_ty, .is_volatile = isVolatileAccess(expr) } });
         // The slice happens in the unit's width, so the result carries the unit's
         // type; narrowing it to the field's own type is what makes the rest of
         // the expression see `u3` rather than `u8`.
@@ -2805,7 +2922,7 @@ pub const Lowering = struct {
                         try self.lowerAggregateInto(.{ .reg = dst }, member_ty, field.value);
                     } else {
                         const value = try self.lowerExpr(field.value);
-                        try self.emitFieldStore(.{ .reg = dst }, value, member_ty, ref);
+                        try self.emitFieldStore(.{ .reg = dst }, value, member_ty, ref, false);
                     }
                 }
             },
@@ -2868,6 +2985,12 @@ pub const Lowering = struct {
             .int_lit => |lit| return .{ .int = @bitCast(lit.value) },
             .char_lit => |value| return .{ .int = @intCast(value) },
             .bool_lit => |value| return .{ .boolean = value },
+            .ident => |ident| if (ident.sym) |sym| {
+                if (sym.const_value) |value| return switch (value) {
+                    .int => |v| .{ .int = v },
+                    .boolean => |b| .{ .boolean = b },
+                };
+            },
             .float_lit => |lit| return .{ .float = lit.value },
             .string_lit => |lit| return .{ .string = try self.module.addString(lit.bytes) },
             .null_lit => return .null_ptr,
@@ -2990,6 +3113,54 @@ fn findFunction(module: *ir.Module, name: []const u8) ?*ir.Function {
         if (std.mem.eql(u8, function.name, name)) return function;
     }
     return null;
+}
+
+/// The LLVM keyword for an atomic access, with its trailing space, or "".
+fn atomicWord(ordering: ?types.MemoryOrder) []const u8 {
+    return if (ordering != null) "atomic " else "";
+}
+
+/// The LLVM ordering name. LLVM spells Relaxed as `monotonic`.
+fn llvmOrdering(order: types.MemoryOrder) []const u8 {
+    return switch (order) {
+        .relaxed => "monotonic",
+        .acquire => "acquire",
+        .release => "release",
+        .acq_rel => "acq_rel",
+        .seq_cst => "seq_cst",
+    };
+}
+
+/// The natural alignment of an atomic scalar: its size, which LLVM requires for an
+/// atomic access. A pointer is 8 bytes on every 64-bit target the matrix supports.
+fn atomicAlignment(ty: *types.Type) u16 {
+    if (ty.* == .pointer) return 8;
+    return (intBits(ty) orelse 64) / 8;
+}
+
+/// The LLVM keyword for a volatile access, with its trailing space, or "".
+fn volatileWord(is_volatile: bool) []const u8 {
+    return if (is_volatile) "volatile " else "";
+}
+
+/// True when the location `expr` names is reached through a `*volatile T`: a
+/// deref of one, a field of such a location, or an element of an array that is
+/// one. A pointer's own field or element (`p->f`, `p[i]` on a pointer to array)
+/// counts when the pointer is volatile. Slices do not carry volatility and are
+/// not followed.
+fn isVolatileAccess(expr: *ast.Expr) bool {
+    return switch (expr.kind) {
+        .unary => |unary| unary.op == .dereference and isVolatilePointer(unary.operand.ty),
+        .field => |field| if (field.through_pointer) isVolatilePointer(field.base.ty) else isVolatileAccess(field.base),
+        .index => |index| if (index.base.ty) |base_ty| (if (base_ty.* == .pointer) isVolatilePointer(base_ty) else isVolatileAccess(index.base)) else false,
+        else => false,
+    };
+}
+
+/// True when `ty` is a pointer whose pointee is volatile-qualified.
+fn isVolatilePointer(ty: ?*types.Type) bool {
+    const t = ty orelse return false;
+    return t.* == .pointer and t.pointer.is_volatile;
 }
 
 fn isAggregateInitializer(expr: *ast.Expr) bool {
@@ -3687,17 +3858,21 @@ pub const Emitter = struct {
                 try writer.writeByte('\n');
             },
             .load => |load| {
-                try writer.print("  %t{d} = load {s}, ptr ", .{ load.dst, try self.typeString(load.ty) });
+                try writer.print("  %t{d} = load {s}{s}{s}, ptr ", .{ load.dst, atomicWord(load.ordering), volatileWord(load.is_volatile), try self.typeString(load.ty) });
                 try self.emitValue(writer, load.ptr, null);
-                if (isAbiTransport(load.ty)) try writer.print(", align {d}", .{abiTransportAlignment(load.ty)});
+                if (load.ordering) |order| {
+                    try writer.print(" {s}, align {d}", .{ llvmOrdering(order), atomicAlignment(load.ty) });
+                } else if (isAbiTransport(load.ty)) try writer.print(", align {d}", .{abiTransportAlignment(load.ty)});
                 try writer.writeByte('\n');
             },
             .store => |store| {
-                try writer.print("  store {s} ", .{try self.typeString(store.ty)});
+                try writer.print("  store {s}{s}{s} ", .{ atomicWord(store.ordering), volatileWord(store.is_volatile), try self.typeString(store.ty) });
                 try self.emitValue(writer, store.value, store.ty);
                 try writer.writeAll(", ptr ");
                 try self.emitValue(writer, store.ptr, null);
-                if (isAbiTransport(store.ty)) try writer.print(", align {d}", .{abiTransportAlignment(store.ty)});
+                if (store.ordering) |order| {
+                    try writer.print(" {s}, align {d}", .{ llvmOrdering(order), atomicAlignment(store.ty) });
+                } else if (isAbiTransport(store.ty)) try writer.print(", align {d}", .{abiTransportAlignment(store.ty)});
                 try writer.writeByte('\n');
             },
             .br => |branch| {
@@ -3716,6 +3891,26 @@ pub const Emitter = struct {
             },
             .va_start => {
                 try writer.print("  call void @llvm.va_start(ptr %v{d})\n", .{self.current_va_list});
+            },
+            .field_offset => |offset| {
+                if (offset.ty.struct_type.is_union) {
+                    try writer.print("  %t{d} = add i64 0, 0\n", .{offset.dst});
+                } else {
+                    try writer.print("  %t{d} = add i64 ptrtoint (ptr getelementptr ({s}, ptr null, i32 0, i32 {d}) to i64), 0\n", .{
+                        offset.dst,
+                        try self.typeString(offset.ty),
+                        offset.slot,
+                    });
+                }
+            },
+            .layout_query => |query| {
+                const elem = try self.typeString(query.ty);
+                if (query.is_align) {
+                    // The offset of the second member is the alignment of `T`.
+                    try writer.print("  %t{d} = add i64 ptrtoint (ptr getelementptr ({{ i8, {s} }}, ptr null, i64 0, i32 1) to i64), 0\n", .{ query.dst, elem });
+                } else {
+                    try writer.print("  %t{d} = add i64 ptrtoint (ptr getelementptr ({s}, ptr null, i64 1) to i64), 0\n", .{ query.dst, elem });
+                }
             },
             .va_arg => |va_arg| {
                 try writer.print("  %t{d} = va_arg ptr %v{d}, {s}\n", .{

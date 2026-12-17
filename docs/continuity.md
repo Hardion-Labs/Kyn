@@ -84,7 +84,7 @@ this file if the codebase disagrees; reconcile any discrepancy immediately.
   pre-existing `u128`-constant defects fixed in the back end and in literal
   adaptation. Validated locally — 97/97 unit, 188/0 integration in Debug and
   ReleaseSafe.
-- **Active stage:** Post-`v0.1.0-alpha.3` incremental development. Any future
+- **Active stage:** Post-`v0.1.0-alpha.6` incremental development. Any future
   pre-release boundary requires the same human-authorized procedure per
   [release-checklist.md](release-checklist.md).
 - **Completed increment in current cycle:** Const-polymorphic slicing,
@@ -4023,3 +4023,535 @@ facts had to be established before acting, and two of them changed the plan.
   the failure is *mine* or the environment's before concluding anything about
   the repository, then move the operation to where it can succeed — here, the
   runner that already has the credentials and the network.
+
+## §71 — the binary size analyzer: `size`, `compare`, and `kyn size`
+
+`kyn-elf` could say how big a binary was. It could not say **what the bytes were**,
+which is the only question that helps when a binary grows: "the file is 5776
+bytes" does not tell you whether to blame a function, a string table or
+alignment. Item 5 of the queue was exactly that gap.
+
+- **Measured before designing, and it changed the design.** `kync emit-obj`
+  inlines non-`export` functions: a three-function source produced an object
+  holding only `main`, while the same source with `export fn` produced all three.
+  The real object had `.text` = 65 bytes and symbols summing to 52. So symbols
+  never fill their section, and the 13-byte remainder is alignment padding, not a
+  bug. The rule that follows is the whole feature: **attribution must never
+  invent numbers.** A symbol claims its own `st_size`; whatever is left over in
+  the section is reported as *unattributed* rather than redistributed or dropped.
+- **Shape:** `tools/size.zig` is a library over `tools/elf.zig` — no second ELF
+  parser. It returns a `Report` of `SectionReport`s plus detached symbols, with
+  `totals()`, `compare()` keyed by `(section, name)`, and `delta()`. The views are
+  `kyn-elf size`, `kyn-elf size-json` and `kyn-elf compare before after`; the
+  friendly surface is `kyn size [--compare <old>]`, which resolves the artifact
+  through the same path `kyn inspect` uses so the two can never disagree about
+  which binary they describe.
+- **Four distinctions kept apart, each because merging them would be wrong rather
+  than merely coarse:** symbol bytes vs section bytes; unattributed padding vs
+  metadata (non-allocated tables) — left together, padding read as 294 bytes on a
+  file whose real padding was 13; file bytes vs memory bytes for `NOBITS`; and
+  symbols detached from any section (`SHN_ABS`, `SHN_COMMON`).
+- **Two defects that only appeared on real files, not fixtures:**
+  1. Every `.bss` symbol printed `OVERLAP` on a linked executable. `.bss` has no
+     file bytes, so comparing symbol sizes to `file_bytes` compares against zero.
+     Overlap is now against *capacity* — file size for `PROGBITS`, memory size for
+     `NOBITS` — and `NOBITS` reports no file padding by definition. The fixture
+     gained a real `NOBITS` section, and three older assertions that assumed its
+     absence were corrected rather than removed.
+  2. `kyn size --compare <old>` ran a plain `size`. The option parser maps each
+     option to a field by hand and the new one was missing from that map, so the
+     flag parsed and vanished. `--compare` is now also refused on every command
+     except `size`: an ignored option teaches a user that a build was compared
+     when it was not.
+- **Smaller lessons, same class as §60/§63/§68:** this Zig has no `{b}` format
+  spec (`{}` prints a bool); splitting a sign from its number across two format
+  arguments drifted out of sync and is now one conversion through a small
+  `signedText` helper; a printing helper's parameter named `report` shadowed the
+  existing `report()` function; and a global scratch allocator was replaced by an
+  explicit parameter once it was clear the report and the sorted rows must share
+  one arena.
+- **Gates:** `zig fmt --check` clean; `zig build test` **199/199**; integration
+  **321/0**; `zig test tools/size.zig` 22/22; attribution cross-checked against a
+  real `kyn build` artifact (`.text` 257 = 52 symbols + 205 padding, `.bss` in
+  `uninitialized`, no spurious overlap). 11 new unit tests and 11 new integration
+  checks, including "comparing a file with itself changes nothing", which is what
+  makes a comparison trustworthy.
+- **Not done, stated plainly:** no DWARF or linker-map recovery, so a stripped
+  binary yields sections and no names; no baseline file, history or growth
+  threshold; no cross-target or hardware validation.
+
+### §71.1 — integration of PR #90 into `review`
+
+- PR **#90** merged into `review` as **`aa977d7`** (merge commit), from
+  `6bcea79`. `main` untouched at `108a81c`; nothing was promoted and no release
+  was cut.
+- **The push was rejected the first time, and the cause was the clone, not the
+  work.** `git push` answered `non-fast-forward`; `git merge` of the remote
+  branch then refused with *"unrelated histories"*. The remote branch tip was
+  `2bdf6e8`, an older commit of the previous release cycle, which made it look as
+  though the branch had diverged and as though something would be discarded.
+  Neither was true: this checkout was **shallow** (`--is-shallow-repository`
+  reported `true`), and a shallow clone cannot see the common ancestor, so git
+  treated two related histories as unrelated.
+- **Fix:** `git fetch --unshallow origin`, after which
+  `git merge-base --is-ancestor origin/arena/0376a18d-kyn HEAD` succeeded and the
+  push was a plain fast-forward `2bdf6e8..6bcea79`. No force, no reset, and
+  nothing of the remote was dropped — the merge-check that had "failed" was
+  never needed.
+- **Lesson, and the third form of the rule from §68.1 and §69.1:** before
+  concluding that a branch diverged, or that a remote change would be lost,
+  verify that the repository can *see* the history it is reasoning about. A
+  shallow clone manufactures a divergence that does not exist, and the
+  non-destructive fix (`--unshallow`) is cheaper than any history rewrite it
+  might provoke.
+- **CI:** run `49113203101`, job `151077543684`, **success** (2m6s) on the exact
+  PR head. Merged only after it went green.
+- Re-validated locally before pushing: `zig fmt --check` clean, `zig build test`
+  **199/199**, integration **321/0** in Debug and ReleaseSafe, docs links across
+  30 files, 163 diagnostic codes, `--version` `0.1.0-alpha.6` in both binaries.
+
+## §72 — the benchmark harness: repeated runs and a report worth reading
+
+The toolchain could build and run a program and say how big it was. It could not
+say **what running it costs**, and the obvious answer — time it once — is almost
+always wrong. The first run pays for cold caches and page faults; a single
+preempted run moves the mean without the program having changed. Item 6 of the
+queue was that gap.
+
+- **Shape:** `tools/bench.zig` holds the whole model — statistics, unit scaling
+  and report formatting — and reads no clock and spawns no process. It takes the
+  samples it is given. That is not tidiness for its own sake: it is what lets the
+  statistics be tested *exactly* rather than approximately, and it is why the
+  twelve unit tests can assert a specific median instead of a range.
+  `kyn bench [--runs <n>] [-- <program args>]` does the measuring.
+- **The report is a distribution, and each number earns its place:** `min` is the
+  cost of the work when nothing interfered; `median` stays put when one run is
+  preempted, which is precisely why it is printed beside `mean`, which does not;
+  `spread` as a *percentage of the median* is the honesty line — a large spread
+  means the numbers describe the machine more than the program.
+- **Wall time next to CPU time.** The child is spawned with
+  `request_resource_usage_statistics`, so `wait4`'s `rusage` yields the child's
+  own user + system time. Wall time includes time the process was not scheduled;
+  CPU time does not, so seeing them diverge is how a noisy machine becomes
+  visible rather than merely disappointing. Where the platform does not report
+  it the line reads `unavailable` — `0` would be a lie with a number on it.
+- **Two refusals, both deliberate.** The build is not timed (including it answers
+  "how long to build and run", a far noisier question, and drowns the program in
+  the linker). And a failing run is not a measurement: a program exiting
+  non-zero or dying on a signal stops the bench, because timing it would report
+  the cost of dying.
+- **The defect worth recording: `--runs` parsed and vanished.** `kyn bench
+  --runs 3` ran 10 runs. The cause is the same one as `--compare` in §71 — the
+  option-to-field map in `kyn.zig` is written by hand, and a new option that is
+  not added to it is accepted by the parser and then dropped. The fix is the same
+  two-part one: wire the field, and refuse the flag on commands where it means
+  nothing. The *test* lesson is the sharper one: the integration check asserts the
+  reported run count, not that a report appeared. A shape-only assertion would
+  have passed with the bug in place, which is how this class of defect survives.
+- **Two mistakes of mine, both caught by running the tests rather than reading
+  them:** `summarize` sorted the wall-time array before filling it, so it sorted
+  uninitialized memory and then overwrote it — an integer-overflow panic in a
+  test was the only reason it surfaced. And one report assertion expected the
+  median column to carry the mean's value for two samples; the code was right and
+  the expectation was wrong, which is exactly the median/mean confusion the report
+  exists to prevent.
+- **Environment, recorded because it cost time:** this sandbox has no `clang`,
+  and `gcc` cannot stand in — the driver emits clang-only flags and hands the
+  tool an LLVM IR file to assemble. `zig cc` in the installed toolchain *is*
+  clang 22.1.8, so `/tmp/clang/clang` now execs it. The earlier shim pointed at a
+  `/usr/bin/clang` that does not exist.
+- **Gates:** `zig fmt --check` clean; `zig build test` **211/211**; integration
+  **327/0** in Debug and ReleaseSafe; `zig test tools/bench.zig` 12/12; a real
+  project measured at wall 1.05/1.08/1.12/1.26 ms and CPU 0.88/0.92 ms over 10
+  runs with an 18% spread; docs links across 30 files, 163 diagnostic codes.
+- **Not done, stated plainly:** no in-process profiling, no history between
+  builds (comparing two builds means running `bench` twice), and the program's
+  stdout is discarded for the run.
+
+### §72.1 — integration of PR #92 into `review`
+
+- PR **#92** merged into `review` as **`d9fd722`** (merge commit), from
+  `4b84d9b`. `main` untouched at `108a81c`; nothing promoted, no release cut.
+- CI: run `49119723617`, job `151098019291`, **success**, on the exact PR head.
+  Merged only after it went green.
+- The push was a plain fast-forward (`73e9797..4b84d9b`). The shallow-clone
+  failure of §71.1 did not recur because the repository was already unshallowed
+  in this session; the fix is to check `--is-shallow-repository` before any
+  reasoning about divergence, not to rediscover it.
+- Re-validated locally before pushing: `zig fmt --check` clean, `zig build test`
+  **211/211**, integration **327/0** in Debug and ReleaseSafe, `git diff --check`
+  clean, 30 documentation links, 163 diagnostic codes.
+
+## §73 — `kyn new` learns C and Zig: closing item 7
+
+At the start of this cycle the queue's `## Next` held two items, and neither was
+what it looked like. Item **7** was marked done in §69 while the same paragraph
+said "scaffolding C and Zig sources is still not implemented", and
+`IMPLEMENTATION_STATUS.md` still carried a `Project generator [MISSING]` row — the
+queue had a contradiction in it. Item **8**, minimal freestanding `std`
+primitives, is genuinely blocked: `std/` is a README and the language has no
+module or import system, so there is nothing for such primitives to attach to.
+
+So the unblocked work was the **uncompleted half of item 7**, and it closed the
+contradiction instead of opening a new feature. `kyn-build` had always accepted
+`c_sources` and `zig_sources` — `examples/hybrid` is the working proof — and the
+generator simply offered no way to ask for them.
+
+- **Shape:** a `Language` enum on `tools/project.zig` (paths, file names and
+  template bodies in one place, so the three cannot drift), `NewOptions.languages`,
+  and `--c`, `--zig`, `--lang c,zig` in `tools/kyn.zig`. Duplicates collapse; an
+  unknown language is exit 2 with the offending value named.
+- **What is actually asserted:** that the generated project **builds and runs as
+  written**. The integration suite runs `kyn new hybrid --c --zig`, builds it,
+  executes the artifact and asserts it **exits 25** — `c_add(2, 3) + zig_mul(4, 5)`.
+  The exit status is the assertion because it is the only one that proves the
+  declarations, the exports, the link and the call all agree. A check that the
+  files exist would pass with a template that never compiled.
+- **Rules that fell out of keeping the project valid:** a `c_sources` line appears
+  only when that source is written, and an `extern` declaration only when that
+  helper exists — either one alone yields a project that fails to build. The
+  conventions follow `examples/hybrid`: a plain C definition in `src/math.c`,
+  `export fn` in `zig/math.zig` (without it the symbol is internal and the link
+  fails), both declared `extern` from `src/main.kyn`. The plain `kyn new` output
+  stays byte-for-byte unchanged, and that is asserted rather than assumed.
+- **One mistake of mine, same family as §68.1 and §71.1:** the `create` unit test
+  rebuilt the Zig path as `root/zig/math.zig` when `create` puts the project in
+  `root/<name>`. The fix was to take the path from `outcome.written` instead of
+  recomputing it — derive generated values, never reconstruct them.
+- **Gates:** `zig fmt --check` clean; `zig build test` **215/215**; integration
+  **332/0** in Debug and ReleaseSafe; `zig test tools/project.zig` 15/15;
+  hand-built all three shapes (`--c` → 5, `--zig` → 20, `--c --zig` → 25); docs
+  links across 30 files; 163 diagnostic codes.
+- **Not done, stated plainly:** no `include/` scaffold, no `sharedlib`/`staticlib`
+  targets, no second Kyn source. Item 8 stays blocked on a module system, and that
+  blocker is the next thing that has to move before the freestanding work can.
+
+### §73.1 — integration of PR #94 into `review`
+
+- PR **#94** merged into `review` as **`8eeb57b`** (merge commit), from
+  `88a2856`. `main` untouched at `108a81c`; nothing promoted, no release cut.
+- CI: run `49281647272`, job `151625725230`, **success**, on the exact PR head.
+  Merged only after it went green.
+- Push was a plain fast-forward (`3951a98..88a2856`). The `--unshallow` from
+  §71.1 held for the rest of the session, so no divergence was manufactured this
+  time.
+- Re-validated locally before pushing: `zig fmt --check` clean, `zig build test`
+  **215/215**, integration **332/0** in Debug and ReleaseSafe, `git diff --check`
+  clean, 30 documentation links, 163 diagnostic codes.
+
+## 74. C representation of a fallible signature (item 2 of the implementation order)
+
+This cycle closed the one part of the errors design deliberately left out:
+`docs/design-errors.md` §8 listed "C ABI interoperability for fallible functions"
+as a non-goal, and `extern`/`export fn ... throws E` was rejected with `E0513`.
+The item demanded a measured Clang comparison **before** compiler code, exactly as
+the ABI increments did, so that is where the work started.
+
+### 74.1 — The measurement first
+
+Probes were written outside the repo (`/tmp/cmeas/`) and compiled with Clang
+22.1.8 (`zig cc` via the toolchain wrapper) for `x86_64-linux-gnu`. The
+synthesized transport `{ u8 tag; union { Ok: T; Err: E } }` was measured for each
+success shape, together with hand-written Kyn structs of the same shape emitted
+by `kync emit-llvm`:
+
+| `T` | size / align | payload offset | Clang | Kyn boundary |
+| --- | --- | --- | --- | --- |
+| `i32` | 8 / 4 | 4 | `i64` | `i64` |
+| `void` | 2 / 1 | 1 | `i16` | `i16` |
+| `i64` | 16 / 8 | 8 | `{ i8, i64 }` | `{ i8, i64 }` |
+| `f64` | 16 / 8 | 8 | `{ i8, i64 }` | `{ i8, i64 }` |
+| pointer | 16 / 8 | 8 | `{ i8, ptr }` | `{ i8, i64 }` |
+| `{ i64, i64 }` | 24 / 8 | — | `sret` | `sret` |
+
+Two consequences fell out of the table:
+
+- **No new classification is needed.** Every row is what the *existing*
+  eightbyte-leaf classifier already produces when it is handed the outcome struct
+  instead of the declared success type. The `{ i8, ptr }` vs `{ i8, i64 }` row is
+  the one place the emitted IR type differs from Clang's; both are the same
+  INTEGER register under SysV, and a C↔Kyn round trip with a pointer success
+  links and runs correctly (tested). That is a pre-existing IR-fidelity detail of
+  merged eightbytes, not a fallible-boundary one, and it is recorded as such in
+  §9 of the design and §12 of `docs/abi.md` rather than papered over.
+- **`main` is the exception.** The C runtime calls `main` and reads its declared
+  `i32`, so `main throws E` stays rejected (`E0513`). Everything else —
+  including `extern` and `export` — crosses as the outcome struct.
+
+The rule was written down first (`docs/design-errors.md` §9), and only then
+implemented.
+
+### 74.2 — What changed
+
+- `compiler/sema.zig`: `E0513` now fires only for the root entry point, with a
+  message naming the runtime reason instead of "no C ABI representation in this
+  increment". `E0473` now classifies `outcome_ty` when the signature is fallible,
+  so an outcome with no classifiable C representation is refused with the same
+  code an infallible aggregate return gets.
+- `compiler/backend/llvm.zig`: one new `boundaryReturnClass(fd)` (the outcome
+  type when fallible, the declared return otherwise) feeds `createFunction`, the
+  hidden `sret` parameter of `lowerFunction`, and every boundary exit. One new
+  `emitAggregateReturn` factors the by-value / `sret` / packed / SSE return
+  transports, and `emitOutcomeExit` chooses between that and the ordinary
+  by-value transport. A `return`/`raise`/implicit fall-off/try-propagation in a
+  fallible boundary function therefore leaves via the C transport of the outcome,
+  and `createFunction` declares the same type the call site reads back — before
+  this, the declaration ignored `outcome_ty` and emitted `i32` where the call
+  emitted `i64`.
+- **A second pre-existing defect surfaced and was fixed.** `try` from a function
+  with one outcome type into a function with a *different* success type emitted
+  `ret %__kyn_outcome_1` inside a function declared to return `__kyn_outcome_2`,
+  which clang rejected. The error path now extracts the error payload and
+  rebuilds the caller's own outcome when the two transports differ. The new
+  C↔Kyn fixtures exercise this (an `i32`-success boundary function `try`ing a
+  C `i32`-success function, and a `Pair` function `try`ing a C `Pair` one).
+- **A hole the item would have opened was closed.** A boundary function whose
+  signature carries an aggregate (including the outcome of a fallible one) used
+  as a *function value* lowers to an indirect call naming the Kyn signature, not
+  the C transport. On the baseline that already crashed for an infallible
+  aggregate return (`Big`, exit 139); with `throws` it would have returned 0
+  silently. It is now rejected with `E0473`, only when the name is in value
+  position (a new `in_callee_position` flag in the sema distinguishes the callee
+  from a value). Direct calls are unaffected.
+
+### 74.3 — Tests
+
+- Unit (`compiler/sema.zig`, +3 tests): `extern`/`export throws` accepted;
+  `main throws` still `E0513`; the outcome of `i32`/`void`/`i64` successes
+  classifies as `small_1` (64-bit / 16-bit register) and as the `{ i8, i64 }`
+  pair.
+- Integration, new interop fixtures:
+  - `abi/errors_cabi_fallible` — C↔Kyn round trip for an `i32` success in both
+    directions: C calls Kyn's `throws` export and reads every field; Kyn calls
+    C's fallible function through `try` and `catch`.
+  - `abi/errors_cabi_fallible_shapes` — the `void` (`i16`), `i64`
+    (`{ i8, i64 }`) and 16-byte-struct (`sret`) outcomes in both directions.
+  - `errors/errors_boundary_fn_value` — negative fixture for the aggregate
+    boundary function value (`E0473`).
+  - The integration runner now also builds both C↔Kyn fallible fixtures with
+    `--profile debug` and `--profile safe`, so the boundary transport is checked
+    with the runtime checks both on and off. The profiled runs are scoped to
+    these fixtures deliberately: running the *whole* pre-existing `abi/` suite in
+    Debug exposed `cabi_enum_e8_f64` returning 3 where it expects 50, and that is
+    reproducible on the baseline commit (`a56f4d0`) with the profile flag the
+    runner never passed. It is a pre-existing Debug-only bug, out of scope here,
+    and not hidden: the default (unprofiled) interop run still passes it.
+  - `tests/integration/errors/errors_throws_extern.*` removed (it asserted the
+    now-lifted restriction); `errors_main_throws.*` stays and still expects
+    `E0513`.
+- Gates on the final tree: `zig fmt --check` clean; `zig build test` **218/218**;
+  integration **338/0** in Debug and **338/0** in ReleaseSafe; docs links across
+  30 files; 163 diagnostic codes.
+
+### 74.4 — Not done, stated plainly
+
+- The merged-eightbyte pointer spelling (`union { void *p; double d }` is `ptr`
+  in Clang, `i64` in Kyn) is unchanged; the machine ABI agrees, the IR type does
+  not, and fixing it would touch the classifier every ABI fixture depends on.
+- Function pointers to boundary functions with aggregate signatures are now a
+  diagnostic rather than a working feature; making them work would need a second
+  calling convention in the IR, which is a separate design.
+- No release; `main` untouched.
+
+### §74.5 — integration of PR #96 into `review`
+
+- PR **#96** merged into `review` as **`05238c7`** (merge commit), from
+  `edb70b7`. `main` untouched at `108a81c`; nothing promoted, no release cut.
+- CI: run `49305247967`, job `151707844372`, **success** (`3m34s`) on the exact
+  PR head. Merged only after it went green.
+- Push was a plain fast-forward (`831aeb5..edb70b7`); `831aeb5` was already an
+  ancestor, so no history was rewritten and no one else's work was touched.
+- Re-validated locally on the final tree before pushing: `zig fmt --check`
+  clean, `zig build test` **218/218**, integration **338/0** in Debug and
+  **338/0** in ReleaseSafe, `git diff --check` clean, 30 documentation links,
+  163 diagnostic codes.
+
+### §75. The target matrix — and the C enum fixtures it exposed
+
+#### 75.1 — Measurement
+
+Before any edit, the baseline (`f879697`) was measured rather than described:
+
+- **The matrix did not exist.** `grep -rn matrix` found only prose in
+  `IMPLEMENTATION_ORDER.md` ("only after the target matrix exists") and the
+  blocked-items table. `docs/tools/elf.md` already said `--target` accepts more
+  triples than the inspector reads.
+- **What `--target` accepted:** every triple `std.Target.Query` parses, with no
+  layout check. `kync check ok.kyn --target` returned `ok` for `arm-linux-gnueabi`,
+  `riscv32-linux-gnu`, `s390x-linux-gnu`, `wasm32-freestanding`,
+  `loongarch64-linux-gnu`, and `emit-obj` wrote an object for each.
+- **The layout model is LP64 little-endian only:** `types.zig` makes
+  `usize`/`isize` 64-bit; `sema.zig::aggregateLayoutGuess` fixes pointer,
+  slice and fn slot at 8 bytes; IR emits `usize` as `i64` and a slice as
+  `{ ptr, i64 }` for **any** target. Measured with Clang: `arm-linux-gnueabi`
+  has `__SIZEOF_POINTER__ == 4` (`_Static_assert(sizeof(size_t)==8)` fails
+  there), `s390x-linux-gnu` has `__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__`, and
+  its bitfield run `{ a:3, b:5 }` writes the opposite byte order from x86_64.
+  So `emit-obj lp.kyn --target arm-linux-gnueabi` produced a 32-bit object with
+  no diagnostic while laying every pointer out as 8 bytes.
+- **The supported set is internally consistent:** for the 10 entries later put
+  in the matrix, Clang gives pointer 8 / little-endian, and the layout asserts
+  (`_Alignof(unsigned __int128) == 16`, `_Alignof(double) == 8`,
+  `sizeof(struct { uint8_t; u128; }) == 32`) all hold.
+- **The pre-existing `--profile debug` failure was a fixture, not a compiler
+  bug.** Running all 60 `tests/integration/abi/*.kyn` fixtures under
+  `--profile debug` gave 59 passing and `cabi_enum_e8_f64` returning 3 instead
+  of 50. `cabi_enum_e8_f64.c` wrote `enum Color8 { Red = 2, Blue = 3 };` with
+  no fixed base — C's `int` (i32) — while the `.kyn` declared `enum Color8: u8`;
+  Clang emitted `{ i32, double }` and Kyn `{ i8, [7 x i8], double }`. With
+  `enum Color8 : uint8_t` on the C side the linked binary returns 50 under
+  debug. The same untyped-enum pattern existed in `cabi_enum_e64_f64.c` and
+  `cabi_enum_e8_f32f32.c`; `errors_cabi_fallible*` already had `: uint8_t`.
+  `-O2` masks the width disagreement, which is why the suite was green on the
+  default profile.
+
+#### 75.2 — What changed
+
+- `compiler/target.zig`: `Support` (`.supported`, `.pointer_width`,
+  `.endianness`, `.wasm`), `MatrixEntry`, `matrix` (24 entries: 10 supported, 6
+  pointer width, 6 endianness, 2 wasm), `matrix_counts` and `matrixLookup`; 3
+  unit tests (counts/reasons consistent; every supported entry is really
+  64-bit/little-endian/8-byte-pointer and every other class really fails the
+  matching property; an unlisted triple returns `null`).
+- `compiler/main.zig`: the target is resolved once and looked up in the matrix;
+  an unsupported entry exits 2 with `kyn: unsupported target '<t>': <reason>`,
+  a triple outside the table exits 2 with `not in the target matrix`, and an
+  unparseable triple still exits 2 with `unknown target`. Usage text updated.
+- `tests/integration/abi/cabi_enum_e8_f64.c`, `cabi_enum_e64_f64.c`,
+  `cabi_enum_e8_f32f32.c`: the C enum now declares `: uint8_t` / `: uint64_t`,
+  matching the Kyn backing type.
+- `tests/integration/run.sh`: 4 new checks in the "compilation targets"
+  section (arm32 rejected with "32-bit", s390x rejected with "big-endian",
+  loongarch64 rejected as outside the matrix, `riscv64-freestanding` emits
+  `e_machine` 0xf3), and the 3 enum fixtures added to the Debug+safe loop.
+
+#### 75.3 — Tests
+
+- Unit: **221/221** (171 compiler + 50 tools) — 3 new tests in `target.zig`.
+- Integration: **348/0** in Debug and **348/0** in ReleaseSafe. The enum
+  fixtures now pass under both profiles (`cabi_enum_e8_f64` exit 50 under
+  debug, where it returned 3 on the baseline).
+- Docs: 30 Markdown files linked, 163 diagnostic codes, `zig fmt --check`
+  clean.
+
+#### 75.4 — Not done, stated plainly
+
+- No linking story and no emulator: a supported cross target is verified by
+  reading the object header (`e_machine`, class, endian), not by executing it.
+- No per-target C ABI classifier: every non-`x86_64-linux-gnu` target still
+  rejects an aggregate across the C boundary (`E0473`).
+- The matrix is a *classification*, not a freestanding runtime; item 8
+  (minimal freestanding `std`) is now unblocked and is the next item.
+- No release; `main` untouched.
+
+#### 75.5 — integration of PR #98 into `review`
+
+- PR **#98** merged into `review` as **`17eeaca`** (merge commit), from
+  `eadee46`. `main` untouched at `108a81c`; nothing promoted, no release cut.
+- CI: run `49320093596`, job `151760653675`, **success** (`2m04s`), on the PR
+  head. Merged only after it went green.
+- Re-validated locally on the PR head before pushing: `zig fmt --check` clean,
+  `zig build test` **221/221**, integration **348/0** in Debug and **348/0** in
+  ReleaseSafe, `git diff --check` clean, 30 documentation links, 163
+  diagnostic codes.
+- Next cycle: item 8 (minimal freestanding `std` primitives), now unblocked by
+  the matrix. The matrix is a classification only — no linking story, no
+  emulator and no per-target C ABI classifier exist yet, and must not be
+  claimed.
+
+### §76. Item 8 first slice: `std/core` for freestanding targets
+
+#### 76.1 — Measurement
+
+- `kync emit-obj --target {x86_64,aarch64,riscv64}-freestanding` on an exported
+  slice-based function: no undefined symbol on x86_64 or aarch64. On riscv64
+  the byte loop in `fill` becomes a call to `memset`, an undefined global.
+- Slices cannot cross `export` (`E0473`), and a raw pointer cannot be sliced
+  (`E0455`); the C-free exports therefore take `*[16]u8`.
+- `0 as usize` failed with an internal `E0605`, although `language-reference.md`
+  §5.7 lists integer-to-integer casts as allowed. Root cause: `castKind` does
+  not handle a `comptime_int` source, which the backend lowers as i64.
+
+#### 76.2 — What changed
+
+- `std/core/math.kyn`, `std/core/mem.kyn` — the slice, see `std/README.md`.
+- `compiler/backend/llvm.zig` — `castSourceType` lowers an unfolded literal
+  operand as `i64` or `f64`; regression case `cases/cast_literal.kyn`.
+- `tests/integration/cases/std_core.kyn` (+ `.exit`) — behaviour, both profiles.
+- `tests/integration/freestanding/core_exports.kyn` and six `run.sh` checks.
+- Docs: `std/README.md`, `abi.md` §8.2, AD-13, IMPLEMENTATION_LOG, STATUS,
+  ORDER (item 8 first slice), roadmap, CHANGELOG.
+
+#### 76.3 — Tests
+
+- `zig build test`: 171 + 50 = **221/221**.
+- `run.sh` Debug and ReleaseSafe: **355/0** each (was 348/0).
+- Mutation: breaking `min_usize` makes `std_core` fail.
+
+#### 76.4 — Not done, stated plainly
+
+- No allocator interface, formatting, OS abstraction, collections, or startup
+  contract. Item 8 is partially done, not closed.
+- Freestanding objects are checked by symbol table only. Nothing runs on
+  hardware or an emulator.
+- `memset`/`memcpy`/`memmove`/`memcmp` must be provided by the freestanding
+  environment; no runtime in the repository supplies them.
+
+#### 76.5 — integration of PR #100 into `review`
+
+- PR **#100** merged into `review` as **`35fd933`** from `4dd3f06`. CI run
+  `49378264990`, job `151969534958`, success (`2m07s`), before the merge.
+- `main` untouched; no release cut in this cycle.
+- Next cycle: a further item-8 slice (no-allocator byte/string helpers), or a
+  release if the user asks for one.
+
+### §77. Item 8 second slice: `std/core/bytes`
+
+- `std/core/bytes.kyn`: `starts_with`, `ends_with`, `find_byte`; pure, no trap.
+- Measured: string literals are `*const u8`, not slices, so the test uses byte
+  arrays.
+- `cases/std_bytes.kyn` (13 checks, both profiles); mutation of `starts_with`
+  fails it. `core_exports.kyn` gains `kyn_core_find_byte16`; `run.sh` checks
+  five exports per freestanding target; no new undefined symbol.
+- Gates: `zig build test` 221/221; `run.sh` **357/0** Debug and ReleaseSafe; fmt
+  clean; 30 doc links; 163 codes.
+- Not done: formatting, startup contract, allocator interface, OS abstraction;
+  no hardware or emulator run. Google Drive is still off, and no release was cut,
+  so no executables were uploaded.
+
+### §78. Item 8 third slice: `std/core/fmt`
+
+- `std/core/fmt.kyn`: `decimal_digits`, `format_u64` into a caller buffer,
+  all-or-nothing.
+- `cases/std_fmt.kyn` (11 checks, both profiles); a digit mutation fails it.
+  `kyn_core_format_u64` is exported and checked on three freestanding targets
+  (six exports per target; no new undefined symbol).
+- Measured: inline array literals cannot be sliced (`E0466`) and do not infer
+  `u8` elements (`E0460`); tests bind them to typed `var`s first.
+- Gates: `zig build test` 221/221; `run.sh` **358/0** Debug and ReleaseSafe;
+  fmt clean; 30 doc links; 163 codes.
+- Not done: formatting beyond decimal `u64`; startup contract; allocator
+  interface; OS abstraction; no hardware or emulator run.
+- Release: none finished this cycle. Google Drive is now on, so when a release
+  is finished I can upload its Linux and Windows executables.
+
+### §79. Freestanding x86_64 executables (partial)
+
+- **Scope:** steps 2–5 of the bare-metal request. Not a kernel, not QEMU.
+- **Measured first:** `x86_64-unknown-none` unknown to Zig (only
+  `freestanding` parses); `build` on freestanding linked glibc's `start-2.33.S`;
+  `for (;;)` and `while (true)` gave `E0414`; a Kyn `_start` with a C exit
+  helper and `-nostdlib` ran and exited 42.
+- **Changed:** target alias (`target.zig`); divergence of loops with no leaving
+  `break` (`sema.zig`); `--entry`, `--link-script`, the freestanding link flags,
+  the entry check (`main.zig`); `compiler/tests.zig` now runs `main.zig`'s tests.
+- **Proof of execution:** a `_start` that indexes out of range traps inside
+  itself and exits 132; the in-range control spins (exit 124 under `timeout`); a
+  named entry with a script puts `e_entry` at `0x400000`.
+- **Gates:** unit 174 + 50; integration **371/0** Debug and ReleaseSafe.
+- **Not done:** repeated link inputs and linker choice; PIC/PIE, code model,
+  CPU features; inline asm; intrinsics; volatile/atomic; interrupt and naked
+  conventions; panic and allocator hooks; `kyn-build` support; QEMU and a
+  bootloader. QEMU is not installed and cannot be installed from the allowed
+  hosts. The request's acceptance list is therefore not complete.
+- **Google Drive** is on. No release has been finished, so nothing was uploaded.

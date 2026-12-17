@@ -120,3 +120,100 @@ Consequences:
   silently corrupts output whenever two processes write to the same redirected
   file.
 - A command word that is not recognised is a usage error, never a positional.
+
+## AD-11 — A fallible signature crosses C as its outcome aggregate
+
+`extern`/`export fn ... throws E` does not get a C ABI of its own. The
+synthesized outcome transport `{ u8 tag; union { Ok: T?; Err: E } }` is handed
+to the aggregate classifier that already exists, measured against Clang for
+`x86_64` Linux System V (`design-errors.md` §9, `abi.md` §12): an `i32` success
+is one `i64`, a `void` success one `i16`, 16-byte outcomes are two registers, 24
+bytes are `sret`. The alternative — a second classification rule or a dedicated
+error-register convention — would have to be kept in step with the eightbyte
+rules forever and would disagree with a C caller that simply writes the struct
+out by hand.
+
+Consequences accepted with it:
+
+- Only the return changes; parameters are untouched.
+- `main` stays infallible (`E0513`) because the C runtime calls it and reads its
+  declared `i32`.
+- A boundary function whose signature carries an aggregate cannot be used as a
+  function value (`E0473`): a Kyn function pointer names the source signature,
+  not the boundary transport, so an indirect call would pick the wrong
+  convention. Direct calls are the supported form.
+
+## AD-12 — The target matrix is part of the compiler, not a documentation note
+
+`kync --target <triple>` accepts a triple only when `compiler/target.zig`'s
+matrix says the compiler's layout model represents it — 64-bit little-endian
+with 8-byte pointers. The model is fixed at compile time (`usize`/`isize` 64
+bits, pointer and slice length in one 8-byte slot, little-endian bitfield
+order), so a 32-bit or big-endian target would compile silently to the wrong
+layout. The driver refuses those triples at option resolution with exit 2 and
+the reason named, instead of lowering them and letting the assembler choose a
+disagreeing layout.
+
+Consequences accepted with it:
+
+- A triple `std.Target.Query` parses but the matrix does not list is refused
+  as "not in the target matrix". Default-accepting an unlisted triple would
+  make the matrix advisory; adding a target is an explicit edit to the table
+  and its unit test.
+- Being in the matrix says only that the layout model holds. It does not claim
+  a linking story, an executable, or a C aggregate ABI; the `x86_64-linux-gnu`
+  System V classifier and `E0473` are unchanged.
+- The matrix is the prerequisite recorded for freestanding `std`; it does not
+  itself provide any `std` primitive.
+
+## AD-13 — Freestanding `std` is Kyn modules with no runtime, and LLVM's memory calls are a documented contract
+
+The first freestanding `std` slice is ordinary Kyn source under `std/core/`,
+imported like any module. It has no runtime, no allocator, no global state and
+no OS call, and every fallible function returns an explicit status. Nothing in
+it needs an initialiser or a startup routine.
+
+LLVM may lower a byte loop into `memset`, `memcpy`, `memmove` or `memcmp`. On
+riscv64 the `fill` loop in `core/mem.kyn` does exactly that. Two options were
+weighed:
+
+- Suppress the loop idiom for freestanding targets. Rejected: it changes code
+  generation for every freestanding module through a backend flag the language
+  does not expose, and it still cannot promise that no other pass introduces
+  the call.
+- Accept those four functions as the only allowed undefined globals of a
+  freestanding object, which C freestanding already requires the environment to
+  provide. Chosen. `run.sh` enforces the set, so any other external reference
+  fails the build.
+
+Consequences accepted with it:
+
+- A freestanding environment must provide the four functions before linking a
+  Kyn object. This is documented in `abi.md` §8.2 and `std/README.md`.
+- The C-free entry points are exported with fixed-size array pointers, because
+  Kyn does not yet slice a raw pointer (`E0455`). Slices stay internal.
+
+## AD-14 — A freestanding executable links with no start code and an explicit entry
+
+A freestanding target means the program brings its own start code. `kync`
+therefore links such an executable with `-nostdlib -static`, names the entry
+with `-Wl,-e,<symbol>` (`_start` by default), and never adds `crt*.o`.
+
+Consequences accepted with it:
+
+- The target alone decides freestanding behaviour. There is no `--freestanding`
+  or `--no-runtime` option: each would only restate the target, and the request
+  asked for no redundant flags.
+- The entry must be defined by the program. The linker only warns when a named
+  entry is missing and still writes a binary, so `kync` checks the emitted IR for
+  a `define` of the entry and refuses otherwise (exit 2).
+- `--entry` and `--link-script` are single-valued because the shared option
+  parser keeps the last value of a repeated option, and that behaviour is
+  documented in `cli.zig`. Repeated link inputs need that parser to change first,
+  which is a separate increment.
+- Divergence is a property of the loop, not an annotation. A `while (true)` or
+  `for (;;)` with no `break` that leaves it ends a function without `return`.
+  This is the one piece of `noreturn` the language has, and no `noreturn` type
+  is added in this increment.
+- The LLVM bare-metal spelling `<arch>-unknown-none` is accepted and rewritten to
+  Zig's `<arch>-freestanding`, because Zig does not parse the LLVM form.

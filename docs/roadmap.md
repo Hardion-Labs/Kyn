@@ -141,8 +141,10 @@ is selected. Milestones below are directions, not release promises.
   and continuity §64/§66. The two defects found after the first pass — the
   outcome transport interning by type address, and `catch` handlers being
   checked for exact equality — are fixed and pinned. The one part of that
-  design still open is a measured C representation for a fallible signature
-  (§8), which is why `extern`/`export` still reject `throws` (`E0513`).
+  design has since been measured and implemented: a fallible signature crosses
+  C as the outcome transport, classified by the existing eightbyte rules, so
+  `extern`/`export` accept `throws` and only the entry point `main` remains
+  infallible (`E0513`).
 - **`kyn-elf` inspects what the toolchain produces** (§68). It reads an ELF64
   object or executable and reports the header, every section, every symbol and a
   size summary in which every byte of the file is accounted for — no `readelf`
@@ -220,10 +222,16 @@ is selected. Milestones below are directions, not release promises.
   code-generation level: `kync --target <triple>` reaches the external
   assembler, which is what selects the machine code, and the type checker
   refuses to lower a C aggregate boundary for a target whose ABI it does not
-  know (`E0473`) instead of silently applying the host convention. What is not
-  yet specified: linking a cross-compiled object into a full executable for
-  another platform (that needs a target sysroot and linker), and per-target
-  variations of the C ABI, which would be a new classifier rather than a flag. Implemented subsets: one direct `f32`/`f64` field
+  know (`E0473`) instead of silently applying the host convention. The **target
+  matrix** (`compiler/target.zig`, `abi.md` §8.1) closes the gap the layout
+  model left: a triple is accepted only when it is a 64-bit little-endian
+  target with 8-byte pointers; 32-bit targets, big-endian targets, wasm and
+  triples outside the table are refused at option resolution with the reason
+  named, because lowering them would emit a layout that disagrees with the
+  target. What is not yet specified: linking a cross-compiled object into a
+  full executable for another platform (that needs a target sysroot and
+  linker), and per-target variations of the C ABI, which would be a new
+  classifier rather than a flag. Implemented subsets: one direct `f32`/`f64` field
   via scalar SSE, exactly two direct `f32` fields via `<2 x float>`, exactly
   three adjacent direct `f32` fields via `<2 x float>, float` with a
   `{ <2 x float>, float }` return, exactly four adjacent direct `f32` fields
@@ -272,9 +280,9 @@ is selected. Milestones below are directions, not release promises.
 - Keep the compiler and docs aligned: grammar, reference, type system, memory,
   safety, ABI, architecture, build system, [continuity.md](continuity.md) and
   release notes.
-- Evaluate explicit allocator abstractions and minimal freestanding `std`
-  primitives only after multi-file modules and ownership/failure rules are
-  settled.
+- Multi-file modules now exist (`import`). The first freestanding `std` slice
+  is `std/core` (`math`, `mem`); explicit allocator abstractions remain to be
+  evaluated once ownership and failure rules are settled.
 
 ## Explicitly deferred
 

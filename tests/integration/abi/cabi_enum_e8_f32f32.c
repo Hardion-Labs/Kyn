@@ -1,7 +1,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-enum Color8 { Red = 2, Blue = 3 };
+enum Color8 : uint8_t { Red = 2, Blue = 3 };
 
 struct EnumFloatPair { enum Color8 color; float low; float mid; };
 

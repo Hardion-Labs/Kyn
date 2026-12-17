@@ -15,6 +15,7 @@
 const std = @import("std");
 const ast = @import("ast.zig");
 const types = @import("types.zig");
+const consteval = @import("consteval.zig");
 const symbol = @import("symbol.zig");
 const diagnostics = @import("diagnostics.zig");
 const sema_mod = @import("sema.zig");
@@ -202,6 +203,13 @@ pub const Analyzer = struct {
             // `va_arg()` has no sub-expression and no variable to read, so
             // there is nothing for dataflow to say about it.
             .va_arg => {},
+            .layout_query => {},
+            .offset_query => {},
+            .atomic_load => |atomic| try self.checkExpr(atomic.ptr),
+            .atomic_store => |atomic| {
+                try self.checkExpr(atomic.ptr);
+                try self.checkExpr(atomic.value);
+            },
             .slice => |slice| {
                 try self.checkExpr(slice.base);
                 if (slice.start) |start_expr| try self.checkExpr(start_expr);
@@ -371,53 +379,25 @@ pub const Analyzer = struct {
                 }
             }
         }
-
-        const lhs = constInt(binary.lhs);
-        const rhs = constInt(binary.rhs);
-        if (lhs == null or rhs == null) return;
-        const ty = expr.ty orelse return;
-        if (!ty.isInteger() or ty.* == .comptime_int) return;
-        const info = ty.intInfo();
-        const a = lhs.?;
-        const b = rhs.?;
-
-        const result: ?i128 = switch (binary.op) {
-            .add => std.math.add(i128, a, b) catch return,
-            .sub => std.math.sub(i128, a, b) catch return,
-            .mul => std.math.mul(i128, a, b) catch return,
-            .div => if (b == 0) null else @divTrunc(a, b),
-            .mod => if (b == 0) null else @rem(a, b),
-            .shl => blk: {
-                if (b < 0 or b >= info.bits) {
-                    try self.reporter.err("E0504", expr.span, "shift amount {d} is out of range for type '{s}'", .{ b, ty.intInfo().name() });
-                    break :blk null;
-                }
-                break :blk a << @intCast(b);
-            },
-            .shr => blk: {
-                if (b < 0 or b >= info.bits) {
-                    try self.reporter.err("E0504", expr.span, "shift amount {d} is out of range for type '{s}'", .{ b, ty.intInfo().name() });
-                    break :blk null;
-                }
-                break :blk a >> @intCast(b);
-            },
-            else => null,
-        };
-        if (result) |value| {
-            if (!info.fits(value)) {
-                try self.reporter.err("E0505", expr.span, "constant expression overflows type '{s}'", .{info.name()});
-            }
-        }
+        try self.reportConstFailure(expr);
     }
 
     fn checkUnaryOverflow(self: *Analyzer, expr: *ast.Expr, unary: ast.Expr.Kind.Unary) Error!void {
-        const value = constInt(unary.operand) orelse return;
+        _ = unary;
+        try self.reportConstFailure(expr);
+    }
+
+    /// Reports the failure this node causes when its operands are constant. The
+    /// rules live in `consteval`; this only chooses the diagnostic and its wording.
+    fn reportConstFailure(self: *Analyzer, expr: *ast.Expr) Error!void {
+        const failure = consteval.nodeFailure(expr, .{}) orelse return;
         const ty = expr.ty orelse return;
-        if (!ty.isInteger() or ty.* == .comptime_int) return;
-        const info = ty.intInfo();
-        const result = std.math.negate(value) catch return;
-        if (!info.fits(result)) {
-            try self.reporter.err("E0505", expr.span, "constant expression overflows type '{s}'", .{info.name()});
+        switch (failure) {
+            .overflow => if (ty.isInteger() and ty.* != .comptime_int) {
+                try self.reporter.err("E0505", expr.span, "constant expression overflows type '{s}'", .{ty.intInfo().name()});
+            },
+            .shift_out_of_range => try self.reporter.err("E0504", expr.span, "shift amount is out of range for the left operand's type", .{}),
+            .division_by_zero, .remainder_by_zero, .not_constant, .incompatible => {},
         }
     }
 
@@ -466,61 +446,16 @@ fn stmtTerminates(stmt: *ast.Stmt) bool {
     };
 }
 
-/// Fold a constant integer expression. Returns null when the value is not
-/// statically known.
+/// The integer value of a constant expression, or null when it is not one. The
+/// rules are `consteval`'s; the analyzer only asks.
 pub fn constInt(expr: *ast.Expr) ?i128 {
-    return switch (expr.kind) {
-        .int_lit => |lit| if (lit.value <= @as(u128, @intCast(std.math.maxInt(i128)))) @intCast(lit.value) else null,
-        .char_lit => |value| @intCast(value),
-        .bool_lit => |value| if (value) 1 else 0,
-        .unary => |unary| blk: {
-            const value = constInt(unary.operand) orelse break :blk null;
-            break :blk switch (unary.op) {
-                .negate => std.math.negate(value) catch null,
-                .bit_not => ~value,
-                .logical_not => if (value == 0) 1 else 0,
-                else => null,
-            };
-        },
-        .binary => |binary| blk: {
-            const a = constInt(binary.lhs) orelse break :blk null;
-            const b = constInt(binary.rhs) orelse break :blk null;
-            break :blk switch (binary.op) {
-                .add => std.math.add(i128, a, b) catch null,
-                .sub => std.math.sub(i128, a, b) catch null,
-                .mul => std.math.mul(i128, a, b) catch null,
-                .div => if (b == 0) null else @divTrunc(a, b),
-                .mod => if (b == 0) null else @rem(a, b),
-                .shl => if (b < 0 or b > 127) null else a << @intCast(b),
-                .shr => if (b < 0 or b > 127) null else a >> @intCast(b),
-                .bit_and => a & b,
-                .bit_or => a | b,
-                .bit_xor => a ^ b,
-                .eq => if (a == b) 1 else 0,
-                .ne => if (a != b) 1 else 0,
-                .lt => if (a < b) 1 else 0,
-                .le => if (a <= b) 1 else 0,
-                .gt => if (a > b) 1 else 0,
-                .ge => if (a >= b) 1 else 0,
-                .logical_and => if (a != 0 and b != 0) 1 else 0,
-                .logical_or => if (a != 0 or b != 0) 1 else 0,
-            };
-        },
-        .cast => |cast| constInt(cast.operand),
-        .field => |field| blk: {
-            if (field.is_enum_variant) break :blk field.variant_value;
-            if (!field.through_pointer and std.mem.eql(u8, field.name, "len")) {
-                if (field.base.ty) |bt| {
-                    if (bt.* == .array and (field.base.kind == .ident or field.base.kind == .array_lit)) {
-                        break :blk @intCast(bt.array.len);
-                    }
-                }
-            }
-            break :blk null;
-        },
-        else => null,
-    };
+    return consteval.intValue(expr, env);
 }
+
+/// The evaluator's environment as `sema` builds it, so `sizeof`/`alignof` answer
+/// the same here as in the checker. Without it the analyzer would call those
+/// constants unknown and miss a provable division by them.
+const env: consteval.Env = .{ .layout = sema_mod.layoutOfType };
 
 fn constPointerIsNull(expr: *ast.Expr) bool {
     return switch (expr.kind) {
@@ -537,32 +472,7 @@ fn constPointerIsNull(expr: *ast.Expr) bool {
 }
 
 fn constBool(expr: *ast.Expr) ?bool {
-    return switch (expr.kind) {
-        .bool_lit => |value| value,
-        .unary => |unary| if (unary.op == .logical_not) blk: {
-            const value = constBool(unary.operand) orelse break :blk null;
-            break :blk !value;
-        } else null,
-        .binary => |binary| blk: {
-            if (binary.op == .logical_and or binary.op == .logical_or) {
-                const a = constBool(binary.lhs) orelse break :blk null;
-                const b = constBool(binary.rhs) orelse break :blk null;
-                break :blk if (binary.op == .logical_and) a and b else a or b;
-            }
-            const a = constInt(binary.lhs) orelse break :blk null;
-            const b = constInt(binary.rhs) orelse break :blk null;
-            break :blk switch (binary.op) {
-                .eq => a == b,
-                .ne => a != b,
-                .lt => a < b,
-                .le => a <= b,
-                .gt => a > b,
-                .ge => a >= b,
-                else => null,
-            };
-        },
-        else => null,
-    };
+    return consteval.boolValue(expr, env);
 }
 
 // ---------------------------------------------------------------------------

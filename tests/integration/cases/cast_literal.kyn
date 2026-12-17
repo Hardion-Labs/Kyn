@@ -1,0 +1,17 @@
+// Regression: a cast of an unfolded integer or float literal used to reach the
+// backend with a comptime type and fail with an internal E0605.
+fn main() i32 {
+    let a: usize = 0 as usize;
+    let b: u8 = 300 as u8;
+    let c: f64 = 2 as f64;
+    let d: i64 = -1 as i64;
+    let e: f32 = 1.5 as f32;
+    let f: u32 = 7 as u32;
+    if (a != 0) { return 1; }
+    if (b != 44) { return 2; }
+    if (c != 2.0) { return 3; }
+    if (d != -1) { return 4; }
+    if (e != 1.5) { return 5; }
+    if (f != 7) { return 6; }
+    return 0;
+}

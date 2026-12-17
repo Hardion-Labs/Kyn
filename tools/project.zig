@@ -200,12 +200,73 @@ fn trimComment(line: []const u8) []const u8 {
 // ---------------------------------------------------------------------------
 
 /// What `kyn new` was asked to create.
+/// A source language a generated project can use besides Kyn itself.
+///
+/// `kyn-build` already handles all three through the same `kyn.build` target
+/// (`sources`, `c_sources`, `zig_sources`); `examples/hybrid` proves it. The
+/// generator simply had no way to ask for the other two.
+pub const Language = enum {
+    c,
+    zig,
+
+    pub fn name(language: Language) []const u8 {
+        return switch (language) {
+            .c => "c",
+            .zig => "zig",
+        };
+    }
+
+    /// The directory each language's source lives in, matching the layout
+    /// `examples/hybrid` established: C beside the Kyn sources, Zig under
+    /// `zig/`.
+    pub fn sourceDir(language: Language) []const u8 {
+        return switch (language) {
+            .c => "src",
+            .zig => "zig",
+        };
+    }
+
+    pub fn sourceFile(language: Language) []const u8 {
+        return switch (language) {
+            .c => "src/math.c",
+            .zig => "zig/math.zig",
+        };
+    }
+
+    pub fn sourceContents(language: Language) []const u8 {
+        return switch (language) {
+            // The same shape `examples/hybrid/src/math.c` uses: a plain
+            // C function the Kyn side declares `extern` and calls.
+            .c =>
+            \\// Called from Kyn through the C ABI declared in src/main.kyn.
+            \\int c_add(int a, int b) {
+            \\    return a + b;
+            \\}
+            \\
+            ,
+            // Exported so the symbol is visible to the linker, the same
+            // convention `examples/hybrid/zig/math.zig` follows.
+            .zig =>
+            \\// Exported to the C ABI so src/main.kyn can call it.
+            \\export fn zig_mul(a: i32, b: i32) i32 {
+            \\    return a * b;
+            \\}
+            \\
+            ,
+        };
+    }
+};
+
 pub const NewOptions = struct {
     name: []const u8,
     /// Create the directory even when it already exists.
     force: bool = false,
     /// Overwrite files that are already there.
     overwrite: bool = false,
+    /// Extra languages to scaffold next to Kyn. Empty by default, because a
+    /// plain `kyn new` project should stay a single-language project unless
+    /// the user asked for more.
+    languages: []const Language = &.{},
 };
 
 pub const NewOutcome = struct {
@@ -239,6 +300,24 @@ pub fn validateName(name: []const u8) ?[]const u8 {
 /// The file contents `kyn new` writes. Kept here, next to the reader, so the
 /// template and the parser cannot drift apart without a test noticing.
 pub fn buildFileContents(arena: std.mem.Allocator, name: []const u8) ![]const u8 {
+    return buildFileContentsFor(arena, name, &.{});
+}
+
+/// The build file with the requested languages wired in.
+///
+/// The `c_sources` and `zig_sources` lines are emitted only when the
+/// corresponding source is also written: a build file naming a file that does
+/// not exist fails at build time, so the two must be produced together.
+pub fn buildFileContentsFor(arena: std.mem.Allocator, name: []const u8, languages: []const Language) ![]const u8 {
+    var extra: std.ArrayList(u8) = .empty;
+    for (languages) |language| {
+        const key = switch (language) {
+            .c => "c_sources",
+            .zig => "zig_sources",
+        };
+        try extra.appendSlice(arena, try std.fmt.allocPrint(arena, "    {s}: [\"{s}\"]\n", .{ key, language.sourceFile() }));
+    }
+
     return std.fmt.allocPrint(arena,
         \\// Build file for the "{s}" project.
         \\
@@ -247,23 +326,65 @@ pub fn buildFileContents(arena: std.mem.Allocator, name: []const u8) ![]const u8
         \\target "{s}" {{
         \\    kind: "exe"
         \\    sources: ["src/main.kyn"]
-        \\    profile: "safe"
+        \\{s}    profile: "safe"
         \\}}
         \\
-    , .{ name, name, name });
+    , .{ name, name, name, extra.items });
 }
 
 pub fn sourceFileContents(arena: std.mem.Allocator) ![]const u8 {
-    return arena.dupe(u8,
+    return sourceFileContentsFor(arena, &.{});
+}
+
+/// The Kyn entry point. It declares and calls the C and Zig helpers only when
+/// those sources exist, so the generated project compiles as written in every
+/// combination of languages.
+pub fn sourceFileContentsFor(arena: std.mem.Allocator, languages: []const Language) ![]const u8 {
+    var declarations: std.ArrayList(u8) = .empty;
+    var calls: std.ArrayList(u8) = .empty;
+
+    for (languages) |language| {
+        switch (language) {
+            .c => {
+                try declarations.appendSlice(arena, "extern fn c_add(a: i32, b: i32) i32;\n");
+                try calls.appendSlice(arena, "c_add(2, 3)");
+            },
+            .zig => {
+                try declarations.appendSlice(arena, "extern fn zig_mul(a: i32, b: i32) i32;\n");
+                try calls.appendSlice(arena, "zig_mul(4, 5)");
+            },
+        }
+        for (languages, 0..) |item, index| {
+            if (item == language and index + 1 < languages.len) {
+                try calls.appendSlice(arena, " + ");
+            }
+        }
+    }
+
+    // No helper language: return 0, exactly as the plain template always has.
+    if (calls.items.len == 0) {
+        return std.fmt.allocPrint(arena,
+            \\// The entry point `kyn run` builds and executes.
+            \\extern fn puts(s: *const u8) i32;
+            \\
+            \\fn main() i32 {{
+            \\    puts("Hello from Kyn!");
+            \\    return 0;
+            \\}}
+            \\
+        , .{});
+    }
+
+    return std.fmt.allocPrint(arena,
         \\// The entry point `kyn run` builds and executes.
         \\extern fn puts(s: *const u8) i32;
-        \\
-        \\fn main() i32 {
+        \\{s}
+        \\fn main() i32 {{
         \\    puts("Hello from Kyn!");
-        \\    return 0;
-        \\}
+        \\    return {s};
+        \\}}
         \\
-    );
+    , .{ declarations.items, calls.items });
 }
 
 /// Creates the project tree. Every file is written explicitly, so a caller can
@@ -284,11 +405,27 @@ pub fn create(
     var written: std.ArrayList([]const u8) = .empty;
     var kept: std.ArrayList([]const u8) = .empty;
 
-    const files = [_]struct { path: []const u8, contents: []const u8 }{
-        .{ .path = build_file, .contents = try buildFileContents(arena, options.name) },
-        .{ .path = source_file, .contents = try sourceFileContents(arena) },
-    };
-    for (files) |file| {
+    var files: std.ArrayList(struct { path: []const u8, contents: []const u8 }) = .empty;
+    try files.append(arena, .{
+        .path = build_file,
+        .contents = try buildFileContentsFor(arena, options.name, options.languages),
+    });
+    try files.append(arena, .{
+        .path = source_file,
+        .contents = try sourceFileContentsFor(arena, options.languages),
+    });
+
+    // Each extra language's source, and the directory it lives in. Writing the
+    // file without creating its directory first would fail for `zig/`, which
+    // has no sibling next to `src/`.
+    for (options.languages) |language| {
+        const target = try std.fs.path.join(arena, &.{ directory, language.sourceFile() });
+        const parent = std.fs.path.dirname(target) orelse directory;
+        try std.Io.Dir.cwd().createDirPath(io, parent);
+        try files.append(arena, .{ .path = target, .contents = language.sourceContents() });
+    }
+
+    for (files.items) |file| {
         if (fileExists(io, file.path) and !options.overwrite) {
             try kept.append(arena, file.path);
             continue;
@@ -501,6 +638,90 @@ test "creating a project writes both files and reports them" {
     const again = try create(arena, testing.io, root, .{ .name = "demo" });
     try testing.expectEqual(@as(usize, 0), again.written.len);
     try testing.expectEqual(@as(usize, 2), again.kept.len);
+}
+
+test "a language adds one source line to the build file and nothing else" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // The plain template must stay byte-for-byte what it was: adding an option
+    // must not change the output of the command that existed before it.
+    const plain = try buildFileContents(arena, "demo");
+    try testing.expect(std.mem.indexOf(u8, plain, "c_sources") == null);
+    try testing.expect(std.mem.indexOf(u8, plain, "zig_sources") == null);
+
+    const both = try buildFileContentsFor(arena, "demo", &.{ .c, .zig });
+    try testing.expect(std.mem.indexOf(u8, both, "    c_sources: [\"src/math.c\"]\n") != null);
+    try testing.expect(std.mem.indexOf(u8, both, "    zig_sources: [\"zig/math.zig\"]\n") != null);
+    // The rest of the template is unchanged, and it still parses.
+    const parsed = try parse(arena, both);
+    try testing.expectEqualStrings("demo", parsed.name);
+    try testing.expectEqual(@as(usize, 1), parsed.targets.len);
+}
+
+test "the generated Kyn source calls a helper only when its source exists" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // No languages: the original template, returning 0.
+    const plain = try sourceFileContents(arena);
+    try testing.expect(std.mem.indexOf(u8, plain, "c_add") == null);
+    try testing.expect(std.mem.indexOf(u8, plain, "zig_mul") == null);
+    try testing.expect(std.mem.indexOf(u8, plain, "return 0;") != null);
+
+    // A declaration with no call, or a call with no declaration, would not
+    // compile; both must appear together, and only for the chosen languages.
+    const only_c = try sourceFileContentsFor(arena, &.{.c});
+    try testing.expect(std.mem.indexOf(u8, only_c, "extern fn c_add") != null);
+    try testing.expect(std.mem.indexOf(u8, only_c, "c_add(2, 3)") != null);
+    try testing.expect(std.mem.indexOf(u8, only_c, "zig_mul") == null);
+    try testing.expect(std.mem.indexOf(u8, only_c, "return 0;") == null);
+
+    const both = try sourceFileContentsFor(arena, &.{ .c, .zig });
+    try testing.expect(std.mem.indexOf(u8, both, "return c_add(2, 3) + zig_mul(4, 5);") != null);
+}
+
+test "each language's helper exports a function the Kyn side can call" {
+    // `zig` needs `export fn` or the symbol is internal and the link fails;
+    // `c` needs a plain non-static definition. The names must match what
+    // `sourceFileContentsFor` declares.
+    try testing.expect(std.mem.indexOf(u8, Language.c.sourceContents(), "int c_add(int a, int b)") != null);
+    try testing.expect(std.mem.indexOf(u8, Language.zig.sourceContents(), "export fn zig_mul") != null);
+    // And the paths must match the `kyn.build` lines the template emits.
+    try testing.expectEqualStrings("src/math.c", Language.c.sourceFile());
+    try testing.expectEqualStrings("zig/math.zig", Language.zig.sourceFile());
+    try testing.expectEqualStrings("src", Language.c.sourceDir());
+    try testing.expectEqualStrings("zig", Language.zig.sourceDir());
+}
+
+test "creating a project with languages writes every source and wires it in" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", arena);
+    defer std.Io.Dir.cwd().deleteTree(testing.io, root) catch {};
+
+    const outcome = try create(arena, testing.io, root, .{ .name = "demo", .languages = &.{ .c, .zig } });
+    // Four files: kyn.build, src/main.kyn, src/math.c, zig/math.zig.
+    try testing.expectEqual(@as(usize, 4), outcome.written.len);
+
+    // The Zig source lives in a directory the plain template never creates, so
+    // its existence proves the directory was made before the file was written.
+    // The path comes from the outcome: `create` puts the project in `root/name`,
+    // and rebuilding the path by hand in the test is how the first version of
+    // this test looked in the wrong directory.
+    const zig_source = outcome.written[3];
+    const zig_text = try std.Io.Dir.cwd().readFileAlloc(testing.io, zig_source, arena, .limited(4096));
+    try testing.expect(std.mem.indexOf(u8, zig_text, "export fn zig_mul") != null);
+
+    // A second run without --overwrite keeps all four.
+    const again = try create(arena, testing.io, root, .{ .name = "demo", .languages = &.{ .c, .zig } });
+    try testing.expectEqual(@as(usize, 0), again.written.len);
+    try testing.expectEqual(@as(usize, 4), again.kept.len);
 }
 
 test "finding a project walks upwards and stops at the root" {

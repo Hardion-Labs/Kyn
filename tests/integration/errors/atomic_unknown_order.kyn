@@ -1,0 +1,8 @@
+// An order is one of five names. Anything else is E0523, even when it reads
+// like a valid one from another model.
+fn main() i32 {
+    var x: u32 = 0;
+    let p: *u32 = &x;
+    let v: u32 = atomic_load(p, sequential);
+    return 0;
+}

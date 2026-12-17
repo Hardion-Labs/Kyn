@@ -1,0 +1,8 @@
+// A 128-bit integer is not lock-free on every 64-bit target, so it is rejected
+// rather than lowered to a library call.
+fn main() i32 {
+    var x: u128 = 0;
+    let p: *u128 = &x;
+    let v: u128 = atomic_load(p, relaxed);
+    return 0;
+}

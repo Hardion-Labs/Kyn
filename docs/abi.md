@@ -508,6 +508,47 @@ and GCC print (`x86_64-unknown-linux-gnu`) is accepted and normalised, and an
 unparseable triple is a `kyn: unknown target` error with exit status 2 rather
 than a confusing failure from the assembler.
 
+### 8.1 The target matrix
+
+A triple that parses is not automatically a target the compiler can represent.
+The layout model is fixed at compile time: `usize`/`isize` are 64-bit, a
+pointer and a slice length are one 8-byte slot, `char` is `u32`, and aggregates
+are laid out with little-endian bitfield ordering. That is the **LP64
+little-endian** model, correct for a 64-bit target whose C `size_t` is 8 bytes.
+On a 32-bit target a pointer is 4 bytes (measured: `arm-linux-gnueabi` gives
+`sizeof(void*) == 4`), and on a big-endian target a bitfield run and a
+multi-byte constant are ordered the other way (measured: `s390x-linux-gnu`
+`__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__`). Lowering a program for either one
+would emit an object whose layout silently disagrees with the target; the
+compiler refuses the target instead.
+
+`compiler/target.zig` carries the matrix, and the driver applies it while
+resolving `--target`:
+
+| Class | Triples | Outcome |
+| --- | --- | --- |
+| supported | `x86_64-linux-gnu`, `x86_64-linux-musl`, `aarch64-linux-gnu`, `riscv64-linux-gnu`, `powerpc64le-linux-gnu`, `x86_64-macos-none`, `x86_64-windows-gnu`, `riscv64-freestanding`, `aarch64-freestanding`, `x86_64-freestanding` | accepted; the object's format and `e_machine` follow the assembler's `-target` |
+| pointer width | `arm-linux-gnueabi`, `riscv32-linux-gnu`, `riscv32-freestanding`, `thumb-freestanding`, `arm-freestanding`, `x86_64-linux-gnux32` | rejected, exit 2, "32-bit target: pointers, slices and usize are 4 bytes, not 8" |
+| endianness | `s390x-linux-gnu`, `aarch64_be-linux-gnu`, `powerpc64-linux-gnu`, `mips64-linux-gnuabi64`, `sparc64-linux-gnu`, `sparc64-freestanding` | rejected, exit 2, "big-endian target: …" |
+| wasm | `wasm32-freestanding`, `wasm64-freestanding` | rejected, exit 2, "WebAssembly has no object format …" |
+| outside the matrix | any other triple `std.Target.Query` parses, e.g. `loongarch64-linux-gnu`, `mips64el-linux-gnuabi64` | rejected, exit 2, "not in the target matrix" |
+
+Again this is measured, not assumed: Clang's predefined macros give
+`__SIZEOF_POINTER__` 8 and `__BYTE_ORDER__ __ORDER_LITTLE_ENDIAN__` on every
+supported entry, 4 on every pointer-width entry, and big-endian on every
+endianness entry. For the supported entries the model's layout assertions
+(`_Alignof(unsigned __int128) == 16`, `_Alignof(double) == 8`,
+`sizeof(struct { u8; u128; }) == 32`) hold on Clang too. A triple the matrix
+does not list is refused rather than accepted by default, because its layout
+has not been verified.
+
+Being in the matrix says **only** that the compiler's layout model can be
+trusted for that target. It does not say the object can be linked into a
+program (there is no cross sysroot or linker) or executed (no emulator is
+available here). The C aggregate ABI classifier remains `x86_64` Linux System V
+only, so every other target still rejects an aggregate across the C boundary
+(`E0473`).
+
 The mechanism is worth stating because it constrains the design. The emitted
 module carries **no `target triple` and no `target datalayout`**: an assembler
 consuming such a module overrides the layout from its own `-target`, and it does
@@ -529,10 +570,60 @@ consumers that need it:
 
 `run` with a cross target produces an object for another machine and is not
 executable locally; `--target` therefore mainly matters for `emit-obj` and
-`build`.
+`build`. A supported target with an aggregate across the C boundary is still
+refused by `E0473` unless it is `x86_64-linux-gnu` (see §1). The matrix is the
+prerequisite the freestanding `std` work was waiting on; it is not itself a
+freestanding runtime.
+
+### 8.2 Freestanding objects and the memory functions
+
+A freestanding object may reference `memset`, `memcpy`, `memmove` and `memcmp`
+without defining them: LLVM introduces them from loops, and the freestanding
+environment must supply them, as C requires. Any other undefined global is a
+defect; `tests/integration/run.sh` checks `std/core` for this on three
+freestanding targets.
+
+### 8.3 Freestanding executables and entry points
+
+`kync build` and `kync run` link a freestanding target with no C runtime and
+no start code:
+
+- the linker is given `-nostdlib -static`, so no `crt*.o`, no libc and no
+  dynamic loader are pulled in;
+- the entry symbol is `_start` unless `--entry <symbol>` names another;
+- the program defines the entry itself, as an `export fn`. A missing entry is a
+  compile-time diagnostic (exit 2), because the linker would only warn and
+  write a binary with no start address;
+- `main` is not required. A freestanding program may define `main` or not.
+
+Options, all for `build` and `run` only:
+
+| Option | Meaning | Refused when |
+| --- | --- | --- |
+| `--target x86_64-unknown-none` | the LLVM bare-metal spelling of `x86_64-freestanding` | never; it is rewritten to Zig's spelling |
+| `--entry <symbol>` | entry symbol of the executable | the target is hosted (exit 2), the text is not an identifier (exit 2), the program does not define it as a function (exit 2) |
+| `--link-script <file>` | linker script, passed as `-T` | the file cannot be read (linker failure, exit 3) |
+
+`--freestanding` and `--no-runtime` are not options. The freestanding target
+already selects both behaviours, so a second flag would only restate it.
+
+Measured on a Linux x86_64 host: a `build` of a program whose `_start` indexes
+out of range produces a static ELF64 with a single defined symbol, `_start`,
+and no undefined global. Run, it dies of `SIGILL` (exit 132), which is the bounds
+check's trap inside the program's own start code. The same program with an
+in-range index never exits. `--entry boot_named` with a linker script that
+places `.text` at `0x400000` sets `e_entry` to `0x400000`.
+
+Not done in this section: repeated link inputs (extra objects or libraries),
+a choice of linker, PIC/PIE and code-model control, CPU feature flags for
+freestanding code, and any `kyn-build` support. A freestanding project must
+still be built with `kync` directly.
 
 ## 9. Not supported in v0.1
 
+- a fallible entry point (`fn main() i32 throws E`, `E0513`): the C runtime
+  calls it and reads its declared `i32`. `extern`/`export` signatures may declare
+  `throws`; see §12;
 - bare fixed-size array parameters and returns by value (C decays them to a
   pointer; a struct wrapping the array works), and aggregate layouts not
   supported by the selected target/classifier (including a struct whose only
@@ -687,3 +778,40 @@ and uses each field's own width only for the masking that reads and writes it.
   `{a: u31, b: u33}` by making both runs share one 8-byte unit; Kyn does not claim
   that rule and rejects the shape rather than emitting a type that disagrees with
   its own layout.
+
+## 12. Fallible signatures at the boundary
+
+An `extern fn` or `export fn` that declares `throws E` crosses the C boundary as
+its **synthesized outcome transport**, not as the declared success type. The
+transport `{ u8 tag; union { Ok: T?; Err: E } }` (no `Ok` member when `T` is
+`void`) is an ordinary aggregate to the C ABI: it is classified by the eightbyte
+rules of §1 and §10 unchanged, with no fallible-specific convention. A C caller
+writes the struct out by hand and the signature must agree with what Clang
+emits.
+
+Measured against Clang 22.1.8 for `x86_64` Linux System V:
+
+| `T` (success) | `E` | outcome size / align | payload offset | Clang signature |
+| --- | --- | --- | --- | --- |
+| `i32` | `u8` enum | 8 / 4 | 4 | `i64` |
+| `void` | `u8` enum | 2 / 1 | 1 | `i16` |
+| `i64` | `u8` enum | 16 / 8 | 8 | `{ i8, i64 }` |
+| `f64` | `u8` enum | 16 / 8 | 8 | `{ i8, i64 }` |
+| pointer | `u8` enum | 16 / 8 | 8 | `{ i8, ptr }` (Kyn spells the same INTEGER pair `{ i8, i64 }`) |
+| `{ i64, i64 }` | `u8` enum | 24 / 8 | — | `sret` / by memory |
+
+The rules:
+
+- Only the return changes; a parameter list is unaffected.
+- The boundary classifies `outcome_ty` when the signature is fallible. The
+  function's declaration, its `return`/`raise`/`try` exits and every call site
+  classify that same type, so a declaration and its call cannot disagree.
+- An outcome with no classifiable C representation is rejected with `E0473`, the
+  same way an infallible aggregate return of that shape is.
+- `main` remains infallible (`E0513`); see §9.
+- A boundary function whose signature carries an aggregate cannot be used as a
+  function value (`E0473`): an indirect call names the Kyn signature rather than
+  the C transport, so the two conventions would differ. Call it directly.
+
+The full design record, including the measurement, is
+[design-errors.md §9](design-errors.md).

@@ -1,0 +1,3 @@
+struct P { a: u8, b: u32 }
+_Static_assert(offsetof(P, 3) == 0, "member must be a name");
+fn main() i32 { return 0; }

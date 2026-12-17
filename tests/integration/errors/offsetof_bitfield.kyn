@@ -1,0 +1,3 @@
+struct B { a: u3, b: u5 }
+_Static_assert(offsetof(B, b) == 0, "a bitfield has no byte offset");
+fn main() i32 { return 0; }

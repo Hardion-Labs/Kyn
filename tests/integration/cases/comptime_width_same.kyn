@@ -1,0 +1,7 @@
+fn main() i32 {
+    let t: usize = 25;
+    if (t != 5 + 12 + 8) { return 1; }
+    let u: i64 = 3;
+    if (u + 1 != 4) { return 2; }
+    return 0;
+}

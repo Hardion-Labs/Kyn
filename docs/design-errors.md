@@ -61,7 +61,8 @@ CatchExpr      = LogicalOr, ["catch", Identifier, "=>", CatchExpr] ;
 The success return type may be `void`; the error type must resolve to an enum
 (plain or payload-carrying). There is one `throws` clause per signature. Errors
 are not a first-class return type expression: they cannot be parameters, locals,
-fields, array elements, globals, or C-boundary values in this increment. Ordinary
+fields, array elements, or globals. Errors cross a C boundary only as part of the
+outcome transport of a `throws` signature (§9). Ordinary
 function types and function-pointer types carry the `throws E` effect, so an
 indirect call has the same checking rules as a direct call.
 
@@ -109,9 +110,56 @@ consistent with current `match` binding semantics.
 
 Errors are explicit return values, not exceptions. Integer traps, null-dereference
 traps, bounds traps, and other existing runtime checks remain traps; they do not
-become catchable Kyn errors. `extern fn` and `export fn` may not declare
-`throws E` in the first increment (`E` at an ABI boundary is rejected), pending
-a separately measured C representation and interoperability design.
+become catchable Kyn errors. `extern fn` and `export fn` may declare `throws E`;
+their C representation is the synthesized outcome described in §9. The entry
+point `main` may not: the C runtime calls it and expects its declared `i32`
+return, so `main throws E` stays rejected (`E0513`).
+
+## 9. C representation of a fallible signature
+
+An `extern fn` or `export fn` that declares `throws E` crosses the C boundary as
+the **synthesized outcome transport**, not as its declared success type. The
+outcome `{ u8 tag; union { Ok: T?; Err: E } }` (with the `Ok` member omitted when
+`T` is `void`) is an ordinary aggregate to the C ABI: it is laid out and
+classified by the *existing* eightbyte-leaf classifier, with no fallible-specific
+rule of its own. A C caller sees the same struct it would write by hand.
+
+Measured against Clang 22.1.8 for `x86_64` Linux System V:
+
+| Outcome shape (`T` / `E`) | size / align | payload offset | Clang signature | Kyn boundary signature |
+| --- | --- | --- | --- | --- |
+| `i32` / `u8` enum | 8 / 4 | 4 | returns `i64`, param `i64` | `i64` |
+| `void` / `u8` enum | 2 / 1 | 1 | returns `i16`, param `i16` | `i16` |
+| `i64` / `u8` enum | 16 / 8 | 8 | returns `{ i8, i64 }` | `{ i8, i64 }` |
+| `f64` / `u8` enum | 16 / 8 | 8 | returns `{ i8, i64 }` | `{ i8, i64 }` |
+| pointer / `u8` enum | 16 / 8 | 8 | returns `{ i8, ptr }` | `{ i8, i64 }` (same INTEGER register pair) |
+| `{ i64, i64 }` / `u8` enum | 24 / 8 | — | `sret` / by memory | `sret` / by memory |
+
+The rule, stated once:
+
+- The boundary return type is `fd.outcome_ty` when the function declares
+  `throws`, and the declared success type otherwise. `createFunction`, the
+  boundary `return`/`raise`/`try` exits and the boundary call site all classify
+  that same type, so a declaration and its call never disagree.
+- Everything the existing classifier already states applies unchanged: a
+  16-byte-or-smaller outcome whose eightbytes hold data travels in one or two
+  registers, an eightbyte holding only trailing padding is dropped, an outcome
+  larger than 16 bytes travels by hidden `sret`/`byval` pointer, and a target
+  that is not `x86_64` Linux rejects the aggregate boundary (`E0473`).
+- A parameter list is unaffected: a fallible signature only changes the return.
+- The outcome's type is the *interned* transport for the structural `(T, E)`
+  pair, so a C prototype written out by hand must match that pair's shape.
+- If the outcome has no classifiable C representation (its leaves cannot be
+  collected, as for a struct wrapping a slice), the boundary is rejected with
+  `E0473` exactly as an infallible return of that shape is today.
+- `main` remains infallible (`E0513`): the C runtime calls it and reads an `i32`
+  from it, not an outcome.
+- One known IR-fidelity gap is not part of this rule: for an eightbyte whose
+  merged leaves include a pointer, Clang can spell the register `ptr` where Kyn
+  spells it `i64` (for example `union { void *p; double d }`). Both occupy the
+  same INTEGER register under SysV, so the machine calling convention agrees and
+  the value crosses intact; the difference is only in the emitted IR type and is
+  a pre-existing classification detail, not a fallible-boundary one.
 
 ## 4. `defer` and `errdefer`
 
@@ -153,7 +201,7 @@ are not assumed free. At minimum, semantic errors must distinguish:
 - `try` on a non-error expression, `try` outside a fallible function, or a
   propagated error type incompatible with the caller's `E`;
 - `catch` on a non-error expression or a handler whose type differs from `T`;
-- a fallible signature at an extern/export boundary;
+- a fallible entry point (`main throws E`, `E0513`);
 - control-flow exits or error propagation from either cleanup kind.
 
 `try` is a conditional control-flow exit, not an unconditional terminator. The
@@ -180,7 +228,7 @@ The implementation should follow this order:
 2. **Types/sema:** record the optional error effect on declarations and function
    types; represent the synthesized outcome transport; validate enum error types,
    return/raise rules, exact error-type compatibility, direct and indirect calls,
-   and C-boundary rejection. Bind the catch name only in its handler.
+   and rejection of a fallible entry point. Bind the catch name only in its handler.
 3. **Typed CFG IR:** express outcome construction, tag tests, payload extraction,
    and error-return edges with explicit blocks and ordinary aggregate operations.
    Do not add an exception/unwinder instruction or weaken the invariant that
@@ -223,7 +271,8 @@ iteration.
 
 ## 8. Explicit non-goals for the first increment
 
-- C ABI interoperability for fallible functions;
+- C ABI interoperability for fallible functions — answered by §9, which landed
+  as its own increment;
 - automatic conversion between error enums or inferred error sets;
 - implicit error propagation from a call (every use must choose `try` or
   `catch`);

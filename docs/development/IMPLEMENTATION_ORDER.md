@@ -9,32 +9,64 @@ to more than one area. Correctness and diagnostics outrank features.
 1. **Validated error handling — landed and merged** (PRs #77, #78 → `review`).
    `throws`/`raise`/`try`/`catch`/`errdefer`, with the transport-identity and
    handler-typing fixes from §66.
-2. **C representation for fallible signatures** — `design-errors.md` §8. It is
-   the one part of that feature deliberately left out, and it gates `extern`/
-   `export` interop for any API that can fail. It needs a measured Clang
-   comparison before any compiler code, exactly as the ABI increments did.
+2. **C representation for fallible signatures — done** (§74, `design-errors.md`
+   §9, `abi.md` §12): measured against Clang first, then implemented. A fallible
+   signature crosses C as the outcome transport classified by the existing
+   eightbyte rules; `extern`/`export` accept `throws`, only `main` stays
+   infallible (`E0513`). 3 sema tests + 2 C↔Kyn round-trip fixtures held at Debug
+   and ReleaseSafe + 1 negative fixture.
 3. **A reusable CLI argument parser — done** (§67, `compiler/cli.zig`, shared
    by both tools, 13 unit tests + 9 integration checks).
 4. **ELF symbol/map inspection — done** (§68, `tools/elf.zig` + `kyn-elf`, 11
    unit tests + 10 integration checks, and a size summary that accounts for
    every byte of the file).
 
-## Next
+5. **Binary size analyzer — done** (§71): per-symbol and per-section
+   attribution in `tools/size.zig`, surfaced as `kyn-elf size`, `size-json` and
+   `compare`, and as `kyn size [--compare <old>]`. 11 unit tests + 11
+   integration checks.
 
-5. Binary size analyzer on top of (4): per-symbol and per-section attribution.
-   `kyn inspect` is its natural home now that the entry point exists (§69).
-6. Benchmark harness: repeated timed runs with a stable report format.
-7. **Project generator — done** (§69): `kyn new` writes a `kyn.build` and
-   `src/main.kyn` that `kyn-build` accepts and `kyn run` executes. This arrived
-   earlier than planned because it was the request that made the toolchain
-   usable; scaffolding C and Zig sources is still not implemented.
-8. Minimal freestanding `std` primitives — only after the target matrix exists.
+6. **Benchmark harness — done** (§72): repeated timed runs with a stable report
+   format, `tools/bench.zig` on the statistics side and `kyn bench [--runs <n>]`
+   on the command side. Wall and child CPU time, min/median/mean/max and spread.
+   12 unit tests + 6 integration checks.
+
+## Next
+7. **Project generator — done** (§69, completed in §73): `kyn new` writes a
+   `kyn.build` and `src/main.kyn` that `kyn-build` accepts and `kyn run`
+   executes. `--c`, `--zig` and `--lang c,zig` scaffold a helper in that
+   language, wire it into the build file and call it from the generated
+   `main.kyn`; the generated project builds and runs as written. 15 unit tests
+   for `project.zig`, 5 new integration checks.
+8. Minimal freestanding `std` primitives — **first slice done** (§76,
+   `std/core/`: `math` and `mem`, built for three freestanding targets with no
+   undefined symbol beyond `memset`/`memcpy`/`memmove`/`memcmp`), and the
+   second slice `core/bytes.kyn` (`starts_with`, `ends_with`, `find_byte`), and
+   the third, `core/fmt.kyn` (`format_u64`, decimal into a caller buffer).
+   Still open inside this item: formatting beyond decimal `u64`, and a
+   documented startup contract. The OS-dependent pieces stay out of it by
+   design.
+
+9. **Freestanding x86_64 executables — partial** (§79, `abi.md` §8.3). Entry
+   points, no implicit CRT, a linker script and the divergence rule for entry
+   functions are in. Still open, in the order the bare-metal request lists them:
+   repeated link inputs and linker choice, inline assembly, intrinsics,
+   volatile/atomic access, interrupt and naked calling conventions, a kernel run
+   in QEMU. QEMU is not installed in this environment and cannot be installed
+   from the allowed hosts, so that last step is blocked.
+
+10. **Constant evaluation, `offsetof`, `_Static_assert` — partial** (`CONSTANT_EVALUATION_ROADMAP.md`,
+   `constant-expressions.md`). One typed evaluator for every consumer; `const` globals
+   (on-demand, cached, cycles reported as `E0540`); promoted-member `offsetof`
+   (x86_64 Linux, against clang); top-level `_Static_assert`. Still open:
+   `_Static_assert` in a block, `sizeof` of an expression, and a target-derived
+   `usize` (no 32-bit target can be validated here).
 
 ## Blocked
 
 | Item | Blocked by |
 | --- | --- |
-| Bare-metal / freestanding targets | target matrix, `std`, linking story |
+| Bare-metal kernel run in QEMU | QEMU (not available here), a bootloader, inline asm |
 | Firmware: startup, vector table, reset handler, memory init | bare-metal targets |
 | MMIO / register access | freestanding `std` |
 | GPIO/UART/SPI/I2C/PWM drivers | MMIO + HAL |

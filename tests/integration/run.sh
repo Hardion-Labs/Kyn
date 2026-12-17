@@ -42,6 +42,14 @@ while [ $# -gt 0 ]; do
             KYNBUILD=$2
             shift 2
             ;;
+        --kyn-elf)
+            KYNELF=$2
+            shift 2
+            ;;
+        --kyn)
+            KYN=$2
+            shift 2
+            ;;
         --profile)
             PROFILE=$2
             shift 2
@@ -301,6 +309,90 @@ if "$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" -o "$elf_obj" >/de
         bad "elf rejects two command words: expected exit 2" "$(cat "$TMP/elf-twocmd.err")"
     fi
 
+    # --- size attribution -------------------------------------------------
+    # The attribution must balance against the section it describes. `.text` in
+    # an emitted object holds the functions plus inter-function alignment, so
+    # symbols alone are not expected to fill it; what must hold is that they
+    # never exceed it, and that the reported split adds up.
+    size_out=$("$KYNELF" size "$elf_obj" 2>"$TMP/size.err") || true
+    size_text=$("$KYNELF" size "$elf_obj" 2>/dev/null | awk '$1 == ".text" && $4 ~ /^[0-9]+$/ {print $2, $3, $4}')
+    size_file=$(printf '%s\n' "$size_text" | awk '{print $1}')
+    size_syms=$(printf '%s\n' "$size_text" | awk '{print $2}')
+    size_unnamed=$(printf '%s\n' "$size_text" | awk '{print $3}')
+    if [ -n "$size_file" ] && [ -n "$size_syms" ] && [ -n "$size_unnamed" ] \
+        && [ $((size_syms + size_unnamed)) -eq "$size_file" ]; then
+        ok "elf size splits .text into symbols and padding"
+    else
+        bad "elf size splits .text into symbols and padding" "row=[$size_text]$("$KYNELF" size "$elf_obj" 2>&1 | head -20)"
+    fi
+
+    # `main` is the one symbol the linker needs, and its size must appear as a
+    # row under `.text` -- not only inside the section total.
+    if "$KYNELF" size "$elf_obj" | awk '$1 == "main" && $2 == ".text" && $4 > 0' | grep -q .; then
+        ok "elf size attributes main to .text"
+    else
+        bad "elf size attributes main to .text" "$("$KYNELF" size "$elf_obj" 2>&1 | head -20)"
+    fi
+
+    # The totals must be readable by a script; a hand-written JSON emitter that
+    # produces something a parser rejects is worse than no JSON at all.
+    if "$KYNELF" size-json "$elf_obj" 2>"$TMP/sizejson.err" \
+        | "${PYTHON:-python3}" -c 'import json,sys; d=json.load(sys.stdin); assert d["totals"]["code"] > 0; assert [s for s in d["symbols"] if s["name"] == "main"]' 2>>"$TMP/sizejson.err"; then
+        ok "elf size-json is valid JSON with the expected shape"
+    else
+        bad "elf size-json is valid JSON with the expected shape" "$(cat "$TMP/sizejson.err")"
+    fi
+
+    # Comparing a file with itself must show no change at all: this is the
+    # property that makes a comparison trustworthy, and an unstable sort or a
+    # keyed-on-the-wrong-field comparison would break it.
+    if "$KYNELF" compare "$elf_obj" "$elf_obj" | grep -q "0 unchanged\|unchanged" \
+        && "$KYNELF" compare "$elf_obj" "$elf_obj" | grep -qE "code +0 " \
+        && ! "$KYNELF" compare "$elf_obj" "$elf_obj" | grep -q "\[Added\]\|\[Removed\]"; then
+        ok "elf compare of a file with itself shows no change"
+    else
+        bad "elf compare of a file with itself shows no change" "$("$KYNELF" compare "$elf_obj" "$elf_obj" 2>&1 | head -10)"
+    fi
+
+    # Two different objects genuinely differ, and the report must say so rather
+    # than reporting everything as unchanged.
+    if "$KYNC" emit-obj "$ROOT/tests/integration/cases/size/other.kyn" -o "$TMP/size-other.o" >/dev/null 2>&1; then
+        if "$KYNELF" compare "$elf_obj" "$TMP/size-other.o" | grep -qE "\[Added\]|\[Removed\]|\[Grew or shrank\]"; then
+            ok "elf compare reports differences between two objects"
+        else
+            bad "elf compare reports differences between two objects" "$("$KYNELF" compare "$elf_obj" "$TMP/size-other.o" 2>&1)"
+        fi
+    else
+        bad "elf compare reports differences between two objects" "could not build the second object"
+    fi
+
+    # `compare` needs two files and must say so, with the usage exit code.
+    elf_status=0
+    "$KYNELF" compare "$elf_obj" >/dev/null 2>"$TMP/elf-compare-one.err" || elf_status=$?
+    if [ "$elf_status" -eq 2 ] && grep -q "compare needs two files" "$TMP/elf-compare-one.err"; then
+        ok "elf compare rejects a single file"
+    else
+        bad "elf compare rejects a single file: expected exit 2" "$(cat "$TMP/elf-compare-one.err")"
+    fi
+
+    # Every other command keeps rejecting a second file.
+    elf_status=0
+    "$KYNELF" size "$elf_obj" "$TMP/size-other.o" >/dev/null 2>"$TMP/elf-two.err" || elf_status=$?
+    if [ "$elf_status" -eq 2 ] && grep -q "one file is expected" "$TMP/elf-two.err"; then
+        ok "elf size rejects a second file"
+    else
+        bad "elf size rejects a second file: expected exit 2" "$(cat "$TMP/elf-two.err")"
+    fi
+
+    # A symbol in `.bss` has a size and no file bytes. Reporting it as an
+    # overlap was a real defect, found on a linked executable; this keeps it
+    # from coming back when a `.bss` symbol is present.
+    if ! "$KYNELF" size "$elf_obj" | grep -q "OVERLAP"; then
+        ok "elf size reports no spurious overlap"
+    else
+        bad "elf size reports no spurious overlap" "$("$KYNELF" size "$elf_obj" | grep OVERLAP)"
+    fi
+
     # A header-only view must not print a section table.
     if "$KYNELF" header "$elf_obj" | grep -q "^Type: REL" \
         && ! "$KYNELF" header "$elf_obj" | grep -q "\[Sections\]"; then
@@ -430,6 +522,180 @@ if [ "$kyn_status" -eq 0 ] \
     ok "kyn inspect reports the built binary"
 else
     bad "kyn inspect reports the built binary" "status=$kyn_status out=$(printf '%s' "$kyn_inspect_out" | head -4) err=$(cat "$TMP/kyn-inspect.err")"
+fi
+
+# The generator can scaffold a project with C and Zig helpers. The claim that
+# matters is not that the files exist -- it is that the project builds and runs
+# as written, and returns the value the helpers compute. A template whose
+# declarations or exports are wrong would fail here and nowhere else.
+kyn_hybrid="$TMP/hybrid"
+kyn_status=0
+(cd "$TMP" && "$KYN" new hybrid --c --zig >"$TMP/kyn-hybrid-new.out" 2>"$TMP/kyn-hybrid-new.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] \
+    && [ -f "$kyn_hybrid/src/math.c" ] \
+    && [ -f "$kyn_hybrid/zig/math.zig" ] \
+    && grep -q 'c_sources: \["src/math.c"\]' "$kyn_hybrid/kyn.build" \
+    && grep -q 'zig_sources: \["zig/math.zig"\]' "$kyn_hybrid/kyn.build"; then
+    ok "kyn new --c --zig scaffolds and wires both helpers"
+else
+    bad "kyn new --c --zig scaffolds and wires both helpers" "status=$kyn_status $(cat "$TMP/kyn-hybrid-new.err")"
+fi
+
+# The generated C and Zig helpers compute c_add(2, 3) + zig_mul(4, 5) = 25.
+# The program's exit status is the assertion: it proves the declarations, the
+# exports, the link and the call all match.
+kyn_status=0
+(cd "$kyn_hybrid" && "$KYN" build >"$TMP/kyn-hybrid-build.out" 2>"$TMP/kyn-hybrid-build.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] && [ -x "$kyn_hybrid/build/hybrid/hybrid" ]; then
+    kyn_run_status=0
+    "$kyn_hybrid/build/hybrid/hybrid" >/dev/null 2>&1 || kyn_run_status=$?
+    if [ "$kyn_run_status" -eq 25 ]; then
+        ok "kyn new --c --zig builds and runs a project whose helpers return 25"
+    else
+        bad "kyn new --c --zig builds and runs a project whose helpers return 25" "exit=$kyn_run_status"
+    fi
+else
+    bad "kyn new --c --zig builds and runs a project whose helpers return 25" "build=$kyn_status $(cat "$TMP/kyn-hybrid-build.err")"
+fi
+
+# A language given twice must produce one helper, not two copies of the same
+# file, and a plain `kyn new` must stay single-language.
+kyn_status=0
+(cd "$TMP" && "$KYN" new dedup --c --lang c >/dev/null 2>"$TMP/kyn-dedup.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] && [ -f "$TMP/dedup/src/math.c" ] && [ ! -d "$TMP/dedup/zig" ] \
+    && [ "$(grep -c 'c_sources' "$TMP/dedup/kyn.build")" -eq 1 ]; then
+    ok "kyn new collapses a repeated language"
+else
+    bad "kyn new collapses a repeated language" "status=$kyn_status $(cat "$TMP/kyn-dedup.err")"
+fi
+
+# The plain generator is unchanged: no helper files, no helper lines.
+kyn_status=0
+(cd "$TMP" && "$KYN" new plain2 >/dev/null 2>"$TMP/kyn-plain2.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] && [ ! -f "$TMP/plain2/src/math.c" ] && [ ! -d "$TMP/plain2/zig" ] \
+    && ! grep -q "c_sources\|zig_sources" "$TMP/plain2/kyn.build" \
+    && grep -q "return 0;" "$TMP/plain2/src/main.kyn"; then
+    ok "kyn new without a language stays single-language"
+else
+    bad "kyn new without a language stays single-language" "status=$kyn_status $(cat "$TMP/kyn-plain2.err")"
+fi
+
+# An unknown language is a usage error, not a silently ignored flag.
+kyn_status=0
+(cd "$TMP" && "$KYN" new badlang --lang rust >/dev/null 2>"$TMP/kyn-badlang.err") || kyn_status=$?
+if [ "$kyn_status" -eq 2 ] && grep -q "unknown language 'rust'" "$TMP/kyn-badlang.err"; then
+    ok "kyn new rejects an unknown language"
+else
+    bad "kyn new rejects an unknown language: expected exit 2" "status=$kyn_status $(cat "$TMP/kyn-badlang.err")"
+fi
+
+# `kyn size` must work on the linked artifact, not just on an object file, and
+# must resolve the artifact the same way `inspect` does. It runs before `clean`
+# below, which removes the build directory.
+kyn_status=0
+kyn_size_out=$(cd "$kyn_project" && "$KYN" size 2>"$TMP/kyn-size.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] \
+    && printf '%s' "$kyn_size_out" | grep -q "^File: .*build/entry/entry" \
+    && printf '%s' "$kyn_size_out" | grep -q "^\[Sections\]" \
+    && printf '%s' "$kyn_size_out" | grep -q "^\[Symbols\]" \
+    && printf '%s' "$kyn_size_out" | grep -qE "^  code \(FUNC\) +[0-9]+"; then
+    ok "kyn size attributes the built binary"
+else
+    bad "kyn size attributes the built binary" "status=$kyn_status out=$(printf '%s' "$kyn_size_out" | head -4) err=$(cat "$TMP/kyn-size.err")"
+fi
+
+# Comparing the artifact with itself, through the friendly command, must come
+# back clean: this exercises the argument plumbing from `kyn` into `kyn-elf`.
+kyn_status=0
+kyn_compare_out=$(cd "$kyn_project" && "$KYN" size --compare build/entry/entry 2>"$TMP/kyn-compare.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] \
+    && printf '%s' "$kyn_compare_out" | grep -q "^Comparing " \
+    && printf '%s' "$kyn_compare_out" | grep -qE "code +0 " \
+    && ! printf '%s' "$kyn_compare_out" | grep -q "\[Added\]"; then
+    ok "kyn size --compare compares two artifacts"
+else
+    bad "kyn size --compare compares two artifacts" "status=$kyn_status out=$(printf '%s' "$kyn_compare_out" | head -4) err=$(cat "$TMP/kyn-compare.err")"
+fi
+
+# `--compare` belongs to `size`. Silently ignoring it on another command would
+# let a user believe the build had been compared.
+kyn_status=0
+(cd "$kyn_project" && "$KYN" build --compare build/entry/entry >/dev/null 2>"$TMP/kyn-compare-misuse.err") || kyn_status=$?
+if [ "$kyn_status" -eq 2 ] && grep -q "only meaningful for" "$TMP/kyn-compare-misuse.err"; then
+    ok "kyn rejects --compare outside size"
+else
+    bad "kyn rejects --compare outside size: expected exit 2" "status=$kyn_status $(cat "$TMP/kyn-compare-misuse.err")"
+fi
+
+# `kyn bench` times the artifact. The assertions are about the report's shape
+# and about the plumbing, not about the numbers: wall times depend on the
+# machine, and a test that pins them would fail on every slower runner.
+kyn_status=0
+kyn_bench_out=$(cd "$kyn_project" && "$KYN" bench --runs 3 2>"$TMP/kyn-bench.err") || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] \
+    && printf '%s' "$kyn_bench_out" | grep -qE "^Bench: .* \(3 runs\)$" \
+    && printf '%s' "$kyn_bench_out" | grep -qE "^  wall +min .* median .* mean .* max" \
+    && printf '%s' "$kyn_bench_out" | grep -qE "^  spread .*\([0-9]+% of median\)$"; then
+    ok "kyn bench reports a distribution over the requested runs"
+else
+    bad "kyn bench reports a distribution over the requested runs" "status=$kyn_status out=$(printf '%s' "$kyn_bench_out" | head -4) err=$(cat "$TMP/kyn-bench.err")"
+fi
+
+# `--runs` must actually change the run count. Asserting only that the report
+# exists would pass even if the flag were parsed and dropped, which is exactly
+# the defect `--compare` had in the previous cycle.
+kyn_status=0
+kyn_bench_one=$(cd "$kyn_project" && "$KYN" bench --runs 1 2>/dev/null) || kyn_status=$?
+if [ "$kyn_status" -eq 0 ] && printf '%s' "$kyn_bench_one" | grep -qE "^Bench: .* \(1 run\)$"; then
+    ok "kyn bench honours --runs"
+else
+    bad "kyn bench honours --runs" "status=$kyn_status out=$(printf '%s' "$kyn_bench_one" | head -2)"
+fi
+
+# A rejected iteration count is a usage error, and the message names the value.
+kyn_status=0
+(cd "$kyn_project" && "$KYN" bench --runs 0 >/dev/null 2>"$TMP/kyn-runs0.err") || kyn_status=$?
+if [ "$kyn_status" -eq 2 ] && grep -q "must be at least 1" "$TMP/kyn-runs0.err"; then
+    ok "kyn bench rejects zero runs"
+else
+    bad "kyn bench rejects zero runs: expected exit 2" "status=$kyn_status $(cat "$TMP/kyn-runs0.err")"
+fi
+
+kyn_status=0
+(cd "$kyn_project" && "$KYN" bench --runs nope >/dev/null 2>"$TMP/kyn-runsbad.err") || kyn_status=$?
+if [ "$kyn_status" -eq 2 ] && grep -q "positive whole number" "$TMP/kyn-runsbad.err"; then
+    ok "kyn bench rejects a non-numeric run count"
+else
+    bad "kyn bench rejects a non-numeric run count: expected exit 2" "status=$kyn_status $(cat "$TMP/kyn-runsbad.err")"
+fi
+
+# `--runs` belongs to `bench`, for the same reason `--compare` belongs to `size`.
+kyn_status=0
+(cd "$kyn_project" && "$KYN" build --runs 5 >/dev/null 2>"$TMP/kyn-runs-misuse.err") || kyn_status=$?
+if [ "$kyn_status" -eq 2 ] && grep -q "only meaningful for" "$TMP/kyn-runs-misuse.err"; then
+    ok "kyn rejects --runs outside bench"
+else
+    bad "kyn rejects --runs outside bench: expected exit 2" "status=$kyn_status $(cat "$TMP/kyn-runs-misuse.err")"
+fi
+
+# Timing a program that fails would report the cost of dying, so it is refused
+# rather than measured.
+# `kyn new` takes a project *name*, not a path, so the fixture is created from
+# its parent directory under a plain name.
+kyn_fail="$TMP/kyn-bench-fail"
+if (cd "$TMP" && "$KYN" new kyn-bench-fail >/dev/null 2>&1); then
+    printf 'fn main() i32 {\n    return 5;\n}\n' >"$kyn_fail/src/main.kyn"
+fi
+if [ -f "$kyn_fail/src/main.kyn" ] && (cd "$kyn_fail" && "$KYN" build >/dev/null 2>&1); then
+    kyn_status=0
+    (cd "$kyn_fail" && "$KYN" bench --runs 2 >/dev/null 2>"$TMP/kyn-bench-fail.err") || kyn_status=$?
+    if [ "$kyn_status" -eq 1 ] && grep -q "exited with 5" "$TMP/kyn-bench-fail.err"; then
+        ok "kyn bench refuses to time a failing program"
+    else
+        bad "kyn bench refuses to time a failing program: expected exit 1" "status=$kyn_status $(cat "$TMP/kyn-bench-fail.err")"
+    fi
+else
+    bad "kyn bench refuses to time a failing program" "could not build the failing project"
 fi
 
 # The project is found from a subdirectory, which is what makes the tool usable
@@ -570,6 +836,62 @@ else
     bad "emit-llvm" "$(cat "$TMP/emit-llvm.stderr")"
 fi
 
+# `*volatile T` must reach LLVM as volatile accesses, or the optimizer may remove them.
+volatile_ll="$TMP/volatile_pointer.ll"
+if "$KYNC" emit-llvm "$ROOT/tests/integration/cases/volatile_pointer.kyn" -o "$volatile_ll" >/dev/null 2>"$TMP/volatile-llvm.stderr" \
+    && grep -q "load volatile i32" "$volatile_ll" && grep -q "store volatile i32" "$volatile_ll"; then
+    ok "volatile pointer lowers to volatile load and store"
+else
+    bad "volatile pointer lowers to volatile load and store" "$(cat "$TMP/volatile-llvm.stderr")"
+fi
+# Member, element and bitfield access through a volatile pointer are volatile too.
+volatile_members_ll="$TMP/volatile_members.ll"
+if "$KYNC" emit-llvm "$ROOT/tests/integration/cases/volatile_members.kyn" -o "$volatile_members_ll" >/dev/null 2>"$TMP/volatile-members-llvm.stderr" \
+    && grep -q "store volatile i32 3" "$volatile_members_ll" && grep -q "store volatile i32 9" "$volatile_members_ll" \
+    && grep -q "load volatile i8" "$volatile_members_ll"; then
+    ok "volatile member, element and bitfield access lower to volatile accesses"
+else
+    bad "volatile member, element and bitfield access lower to volatile accesses" "$(cat "$TMP/volatile-members-llvm.stderr")"
+fi
+
+# Atomic accesses: the memory order must reach LLVM, a volatile atomic must keep
+# both properties, and on x86_64 a seq_cst store must be a full barrier (xchg).
+# The instruction check needs objdump; a missing tool is a failure, not a skip.
+atomic_ll="$TMP/atomic_access.ll"
+if "$KYNC" emit-llvm "$ROOT/tests/integration/cases/atomic_access.kyn" -o "$atomic_ll" >/dev/null 2>"$TMP/atomic-llvm.stderr" \
+    && grep -q "store atomic i32 5, ptr .* release, align 4" "$atomic_ll" \
+    && grep -q "load atomic i32, ptr .* acquire, align 4" "$atomic_ll" \
+    && grep -q "store atomic i32 .*, ptr .* seq_cst, align 4" "$atomic_ll" \
+    && grep -q "load atomic i32, ptr .* monotonic, align 4" "$atomic_ll"; then
+    ok "atomic orders lower to LLVM orderings"
+else
+    bad "atomic orders lower to LLVM orderings" "$(cat "$TMP/atomic-llvm.stderr" 2>/dev/null)"
+fi
+
+atomic_vol_ll="$TMP/atomic_volatile.ll"
+if "$KYNC" emit-llvm "$ROOT/tests/integration/cases/atomic_volatile.kyn" -o "$atomic_vol_ll" >/dev/null 2>"$TMP/atomic-vol-llvm.stderr" \
+    && grep -q "store atomic volatile i32 9, ptr .* release, align 4" "$atomic_vol_ll" \
+    && grep -q "load atomic volatile i32, ptr .* acquire, align 4" "$atomic_vol_ll" \
+    && grep -q "store atomic i64 100, ptr .* seq_cst, align 8" "$atomic_vol_ll"; then
+    ok "volatile atomic access keeps both properties"
+else
+    bad "volatile atomic access keeps both properties" "$(cat "$TMP/atomic-vol-llvm.stderr" 2>/dev/null)"
+fi
+
+atomic_src="$TMP/atomic_seq_cst.kyn"
+atomic_obj="$TMP/atomic_seq_cst.o"
+printf '%s\n' 'var shared: u32 = 0;' 'fn main() i32 {' '    let p: *u32 = &shared;' '    atomic_store(p, 5, seq_cst);' '    return 0;' '}' >"$atomic_src"
+if ! command -v objdump >/dev/null 2>&1; then
+    bad "seq_cst store is a barrier on x86_64" "objdump not found; it is required to check instruction selection"
+elif [ "$(uname -m)" != "x86_64" ]; then
+    bad "seq_cst store is a barrier on x86_64" "this check runs on an x86_64 host, found $(uname -m)"
+elif "$KYNC" emit-obj "$atomic_src" -o "$atomic_obj" --profile release >/dev/null 2>"$TMP/atomic-obj.stderr" \
+    && objdump -d --no-show-raw-insn "$atomic_obj" | grep -q "xchg"; then
+    ok "seq_cst store is a barrier on x86_64"
+else
+    bad "seq_cst store is a barrier on x86_64" "$(cat "$TMP/atomic-obj.stderr" 2>/dev/null)"
+fi
+
 obj_file="$TMP/hello.o"
 if "$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" -o "$obj_file" >/dev/null 2>"$TMP/emit-obj.stderr" \
     && [ -s "$obj_file" ]; then
@@ -663,6 +985,179 @@ else
     bad "rejects an unknown target" "$(cat "$TMP/target-bogus.stderr")"
 fi
 
+# The target matrix: a triple the compiler's layout model cannot represent is
+# refused at option resolution with exit 2 and the reason named, rather than
+# emitting an object whose pointer width or byte order silently disagrees with
+# the target.
+status=0
+"$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" --target arm-linux-gnueabi \
+    -o "$TMP/target-arm32.o" >"$TMP/target-arm32.stdout" 2>"$TMP/target-arm32.stderr" || status=$?
+if [ "$status" -eq 2 ] && grep -qF "unsupported target 'arm-linux-gnueabi'" "$TMP/target-arm32.stderr" \
+    && grep -qF "32-bit" "$TMP/target-arm32.stderr"; then
+    ok "rejects an ILP32 target with the pointer-width reason"
+else
+    bad "rejects an ILP32 target with the pointer-width reason" "$(cat "$TMP/target-arm32.stderr")"
+fi
+
+status=0
+"$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" --target s390x-linux-gnu \
+    -o "$TMP/target-s390x.o" >"$TMP/target-s390x.stdout" 2>"$TMP/target-s390x.stderr" || status=$?
+if [ "$status" -eq 2 ] && grep -qF "unsupported target 's390x-linux-gnu'" "$TMP/target-s390x.stderr" \
+    && grep -qF "big-endian" "$TMP/target-s390x.stderr"; then
+    ok "rejects a big-endian target with the byte-order reason"
+else
+    bad "rejects a big-endian target with the byte-order reason" "$(cat "$TMP/target-s390x.stderr")"
+fi
+
+status=0
+"$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" --target loongarch64-linux-gnu \
+    -o "$TMP/target-unlisted.o" >"$TMP/target-unlisted.stdout" 2>"$TMP/target-unlisted.stderr" || status=$?
+if [ "$status" -eq 2 ] && grep -qF "unsupported target 'loongarch64-linux-gnu'" "$TMP/target-unlisted.stderr" \
+    && grep -qF "not in the target matrix" "$TMP/target-unlisted.stderr"; then
+    ok "rejects a triple outside the target matrix"
+else
+    bad "rejects a triple outside the target matrix" "$(cat "$TMP/target-unlisted.stderr")"
+fi
+
+# A supported freestanding target emits ELF64 for its architecture: e_machine
+# 0x00f3 (RISC-V) of a 64-bit little-endian ELF header.
+freestanding_obj="$TMP/target-riscv64-freestanding.o"
+freestanding_machine=""
+if "$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" --target riscv64-freestanding \
+    -o "$freestanding_obj" >/dev/null 2>"$TMP/target-freestanding.stderr" && [ -s "$freestanding_obj" ]; then
+    freestanding_machine=$(od -An -tx1 -j18 -N2 "$freestanding_obj" | tr -d ' \n')
+fi
+if [ "$freestanding_machine" = "f300" ]; then
+    ok "cross-compiles to riscv64-freestanding"
+else
+    bad "cross-compiles to riscv64-freestanding" "$(cat "$TMP/target-freestanding.stderr")"
+fi
+
+echo "freestanding std/core"
+
+# std/core must build for freestanding targets and export its entry points. The
+# only undefined globals allowed are the four memory functions a freestanding
+# environment must provide (C freestanding rules). LLVM may turn the byte loop in
+# `fill` into a `memset` call, as seen on riscv64; nothing else (libc, runtime
+# helpers, OS calls) may be referenced.
+core_exports="$ROOT/tests/integration/freestanding/core_exports.kyn"
+for fs_target in x86_64-freestanding aarch64-freestanding riscv64-freestanding; do
+    fs_obj="$TMP/core-$fs_target.o"
+    if ! "$KYNC" emit-obj "$core_exports" --target "$fs_target" -o "$fs_obj" >/dev/null 2>"$TMP/core-$fs_target.stderr" || [ ! -s "$fs_obj" ]; then
+        bad "emits std/core for $fs_target" "$(cat "$TMP/core-$fs_target.stderr")"
+        continue
+    fi
+    fs_symbols=$("$KYNELF" symbols "$fs_obj")
+    unexpected=$(printf '%s\n' "$fs_symbols" | awk '$3 == "GLOBAL" && $4 == "UND" { print $1 }' | grep -vxE 'memset|memcpy|memmove|memcmp' || true)
+    if [ -z "$unexpected" ]; then
+        ok "std/core links no undefined symbol beyond the freestanding memory set ($fs_target)"
+    else
+        bad "std/core links no undefined symbol beyond the freestanding memory set ($fs_target)" "$unexpected"
+    fi
+    exported=0
+    for fn_name in kyn_core_copy16 kyn_core_fill16 kyn_core_equal16 kyn_core_align_up kyn_core_find_byte16 kyn_core_format_u64; do
+        if printf '%s\n' "$fs_symbols" | awk -v n="$fn_name" '$1 == n && $2 == "FUNC" && $3 == "GLOBAL"' | grep -q .; then
+            exported=$((exported + 1))
+        fi
+    done
+    if [ "$exported" -eq 6 ]; then
+        ok "std/core exports its six entry points ($fs_target)"
+    else
+        bad "std/core exports its six entry points ($fs_target)" "exported: $exported of 6"
+    fi
+done
+
+echo "freestanding executables"
+
+# A freestanding executable has no libc, no CRT and no `main`: the program's own
+# `_start` is the entry. `x86_64-unknown-none` is the LLVM spelling of the same
+# target that `x86_64-freestanding` names, so both must build.
+fs_dir="$ROOT/tests/integration/freestanding"
+alias_obj="$TMP/start-alias.o"
+if "$KYNC" emit-obj "$fs_dir/start_trap.kyn" --target x86_64-unknown-none -o "$alias_obj" >/dev/null 2>"$TMP/start-alias.stderr" \
+    && [ "$(od -An -tx1 -j18 -N2 "$alias_obj" | tr -d ' \n')" = "3e00" ]; then
+    ok "accepts the LLVM bare-metal spelling x86_64-unknown-none"
+else
+    bad "accepts the LLVM bare-metal spelling x86_64-unknown-none" "$(cat "$TMP/start-alias.stderr")"
+fi
+
+trap_exe="$TMP/start-trap"
+if "$KYNC" build "$fs_dir/start_trap.kyn" --target x86_64-unknown-none -o "$trap_exe" >/dev/null 2>"$TMP/start-trap.stderr" \
+    && [ -x "$trap_exe" ]; then
+    undefined=$("$KYNELF" symbols "$trap_exe" | awk '$3 == "GLOBAL" && $4 == "UND" { print $1 }')
+    if [ -z "$undefined" ]; then
+        ok "a freestanding executable links with no undefined symbol"
+    else
+        bad "a freestanding executable links with no undefined symbol" "$undefined"
+    fi
+    if [ "$(uname -s)-$(uname -m)" = "Linux-x86_64" ]; then
+        # Only a Linux x86_64 host can run the binary. The bounds check traps in
+        # `_start`, so the process dies of SIGILL (128 + 4 = 132): that is the
+        # proof the program's own start code executed.
+        status=$(timeout 10 "$trap_exe" >/dev/null 2>&1; echo $?)
+        if [ "$status" -eq 132 ]; then
+            ok "_start runs with no CRT: the bounds trap inside it fires (exit 132)"
+        else
+            bad "_start runs with no CRT: the bounds trap inside it fires (exit 132)" "exit status $status"
+        fi
+        # Control: the same start code without the out-of-range index must not
+        # stop. timeout returns 124 for a process still running.
+        spin_exe="$TMP/start-spin"
+        "$KYNC" build "$fs_dir/start_spin.kyn" --target x86_64-unknown-none -o "$spin_exe" >/dev/null 2>&1
+        status=$(timeout 2 "$spin_exe" >/dev/null 2>&1; echo $?)
+        if [ "$status" -eq 124 ]; then
+            ok "the control spins forever, so the trap above is its only cause"
+        else
+            bad "the control spins forever, so the trap above is its only cause" "exit status $status"
+        fi
+    fi
+else
+    bad "a freestanding executable builds" "$(cat "$TMP/start-trap.stderr")"
+fi
+
+# A named entry and a linker script: the script places `.text` at 0x400000 and
+# the ELF header's e_entry must follow the named symbol to that address.
+named_exe="$TMP/boot-named"
+if "$KYNC" build "$fs_dir/boot_named.kyn" --target x86_64-freestanding --entry boot_named \
+    --link-script "$fs_dir/layout.ld" -o "$named_exe" >/dev/null 2>"$TMP/boot-named.stderr" \
+    && [ "$(od -An -tx1 -j24 -N8 "$named_exe" | tr -d ' \n')" = "0000400000000000" ]; then
+    ok "--entry and --link-script place the entry at the scripted address (0x400000)"
+else
+    bad "--entry and --link-script place the entry at the scripted address (0x400000)" "$(cat "$TMP/boot-named.stderr")"
+fi
+
+# Refusals: each one exits 2 with the reason named; a linker failure exits 3.
+refused() {
+    local label=$1 expected=$2
+    shift 2
+    local status=0 stderr_file="$TMP/refused.stderr"
+    "$KYNC" "$@" >/dev/null 2>"$stderr_file" || status=$?
+    if [ "$status" -eq 2 ] && grep -qF "$expected" "$stderr_file"; then
+        ok "$label"
+    else
+        bad "$label" "exit $status: $(cat "$stderr_file")"
+    fi
+}
+refused "rejects --entry for a hosted target" "freestanding target" \
+    build "$fs_dir/boot_named.kyn" --entry boot_named -o "$TMP/refused-hosted"
+refused "rejects an entry name that is not a symbol" "is not a symbol name" \
+    build "$fs_dir/boot_named.kyn" --target x86_64-freestanding --entry "boot;rm" -o "$TMP/refused-name"
+refused "rejects an entry the program does not define" "is not a function defined by" \
+    build "$fs_dir/boot_named.kyn" --target x86_64-freestanding --entry nosuch -o "$TMP/refused-undefined"
+refused "rejects a freestanding executable with no _start" "entry symbol '_start' is not a function defined by" \
+    build "$fs_dir/missing_entry.kyn" --target x86_64-freestanding -o "$TMP/refused-missing"
+refused "rejects --entry when only an object is emitted" "apply to build and run only" \
+    emit-obj "$fs_dir/boot_named.kyn" --target x86_64-freestanding --entry boot_named -o "$TMP/refused-obj.o"
+
+status=0
+"$KYNC" build "$fs_dir/start_trap.kyn" --target x86_64-freestanding --link-script "$TMP/no-such-script.ld" \
+    -o "$TMP/refused-script" >/dev/null 2>&1 || status=$?
+if [ "$status" -eq 3 ]; then
+    ok "a missing linker script is a link failure (exit 3)"
+else
+    bad "a missing linker script is a link failure (exit 3)" "exit $status"
+fi
+
 echo "interop (Kyn + C + Zig)"
 
 fixture_dir="$ROOT/tests/integration/abi"
@@ -705,6 +1200,44 @@ for case_file in "$fixture_dir"/*.kyn; do
     else
         bad "$name: compile or link failed" "$(cat "$TMP/$name-kyn.stderr" "$TMP/$name-c.stderr" "$TMP/$name-link.stderr")"
     fi
+done
+
+# The C<->Kyn round trips of a fallible signature (the outcome transport,
+# docs/design-errors.md §9) run under both checked profiles, because the
+# boundary transport has to be the same code path with and without the runtime
+# checks enabled. The enum fixtures join them: their C side declares the same
+# fixed backing width as the Kyn side (uint8_t / uint64_t), so an unoptimised
+# build can no longer mask a width disagreement the way an untyped C enum did.
+# The rest of the interop fixtures are built unprofiled, which is the tool's
+# default.
+for profile in debug safe; do
+    for name in errors_cabi_fallible errors_cabi_fallible_shapes cabi_enum_e8_f64 cabi_enum_e64_f64 cabi_enum_e8_f32f32; do
+        case_file="$fixture_dir/$name.kyn"
+        c_file="$fixture_dir/$name.c"
+        expected_exit=$(tr -d '[:space:]' <"$fixture_dir/$name.exit")
+        kyn_obj="$TMP/$name-$profile-kyn.o"
+        c_obj="$TMP/$name-c.o"
+        executable="$TMP/$name-$profile-fixture"
+        fixture_status=0
+        "$KYNC" emit-obj "$case_file" --profile "$profile" -o "$kyn_obj" >/dev/null 2>"$TMP/$name-$profile-kyn.stderr" || fixture_status=$?
+        if [ "$fixture_status" -eq 0 ]; then
+            "$CC" -c "$c_file" -o "$c_obj" 2>"$TMP/$name-c.stderr" || fixture_status=$?
+        fi
+        if [ "$fixture_status" -eq 0 ]; then
+            "$CC" "$kyn_obj" "$c_obj" -o "$executable" 2>"$TMP/$name-$profile-link.stderr" || fixture_status=$?
+        fi
+        if [ "$fixture_status" -eq 0 ]; then
+            run_status=0
+            "$executable" >/dev/null 2>&1 || run_status=$?
+            if [ "$run_status" -eq "$expected_exit" ]; then
+                ok "$name ($profile, exit $expected_exit)"
+            else
+                bad "$name ($profile): expected exit $expected_exit, got $run_status" "$(cat "$TMP/$name-$profile-kyn.stderr" "$TMP/$name-c.stderr" "$TMP/$name-$profile-link.stderr")"
+            fi
+        else
+            bad "$name ($profile): compile or link failed" "$(cat "$TMP/$name-$profile-kyn.stderr" "$TMP/$name-c.stderr" "$TMP/$name-$profile-link.stderr")"
+        fi
+    done
 done
 
 build_log="$TMP/interop-build.log"

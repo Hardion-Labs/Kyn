@@ -12,6 +12,7 @@
 const std = @import("std");
 const ast = @import("ast.zig");
 const types = @import("types.zig");
+const consteval = @import("consteval.zig");
 const builtin = @import("builtin");
 const symbol = @import("symbol.zig");
 const diagnostics = @import("diagnostics.zig");
@@ -94,6 +95,12 @@ const CleanupKind = enum {
 pub const outcome_ok_tag: i128 = 0;
 pub const outcome_err_tag: i128 = 1;
 
+/// True when `ty` is a pointer whose pointee is volatile-qualified.
+fn isVolatilePointerType(ty: ?*types.Type) bool {
+    const t = ty orelse return false;
+    return t.* == .pointer and t.pointer.is_volatile;
+}
+
 pub const Sema = struct {
     allocator: std.mem.Allocator,
     reporter: *diagnostics.Reporter,
@@ -115,6 +122,9 @@ pub const Sema = struct {
     cleanup_kind: ?CleanupKind = null,
     /// How a fallible call's outcome is being consumed (see `FallibleWrap`).
     fallible_wrap: FallibleWrap = .none,
+    /// True while checking the callee expression of a call, so using a boundary
+    /// function's name in call position is not mistaken for taking its value.
+    in_callee_position: bool = false,
     /// Synthesized `Ok(T)`/`Err(E)` outcome transports, interned per structural
     /// `(T, E)` pair so every fallible signature with the same success and
     /// error types shares one representation.
@@ -122,6 +132,15 @@ pub const Sema = struct {
     /// Discriminator for the llvm_name of a synthesized outcome transport.
     outcome_serial: u32 = 0,
     current_fn: ?*ast.FnDecl = null,
+    /// The `const` globals, by symbol id, so a reference can resolve one on demand.
+    const_decls: std.AutoHashMapUnmanaged(u32, *ast.VarDecl) = .{},
+    /// The `const` globals being resolved, outermost first. A reference to one of
+    /// them that is already here is a cycle, and the stack is the chain shown.
+    const_stack: std.ArrayList(*Symbol) = .empty,
+    /// Set when a constant could not be computed because a constant it depends on
+    /// failed or is cyclic. That failure is already reported at its own
+    /// declaration, so the dependent one must not report it again.
+    const_dep_failed: bool = false,
     /// The target whose C ABI the boundary checks apply. Defaults to the host,
     /// which is the only target the System V classifier is defined for; the
     /// driver sets it from `--target` so a cross-compilation rejects C
@@ -309,6 +328,7 @@ pub const Sema = struct {
     fn declareTopLevel(self: *Sema, program: *ast.Program) Error!void {
         for (program.decls) |decl| {
             switch (decl.kind) {
+                .static_assert => {},
                 .struct_decl => |sd| {
                     const info = try self.allocator.create(types.StructInfo);
                     info.* = .{
@@ -354,6 +374,9 @@ pub const Sema = struct {
                     // source spelling rather than the module-mangled one a
                     // Kyn-only global gets.
                     vd.sym = try self.declareGlobal(vd.name, .global, placeholder, decl.span, decl.is_public, vd.is_export);
+                    if (vd.is_const) {
+                        if (vd.sym) |sym| try self.const_decls.put(self.allocator, sym.id, vd);
+                    }
                     if (!existed) {
                         if (vd.sym) |sym| {
                             sym.mutable = vd.mutable;
@@ -431,6 +454,7 @@ pub const Sema = struct {
             switch (decl.kind) {
                 .fn_decl => |fd| try self.resolveSignature(fd),
                 .var_decl => |vd| try self.resolveGlobal(vd),
+                .static_assert => |sa| try self.checkStaticAssert(sa),
                 else => {},
             }
         }
@@ -666,10 +690,11 @@ pub const Sema = struct {
                 try self.reporter.err("E0507", variant.span, "enum '{s}' is a tagged union: no variant may declare an explicit value", .{ed.name});
             }
             if (variant.value_expr) |value_expr| {
-                if (try self.evalConstInt(value_expr)) |value| {
-                    next_value = value;
-                } else {
-                    try self.reporter.err("E0407", value_expr.span, "enum variant value must be a constant integer", .{});
+                if (value_expr.ty == null) _ = try self.checkExpr(value_expr, null);
+                switch (try self.constIntOf(value_expr)) {
+                    .value => |value| next_value = value,
+                    .not_constant => try self.reporter.err("E0407", value_expr.span, "enum variant value must be a constant integer", .{}),
+                    .invalid => {},
                 }
             }
             if (!fitsInt(info.backing.intInfo(), next_value)) {
@@ -894,10 +919,6 @@ pub const Sema = struct {
             break :blk ty;
         } else self.prims.void;
 
-        if (is_c_boundary and ret.isAggregate() and self.boundaryClass(ret) == null) {
-            try self.reporter.err("E0473", fd.span, "aggregate return type is not supported by the current C ABI target; return a pointer or use a supported aggregate layout", .{});
-        }
-
         // `throws E`: the error effect of the signature. The clause is checked
         // before the type is built so a malformed one never reaches a caller.
         var err_ty: ?*Type = null;
@@ -911,12 +932,13 @@ pub const Sema = struct {
             err_ty = resolved;
         }
         if (err_ty) |_| {
-            // Errors are explicit return values with no measured C representation
-            // in this increment, so a fallible signature may not cross a C
-            // boundary. The root `main` is the process entry point the C runtime
-            // calls, so it is a boundary too.
-            if (is_c_boundary or (fd.span.source_id == 0 and std.mem.eql(u8, fd.name, "main"))) {
-                try self.reporter.err("E0513", fd.throws_expr.?.span, "'throws' is not supported on 'extern', 'export' or entry-point functions: errors have no C ABI representation in this increment", .{});
+            // The entry point is called by the C runtime, which reads its
+            // declared `i32` and knows nothing of an outcome transport, so a
+            // fallible `main` stays rejected. Every other function -- including
+            // an `extern`/`export` one -- crosses as the outcome struct
+            // (docs/design-errors.md §9).
+            if (fd.span.source_id == 0 and std.mem.eql(u8, fd.name, "main")) {
+                try self.reporter.err("E0513", fd.throws_expr.?.span, "'throws' is not supported on the entry-point function 'main': the C runtime calls it and expects its declared return type", .{});
             }
         }
 
@@ -924,6 +946,17 @@ pub const Sema = struct {
         fn_ty.fn_type.throws = err_ty;
         fd.throws_ty = err_ty;
         fd.outcome_ty = if (err_ty) |e| try self.outcomeType(ret, e) else null;
+
+        // A fallible boundary returns the outcome transport, not the declared
+        // success type, so that is the aggregate the C ABI has to classify.
+        const boundary_ret = fd.outcome_ty orelse ret;
+        if (is_c_boundary and boundary_ret.isAggregate() and self.boundaryClass(boundary_ret) == null) {
+            if (fd.outcome_ty != null) {
+                try self.reporter.err("E0473", fd.span, "the outcome of a fallible 'extern'/'export' signature is not supported by the current C ABI target; use a supported success and error type", .{});
+            } else {
+                try self.reporter.err("E0473", fd.span, "aggregate return type is not supported by the current C ABI target; return a pointer or use a supported aggregate layout", .{});
+            }
+        }
         fd.ty = fn_ty;
         if (fd.sym) |sym| {
             sym.ty = fn_ty;
@@ -963,7 +996,62 @@ pub const Sema = struct {
         }
     }
 
+    /// Resolves one global. A `const` is resolved at most once, on demand: a
+    /// reference to it from anywhere (a later declaration, an array length, a
+    /// function body) comes here first. Resolution runs at global scope, whatever
+    /// scope the reference came from, so a local cannot capture a global's name.
     fn resolveGlobal(self: *Sema, vd: *ast.VarDecl) Error!void {
+        const sym = vd.sym orelse return self.resolveGlobalBody(vd, false);
+        if (sym.const_state != .unresolved) return;
+        const is_const = vd.is_const and vd.init != null;
+        if (is_const) {
+            sym.const_state = .resolving;
+            try self.const_stack.append(self.allocator, sym);
+        }
+        const saved_scope = self.scope;
+        const saved_fn = self.current_fn;
+        const saved_dep = self.const_dep_failed;
+        self.scope = null;
+        self.current_fn = null;
+        self.const_dep_failed = false;
+        defer {
+            self.scope = saved_scope;
+            self.current_fn = saved_fn;
+        }
+        try self.resolveGlobalBody(vd, is_const);
+        self.const_dep_failed = saved_dep;
+        if (is_const) {
+            _ = self.const_stack.pop();
+            sym.const_state = if (sym.const_value != null) .done else .failed;
+        } else {
+            sym.const_state = .done;
+        }
+    }
+
+    /// Computes and records the value of a `const` whose initializer is a constant
+    /// of the declared type. Returns true when the question is settled, whether by
+    /// a value or by a diagnostic already reported; false means the initializer is
+    /// not constant and the caller decides what that means.
+    fn recordConstValue(self: *Sema, sym: *Symbol, ty: *Type, init_expr: *ast.Expr) Error!bool {
+        return switch (try self.constEvaluate(init_expr)) {
+            .value => |v| switch (v) {
+                .int => |i| blk: {
+                    if (!ty.isInteger() or ty.* == .comptime_int) break :blk false;
+                    if (!ty.intInfo().fits(i)) break :blk false;
+                    sym.const_value = v;
+                    break :blk true;
+                },
+                .boolean => if (ty.* == .bool) blk: {
+                    sym.const_value = v;
+                    break :blk true;
+                } else false,
+            },
+            .invalid => true,
+            .not_constant => false,
+        };
+    }
+
+    fn resolveGlobalBody(self: *Sema, vd: *ast.VarDecl, is_const: bool) Error!void {
         const explicit_ty: ?*Type = if (vd.ty_expr) |te| try self.resolveType(te) else null;
         if (explicit_ty) |ty| {
             if (ty.* == .void) {
@@ -983,7 +1071,17 @@ pub const Sema = struct {
                 vd.ty = concrete;
                 if (vd.sym) |sym| sym.ty = concrete;
             }
-            if (!isConstInitializer(init_expr)) {
+            // A `const` whose initializer is a constant of its own type has a
+            // compile-time value; a reference to it is that value, not a load.
+            var decided = false;
+            if (is_const) {
+                if (vd.sym) |sym| {
+                    if (vd.ty) |ty| {
+                        if (ty.* != .invalid) decided = try self.recordConstValue(sym, ty, init_expr);
+                    }
+                }
+            }
+            if (!decided and !isConstInitializer(init_expr) and !(is_const and self.const_dep_failed)) {
                 try self.reporter.err("E0412", init_expr.span, "global initializer for '{s}' must be a constant expression", .{vd.name});
             }
         } else {
@@ -1122,7 +1220,11 @@ pub const Sema = struct {
                 }
                 // A repeated constant can never run either, and silently letting
                 // the later arm win is the same class of hole as a missing `_`.
-                if ((try self.evalConstInt(pattern))) |value| {
+                const pattern_value: ?i128 = switch (try self.constIntOf(pattern)) {
+                    .value => |v| v,
+                    .not_constant, .invalid => null,
+                };
+                if (pattern_value) |value| {
                     if (seen_values.contains(value)) {
                         try self.reporter.err("E0496", pattern.span, "unreachable match arm: the value {d} is already matched above", .{value});
                     } else {
@@ -1505,7 +1607,7 @@ pub const Sema = struct {
             },
             .pointer => |p| blk: {
                 const elem = try self.resolveType(p.elem);
-                break :blk try types.makePointer(self.allocator, elem, p.is_const);
+                break :blk try types.makePointerQ(self.allocator, elem, p.is_const, p.is_volatile);
             },
             .slice => |s| blk: {
                 const elem = try self.resolveType(s.elem);
@@ -1514,9 +1616,14 @@ pub const Sema = struct {
             .array => |a| blk: {
                 const elem = try self.resolveType(a.elem);
                 if (a.len) |len_expr| {
-                    const value = (try self.evalConstInt(len_expr)) orelse {
-                        try self.reporter.err("E0423", len_expr.span, "array length must be a constant integer", .{});
-                        break :blk self.prims.invalid;
+                    if (len_expr.ty == null) _ = try self.checkExpr(len_expr, null);
+                    const value = switch (try self.constIntOf(len_expr)) {
+                        .value => |v| v,
+                        .not_constant => {
+                            try self.reporter.err("E0423", len_expr.span, "array length must be a constant integer", .{});
+                            break :blk self.prims.invalid;
+                        },
+                        .invalid => break :blk self.prims.invalid,
                     };
                     if (value <= 0) {
                         try self.reporter.err("E0424", len_expr.span, "array length must be greater than zero", .{});
@@ -1627,6 +1734,10 @@ pub const Sema = struct {
             .assign => |assign| try self.checkAssign(expr, assign),
             .call => |*call| try self.checkCall(expr, call),
             .va_arg => |*va_arg| try self.checkVaArg(expr, va_arg, expected),
+            .atomic_load => |*atomic| try self.checkAtomicLoad(expr, atomic),
+            .layout_query => |*query| try self.checkLayoutQuery(expr, query),
+            .offset_query => |*query| try self.checkOffsetQuery(expr, query),
+            .atomic_store => |*atomic| try self.checkAtomicStore(expr, atomic),
             .try_expr => |*try_expr| try self.checkTry(expr, try_expr),
             .catch_expr => |*catch_expr| try self.checkCatch(expr, catch_expr),
             .cast => |cast| try self.checkCast(expr, cast),
@@ -1689,12 +1800,43 @@ pub const Sema = struct {
             expr.ty = self.prims.invalid;
             return self.prims.invalid;
         }
+        if (sym.kind == .global and self.const_decls.contains(sym.id)) {
+            switch (sym.const_state) {
+                .unresolved => if (self.const_decls.get(sym.id)) |decl| {
+                    try self.resolveGlobal(decl);
+                    if (sym.const_state == .failed) self.const_dep_failed = true;
+                },
+                .resolving => {
+                    try self.reportConstCycle(sym);
+                    self.const_dep_failed = true;
+                },
+                .failed => self.const_dep_failed = true,
+                .done => {},
+            }
+        }
         ident.sym = sym;
         // A function name used in value position is its address: that is what
         // makes `let f: fn(i32) i32 = double;` and passing `double` as an
         // argument work. In call position `checkCall` reads the symbol
         // directly, so the decay never changes how a direct call lowers.
         if (sym.kind == .function and sym.ty.* == .fn_type) {
+            // A function value is one plain pointer: an indirect call names the
+            // Kyn signature, not the C boundary transport. For a boundary
+            // function whose signature carries an aggregate -- including the
+            // outcome transport of a fallible one -- the two conventions differ
+            // (registers vs `sret`/`byval`), so the pointer would call it with
+            // the wrong one. Reject the decay instead of reading garbage.
+            if ((sym.is_extern or sym.is_export) and !self.in_callee_position) {
+                const info = sym.ty.fn_type;
+                const boundary_ret = if (info.throws) |err_ty| try self.outcomeType(info.ret, err_ty) else info.ret;
+                var aggregate = boundary_ret.isAggregate();
+                for (info.params) |param_ty| {
+                    if (param_ty.isAggregate()) aggregate = true;
+                }
+                if (aggregate) {
+                    try self.reporter.err("E0473", expr.span, "cannot use boundary function '{s}' as a function value: its aggregate signature crosses the C ABI in a transport a Kyn function pointer cannot name; call it directly", .{sym.name});
+                }
+            }
             const value_ty = try types.makeFnPtr(self.allocator, sym.ty);
             expr.ty = value_ty;
             return value_ty;
@@ -1918,6 +2060,18 @@ pub const Sema = struct {
         return true;
     }
 
+    /// True when the location `expr` names is reached through a `*volatile T`
+    /// (a deref of one, or a field or element of such a location). The backend
+    /// keeps every access to such a location volatile; this is the same rule.
+    fn isVolatileLocation(self: *const Sema, expr: *ast.Expr) bool {
+        return switch (expr.kind) {
+            .unary => |unary| unary.op == .dereference and isVolatilePointerType(unary.operand.ty),
+            .field => |field| if (field.through_pointer) isVolatilePointerType(field.base.ty) else self.isVolatileLocation(field.base),
+            .index => |index| if (index.base.ty) |base_ty| (if (base_ty.* == .pointer) base_ty.pointer.is_volatile else self.isVolatileLocation(index.base)) else false,
+            else => false,
+        };
+    }
+
     fn checkAssign(self: *Sema, expr: *ast.Expr, assign: ast.Expr.Kind.Assign) Error!*Type {
         const target_ty = try self.checkExpr(assign.target, null);
         if (!self.isLvalue(assign.target)) {
@@ -1927,6 +2081,11 @@ pub const Sema = struct {
         }
         if (!self.lvalueMutable(assign.target)) {
             try self.reporter.err("E0442", assign.target.span, "cannot assign to immutable location", .{});
+        }
+        // Aggregate stores are element-wise and not volatile-lowered yet; reject
+        // them rather than let the device access silently become an ordinary one.
+        if (assign.op == .assign and target_ty.isAggregate() and self.isVolatileLocation(assign.target)) {
+            try self.reporter.err("E0498", assign.target.span, "assigning an aggregate through a volatile pointer is not supported yet; assign its scalar fields instead", .{});
         }
         const value_ty = try self.checkExpr(assign.value, target_ty);
 
@@ -1967,12 +2126,160 @@ pub const Sema = struct {
         return target_ty;
     }
 
+    /// `offsetof(T, member)`: a direct member of a struct or union. The member's
+    /// byte offset is the one the layout walk recorded, so it is the offset the
+    /// emitted type has. Promoted members of anonymous aggregates are not found by
+    /// name here (`E0536`); they need a member path, which is not in the language.
+    fn checkOffsetQuery(self: *Sema, expr: *ast.Expr, query: *ast.Expr.Kind.OffsetQuery) Error!*Type {
+        const ty = try self.resolveType(query.type_expr);
+        if (ty.* == .invalid) {
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        if (ty.* != .struct_type) {
+            try self.reporter.err("E0535", expr.span, "'offsetof' needs a struct or union type, found '{s}'", .{self.typeName(ty)});
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        const info = ty.struct_type;
+        if (info.placed.len != info.fields.len) {
+            try self.reporter.err("E0535", expr.span, "'offsetof' needs a complete type, and '{s}' is not laid out yet", .{info.name});
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        // The name is resolved by the language's own rule, the one a member
+        // access uses, so a promoted member of an anonymous aggregate is found
+        // by its name here exactly as `s.y` finds it.
+        var path: std.ArrayList(u32) = .empty;
+        defer path.deinit(self.allocator);
+        const leaf = (try self.resolveFieldPath(info, query.member, &path)) orelse {
+            try self.reporter.err("E0536", query.member_span, "{s} '{s}' has no member '{s}'", .{ self.aggregateLabel(info), info.name, query.member });
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        };
+        if (isBitfield(leaf.ty)) {
+            try self.reporter.err("E0537", query.member_span, "'offsetof' cannot name the bitfield '{s}': a bitfield has no byte offset", .{query.member});
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        query.ty = ty;
+        query.field_index = path.items[0];
+        if (path.items.len == 1) {
+            query.offset = info.placed[path.items[0]].byte_offset;
+            query.nested = false;
+        } else {
+            // A promoted member sits inside an anonymous member, so its offset is
+            // the sum of the offsets along the path. The layout walk recorded each
+            // step, and the backend emits this sum as a constant.
+            query.offset = pathByteOffset(ty, path.items) orelse {
+                try self.reporter.err("E0535", expr.span, "'offsetof' needs a complete type, and '{s}' is not laid out yet", .{info.name});
+                expr.ty = self.prims.invalid;
+                return self.prims.invalid;
+            };
+            query.nested = true;
+        }
+        expr.ty = self.prims.usize;
+        return self.prims.usize;
+    }
+
+    /// `_Static_assert(condition, "message")`: the condition must be a `bool`
+    /// that is a constant expression, and it must be true. Nothing is emitted.
+    fn checkStaticAssert(self: *Sema, sa: *ast.Decl.StaticAssert) Error!void {
+        const cond_ty = try self.checkExpr(sa.condition, self.prims.bool);
+        if (cond_ty.* == .invalid) return;
+        if (cond_ty.* != .bool) {
+            try self.reporter.err("E0533", sa.condition.span, "a static assertion needs a 'bool' condition, found '{s}'; compare it explicitly", .{self.typeName(cond_ty)});
+            return;
+        }
+        switch (try self.constEvaluate(sa.condition)) {
+            .value => |value| switch (value) {
+                .boolean => |holds| if (!holds) {
+                    try self.reporter.err("E0531", sa.span, "static assertion failed: {s}", .{sa.message});
+                },
+                .int => try self.reporter.err("E0533", sa.condition.span, "a static assertion needs a 'bool' condition", .{}),
+            },
+            .not_constant => try self.reporter.err("E0532", sa.condition.span, "the condition of a static assertion must be a constant expression", .{}),
+            .invalid => {},
+        }
+    }
+
+    /// `sizeof(T)` and `alignof(T)`: the operand must have a size the target
+    /// lays out. Functions, `void` and unsized slices have none (`E0528`); the
+    /// result is `usize`, the same type `usize` names everywhere else.
+    fn checkLayoutQuery(self: *Sema, expr: *ast.Expr, query: *ast.Expr.Kind.LayoutQuery) Error!*Type {
+        const ty = try self.resolveType(query.type_expr);
+        const name = if (query.is_align) "alignof" else "sizeof";
+        const sized = switch (ty.*) {
+            .slice, .void, .invalid => false,
+            else => true,
+        };
+        if (!sized) {
+            try self.reporter.err("E0528", expr.span, "'{s}' needs a type with a size; '{s}' has none", .{ name, self.typeName(ty) });
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        query.ty = ty;
+        expr.ty = self.prims.usize;
+        return self.prims.usize;
+    }
+
     /// `va_arg()` retrieves one argument a C caller appended after the fixed
     /// parameters of a variadic `export fn`. It has no type of its own, so it
     /// takes the expected type at the position where it is written — the same
     /// rule integer literals follow. There is deliberately no default: guessing
     /// `i32` would read a `double` out of the wrong half of the register save
     /// area and produce a plausible wrong number instead of a diagnostic.
+    /// The element type an atomic access names through the pointer type `ptr_ty`,
+    /// or null after a diagnostic. Atomic accesses are defined for integers of at
+    /// most 64 bits and for pointers: the widths that are lock-free on the 64-bit
+    /// targets the matrix supports. A 128-bit or aggregate access is rejected rather
+    /// than silently lowered to a library call.
+    fn atomicElement(self: *Sema, expr: *ast.Expr, ptr_ty: *Type) Error!?*Type {
+        if (ptr_ty.* != .pointer) {
+            try self.reporter.err("E0526", expr.span, "an atomic access needs a pointer, found '{s}'", .{self.typeName(ptr_ty)});
+            return null;
+        }
+        const elem = ptr_ty.pointer.elem;
+        const supported = switch (elem.*) {
+            .int => |info| info.bits <= 64,
+            .pointer => true,
+            else => false,
+        };
+        if (!supported) {
+            try self.reporter.err("E0526", expr.span, "an atomic access needs a pointer to an integer of at most 64 bits or to a pointer; found '{s}'", .{self.typeName(elem)});
+            return null;
+        }
+        return elem;
+    }
+
+    fn checkAtomicLoad(self: *Sema, expr: *ast.Expr, atomic: *ast.Expr.Kind.AtomicLoad) Error!*Type {
+        const ptr_ty = try self.checkExpr(atomic.ptr, null);
+        const elem = (try self.atomicElement(expr, ptr_ty)) orelse return self.prims.invalid;
+        // A load has no store half, so release and acq_rel have nothing to order.
+        if (atomic.order == .release or atomic.order == .acq_rel) {
+            try self.reporter.err("E0527", expr.span, "an atomic load cannot use '{s}' ordering; use relaxed, acquire or seq_cst", .{@tagName(atomic.order)});
+        }
+        return elem;
+    }
+
+    fn checkAtomicStore(self: *Sema, expr: *ast.Expr, atomic: *ast.Expr.Kind.AtomicStore) Error!*Type {
+        const ptr_ty = try self.checkExpr(atomic.ptr, null);
+        const elem = (try self.atomicElement(expr, ptr_ty)) orelse {
+            _ = try self.checkExpr(atomic.value, null);
+            return self.prims.invalid;
+        };
+        if (ptr_ty.pointer.is_const) {
+            try self.reporter.err("E0442", atomic.ptr.span, "cannot store through a pointer to const", .{});
+        }
+        // A store has no load half, so acquire and acq_rel have nothing to order.
+        if (atomic.order == .acquire or atomic.order == .acq_rel) {
+            try self.reporter.err("E0527", expr.span, "an atomic store cannot use '{s}' ordering; use relaxed, release or seq_cst", .{@tagName(atomic.order)});
+        }
+        const value_ty = try self.checkExpr(atomic.value, elem);
+        try self.requireAssignable(elem, atomic.value, value_ty, true);
+        return self.prims.void;
+    }
+
     fn checkVaArg(self: *Sema, expr: *ast.Expr, va_arg: *ast.Expr.Kind.VaArg, expected: ?*Type) Error!*Type {
         // The function that receives `...` is the only one whose frame has a
         // `va_list` to walk, so there is nothing to retrieve anywhere else.
@@ -2107,7 +2414,13 @@ pub const Sema = struct {
                 }
             }
         }
-        const callee_ty = try self.checkExpr(call.callee, null);
+        const saved_callee = self.in_callee_position;
+        self.in_callee_position = true;
+        const callee_ty = self.checkExpr(call.callee, null) catch |err| {
+            self.in_callee_position = saved_callee;
+            return err;
+        };
+        self.in_callee_position = saved_callee;
         if (callee_ty.* == .invalid) {
             for (call.args) |arg| _ = try self.checkExpr(arg, null);
             return self.prims.invalid;
@@ -2412,6 +2725,11 @@ pub const Sema = struct {
         expected: ?*Type,
     ) Error!*Type {
         const base_ty = try self.checkExpr(slice_expr.base, null);
+        // A slice does not carry volatility, so a slice of a volatile array would
+        // make its accesses ordinary. Reject it until slices can carry the qualifier.
+        if (self.isVolatileLocation(slice_expr.base) or (base_ty.* == .pointer and base_ty.pointer.is_volatile)) {
+            try self.reporter.err("E0499", slice_expr.base.span, "slicing a volatile array is not supported yet; access its elements through the pointer", .{});
+        }
         if (slice_expr.start) |start_expr| {
             const start_ty = try self.checkExpr(start_expr, null);
             if (!self.isIntegerType(start_ty) and start_ty.* != .comptime_int) {
@@ -2855,82 +3173,82 @@ pub const Sema = struct {
     // Constant evaluation
     // ------------------------------------------------------------------
 
-    pub fn evalConstInt(self: *Sema, expr: *ast.Expr) Error!?i128 {
-        switch (expr.kind) {
-            .int_lit => |lit| {
-                if (lit.value > @as(u128, @intCast(std.math.maxInt(i128)))) return null;
-                return @intCast(lit.value);
-            },
-            .bool_lit => |value| return if (value) 1 else 0,
-            .char_lit => |value| return @intCast(value),
-            .unary => |unary| {
-                const value = (try self.evalConstInt(unary.operand)) orelse return null;
-                return switch (unary.op) {
-                    .negate => -value,
-                    .bit_not => ~value,
-                    .logical_not => if (value == 0) 1 else 0,
-                    else => null,
-                };
-            },
-            .binary => |binary| {
-                const lhs = (try self.evalConstInt(binary.lhs)) orelse return null;
-                const rhs = (try self.evalConstInt(binary.rhs)) orelse return null;
-                return switch (binary.op) {
-                    .add => lhs +% rhs,
-                    .sub => lhs -% rhs,
-                    .mul => lhs *% rhs,
-                    .div => if (rhs == 0) null else @divTrunc(lhs, rhs),
-                    .mod => if (rhs == 0) null else @rem(lhs, rhs),
-                    .shl => if (rhs < 0 or rhs > 127) null else lhs << @intCast(rhs),
-                    .shr => if (rhs < 0 or rhs > 127) null else lhs >> @intCast(rhs),
-                    .bit_and => lhs & rhs,
-                    .bit_or => lhs | rhs,
-                    .bit_xor => lhs ^ rhs,
-                    .eq => if (lhs == rhs) 1 else 0,
-                    .ne => if (lhs != rhs) 1 else 0,
-                    .lt => if (lhs < rhs) 1 else 0,
-                    .le => if (lhs <= rhs) 1 else 0,
-                    .gt => if (lhs > rhs) 1 else 0,
-                    .ge => if (lhs >= rhs) 1 else 0,
-                    .logical_and => if (lhs != 0 and rhs != 0) 1 else 0,
-                    .logical_or => if (lhs != 0 or rhs != 0) 1 else 0,
-                };
-            },
-            .cast => |cast| {
-                const value = (try self.evalConstInt(cast.operand)) orelse return null;
-                const target = try self.resolveType(cast.target);
-                if (!target.isInteger()) return null;
-                const info = target.intInfo();
-                if (info.bits >= 128) return value;
-                if (info.signed) {
-                    const mask = (@as(i128, 1) << @intCast(info.bits)) - 1;
-                    var truncated = value & mask;
-                    if ((truncated & (@as(i128, 1) << @intCast(info.bits - 1))) != 0) {
-                        truncated -= (@as(i128, 1) << @intCast(info.bits));
-                    }
-                    return truncated;
-                }
-                return value & ((@as(i128, 1) << @intCast(info.bits)) - 1);
-            },
-            .field => |field| {
-                if (field.is_enum_variant) return field.variant_value;
-                if (!field.through_pointer and std.mem.eql(u8, field.name, "len")) {
-                    if (field.base.ty) |bt| {
-                        if (bt.* == .array) return @intCast(bt.array.len);
-                    }
-                    if (field.base.kind == .ident) {
-                        if (self.lookupLocal(field.base.kind.ident.name)) |sym| {
-                            if (sym.ty.* == .array) return @intCast(sym.ty.array.len);
-                        } else switch (try self.resolveModuleName(field.base.span.source_id, field.base.kind.ident.name)) {
-                            .found => |sym| if (sym.ty.* == .array) return @intCast(sym.ty.array.len),
-                            else => {},
-                        }
-                    }
-                }
-                return null;
-            },
-            else => return null,
+    /// A `const` that depends on itself: the chain is named, so the reader sees
+    /// which declaration to break, not just that there is a cycle.
+    fn reportConstCycle(self: *Sema, sym: *Symbol) Error!void {
+        var start: usize = 0;
+        for (self.const_stack.items, 0..) |item, i| {
+            if (item == sym) {
+                start = i;
+                break;
+            }
         }
+        var chain: std.ArrayList(u8) = .empty;
+        for (self.const_stack.items[start..]) |item| {
+            try chain.appendSlice(self.allocator, item.name);
+            try chain.appendSlice(self.allocator, " -> ");
+        }
+        try chain.appendSlice(self.allocator, sym.name);
+        const span = if (self.const_decls.get(sym.id)) |decl| decl.span else return;
+        try self.reporter.err("E0540", span, "constant '{s}' depends on itself: {s}", .{ sym.name, chain.items });
+    }
+
+    /// The outcome of a constant expression in a constant context. `invalid` means
+    /// a diagnostic has been reported for it, so the caller adds none.
+    const ConstValueResult = union(enum) {
+        value: consteval.Value,
+        not_constant,
+        invalid,
+    };
+
+    /// Evaluates a constant expression through the one evaluator. The expression
+    /// must already be type-checked: evaluation reads `expr.ty`, and a pattern is
+    /// not an expression, so this never checks one itself. The rule failures (overflow, division by zero, shift range) are reported
+    /// here with their codes; "not constant" is left to the caller, which knows
+    /// what it needed a constant for.
+    fn constEvaluate(self: *Sema, expr: *ast.Expr) Error!ConstValueResult {
+        return switch (consteval.eval(expr, .{ .layout = layoutOfType })) {
+            .value => |v| .{ .value = v },
+            .failed => |failure| switch (failure) {
+                .not_constant => .not_constant,
+                .incompatible => .invalid,
+                .overflow => blk: {
+                    try self.reporter.err("E0505", expr.span, "constant expression overflows its type", .{});
+                    break :blk .invalid;
+                },
+                .division_by_zero => blk: {
+                    try self.reporter.err("E0503", expr.span, "division by zero in a constant expression", .{});
+                    break :blk .invalid;
+                },
+                .remainder_by_zero => blk: {
+                    try self.reporter.err("E0503", expr.span, "remainder by zero in a constant expression", .{});
+                    break :blk .invalid;
+                },
+                .shift_out_of_range => blk: {
+                    try self.reporter.err("E0504", expr.span, "shift amount is out of range for the left operand's type", .{});
+                    break :blk .invalid;
+                },
+            },
+        };
+    }
+
+    /// An integer constant in a constant context (array length, enum value, match
+    /// pattern). A boolean there is not an integer, so it is `not_constant`.
+    const ConstIntResult = union(enum) {
+        value: i128,
+        not_constant,
+        invalid,
+    };
+
+    fn constIntOf(self: *Sema, expr: *ast.Expr) Error!ConstIntResult {
+        return switch (try self.constEvaluate(expr)) {
+            .value => |v| switch (v) {
+                .int => |i| .{ .value = i },
+                .boolean => .not_constant,
+            },
+            .not_constant => .not_constant,
+            .invalid => .invalid,
+        };
     }
 
     // ------------------------------------------------------------------
@@ -2976,10 +3294,11 @@ pub const Sema = struct {
             .abi_f64_v2f32 => "<internal ABI pair>",
             .abi_v2f32_f64 => "<internal ABI pair>",
             .abi_pair => "<internal ABI pair>",
-            .pointer => |p| std.fmt.allocPrint(self.allocator, "*{s}{s}", .{
+            .pointer => |p| std.fmt.allocPrint(self.allocator, "*{s}{s}{s}", .{
                 if (p.is_const) "const " else "",
+                if (p.is_volatile) "volatile " else "",
                 self.typeName(p.elem),
-            }) catch (if (p.is_const) "*const ?" else "*?"),
+            }) catch (if (p.is_const) "*const ?" else if (p.is_volatile) "*volatile ?" else "*?"),
             .array => |a| std.fmt.allocPrint(self.allocator, "[{d}]{s}", .{
                 a.len,
                 self.typeName(a.elem),
@@ -3032,9 +3351,9 @@ pub fn literalUnsignedValue(expr: *ast.Expr) ?u128 {
     };
 }
 
-/// Extract an integer literal value through unary minus/casts.
+/// The integer value of a constant expression, through the one evaluator.
 pub fn literalIntValue(expr: *ast.Expr) ?i128 {
-    return analyzer_mod.constInt(expr);
+    return consteval.intValue(expr, .{ .layout = layoutOfType });
 }
 
 /// How an aggregate travels across the C ABI boundary on `x86_64` Linux.
@@ -3595,7 +3914,7 @@ pub fn placeFields(allocator: std.mem.Allocator, info: *types.StructInfo) PlaceE
             run_index = null;
             run_unit_bits = 0;
             run_bit_start = null;
-            placed[i] = .{ .emitted_index = @intCast(emitted.items.len), .storage_ty = field.ty };
+            placed[i] = .{ .emitted_index = @intCast(emitted.items.len), .storage_ty = field.ty, .byte_offset = start };
             emitted.append(allocator, field.ty) catch return error.OutOfMemory;
             emitted_bytes = start + field_layout.size;
             bits = emitted_bytes * 8;
@@ -3641,6 +3960,7 @@ pub fn placeFields(allocator: std.mem.Allocator, info: *types.StructInfo) PlaceE
                 .emitted_index = run_index.?,
                 .storage_ty = try storageUnitType(allocator, run_unit_bits / 8),
                 .bit_offset = @intCast(bits - run_bit_start.?),
+                .byte_offset = run_bit_start.? / 8,
             };
             bits += width;
             continue;
@@ -3681,6 +4001,7 @@ pub fn placeFields(allocator: std.mem.Allocator, info: *types.StructInfo) PlaceE
             .emitted_index = run_index.?,
             .storage_ty = try storageUnitType(allocator, unit),
             .bit_offset = @intCast(bits - unit_start * 8),
+            .byte_offset = unit_start,
         };
         bits += width;
     }
@@ -3738,6 +4059,8 @@ pub fn isConstInitializer(expr: *ast.Expr) bool {
         .unary => |unary| unary.op != .dereference and unary.op != .address_of and isConstInitializer(unary.operand),
         .binary => |binary| isConstInitializer(binary.lhs) and isConstInitializer(binary.rhs),
         .cast => |cast| isConstInitializer(cast.operand),
+        // A `const` global, once resolved, is a constant: its value is what it names.
+        .ident => |ident| if (ident.sym) |sym| sym.const_value != null else false,
         .field => |field| field.is_enum_variant or (!field.through_pointer and std.mem.eql(u8, field.name, "len") and blk: {
             const bt = field.base.ty orelse break :blk false;
             if (bt.* != .array) break :blk false;
@@ -3755,6 +4078,44 @@ pub fn blockAlwaysReturns(block: *ast.Block) bool {
     return false;
 }
 
+fn isAlwaysTrue(expr: *ast.Expr) bool {
+    return switch (expr.kind) {
+        .bool_lit => |value| value,
+        else => false,
+    };
+}
+
+/// True when a `break` in `block` may leave the loop whose body it is. A
+/// `break` inside a nested loop targets that loop and does not count. Every
+/// statement kind that holds a nested block is searched, so a missed `break`
+/// cannot make a falling-off-the-end function look like it always returns.
+fn loopMayBreak(block: *ast.Block) bool {
+    for (block.stmts) |stmt| {
+        if (stmtMayBreak(stmt)) return true;
+    }
+    return false;
+}
+
+fn stmtMayBreak(stmt: *ast.Stmt) bool {
+    return switch (stmt.kind) {
+        .break_stmt => true,
+        .block => |block| loopMayBreak(block),
+        .if_stmt => |if_stmt| loopMayBreak(if_stmt.then_branch) or
+            (if (if_stmt.else_branch) |else_stmt| stmtMayBreak(else_stmt) else false),
+        .match_stmt => |match_stmt| blk: {
+            for (match_stmt.arms) |arm| {
+                if (loopMayBreak(arm.body)) break :blk true;
+            }
+            break :blk false;
+        },
+        .defer_stmt => |defer_stmt| loopMayBreak(defer_stmt.body),
+        .errdefer_stmt => |errdefer_stmt| loopMayBreak(errdefer_stmt.body),
+        // A nested loop owns the breaks in its body.
+        .while_stmt, .for_stmt => false,
+        else => false,
+    };
+}
+
 fn stmtAlwaysReturns(stmt: *ast.Stmt) bool {
     return switch (stmt.kind) {
         .return_stmt => true,
@@ -3768,12 +4129,11 @@ fn stmtAlwaysReturns(stmt: *ast.Stmt) bool {
             blockAlwaysReturns(if_stmt.then_branch) and stmtAlwaysReturns(else_stmt)
         else
             false,
-        .while_stmt => |while_stmt| blk: {
-            // `while (true)` with no break is treated as non-returning only for
-            // the purpose of reachability; we keep this conservative.
-            _ = while_stmt;
-            break :blk false;
-        },
+        // A loop whose condition is absent or literally `true`, and that no
+        // `break` leaves, never falls off the end of the function. Kernels and
+        // entry points are written this way, so it must count as returning.
+        .while_stmt => |while_stmt| isAlwaysTrue(while_stmt.cond) and !loopMayBreak(while_stmt.body),
+        .for_stmt => |for_stmt| (if (for_stmt.cond) |cond| isAlwaysTrue(cond) else true) and !loopMayBreak(for_stmt.body),
         // An exhaustive match returns when every arm does: the wildcard
         // guarantees one arm runs, so a function whose body ends in such a match
         // has no path that falls off the end.
@@ -4189,6 +4549,14 @@ fn resolveFieldPathStatic(
 /// Byte offset of the member a resolved path lands on. Walks the same offsets
 /// `placeFields` computed, so a test asserting an offset asserts the layout rather
 /// than a second copy of the rule.
+/// The layout the constant evaluator sees for a type: the same answer
+/// `aggregateLayoutGuess` gives the emitter, which is what `sizeof` is checked
+/// against in the tests.
+pub fn layoutOfType(ty: *types.Type) ?types.AggregateLayoutValue {
+    const layout = aggregateLayoutGuess(ty) orelse return null;
+    return .{ .size = layout.size, .align_ = layout.align_ };
+}
+
 fn pathByteOffset(ty: *Type, path: []const u32) ?u64 {
     var current_ty = ty;
     var offset: u64 = 0;
@@ -5780,4 +6148,96 @@ test "one outcome transport per structural (T, E) pair, not per type address" {
     }
     try testing.expect(ptr_outcome != null and slice_outcome != null);
     try testing.expect(ptr_outcome.? != slice_outcome.?);
+}
+
+test "fallible extern and export signatures are accepted; the entry point is not" {
+    // The rule is docs/design-errors.md §9: an `extern`/`export` signature may
+    // declare `throws E`, because the outcome transport is an ordinary
+    // aggregate with a measured C representation. The entry point stays
+    // infallible -- the C runtime calls `main` and reads its `i32`.
+    var ctx: SemTest = undefined;
+    try ctx.init(
+        \\enum E: u8 { a }
+        \\extern fn c_fallible(x: i32) i32 throws E;
+        \\export fn kyn_callable(x: i32) i32 throws E { return try c_fallible(x); }
+        \\export fn kyn_catch(x: i32) i32 { return c_fallible(x) catch e => 0; }
+        \\fn main() i32 { return 0; }
+    );
+    defer ctx.deinit();
+    try ctx.run();
+    if (ctx.reporter.hasErrors()) {
+        for (ctx.reporter.list.items) |diag| std.debug.print("  {s}: {s}\n", .{ diag.code, diag.message });
+        return error.UnexpectedDiagnostic;
+    }
+}
+
+test "entry point with throws is still rejected with E0513" {
+    var ctx: SemTest = undefined;
+    try ctx.init(
+        \\enum E: u8 { a }
+        \\fn main() i32 throws E { return 0; }
+    );
+    defer ctx.deinit();
+    try ctx.run();
+    if (!ctx.reporter.hasErrors()) return error.ExpectedDiagnostic;
+    var seen = false;
+    for (ctx.reporter.list.items) |diag| {
+        if (std.mem.eql(u8, diag.code, "E0513")) seen = true;
+    }
+    try testing.expect(seen);
+}
+
+test "a fallible boundary outcome is classified like any aggregate" {
+    // Measured against clang for T = i32 and T = void: the outcome is
+    // `{ u8 tag; union { Ok: T; Err: E } }`, so the i32 outcome is one 8-byte
+    // INTEGER register and the void outcome one i16.
+    var ctx: SemTest = undefined;
+    try ctx.init(
+        \\enum E: u8 { a }
+        \\export fn k_i32(x: i32) i32 throws E { return x; }
+        \\export fn k_void() throws E { raise E.a; }
+        \\fn main() i32 { return 0; }
+    );
+    defer ctx.deinit();
+    try ctx.run();
+    if (ctx.reporter.hasErrors()) return error.UnexpectedDiagnostic;
+
+    var i32_outcome: ?*Type = null;
+    var void_outcome: ?*Type = null;
+    for (ctx.program.?.decls) |decl| {
+        switch (decl.kind) {
+            .fn_decl => |fd| {
+                if (std.mem.eql(u8, fd.name, "k_i32")) i32_outcome = fd.outcome_ty;
+                if (std.mem.eql(u8, fd.name, "k_void")) void_outcome = fd.outcome_ty;
+            },
+            else => {},
+        }
+    }
+    try testing.expect(i32_outcome != null and void_outcome != null);
+    try testing.expectEqual(BoundaryClass.small_1, aggregateBoundaryClassFor(i32_outcome.?, true).?);
+    try testing.expectEqual(BoundaryClass.small_1, aggregateBoundaryClassFor(void_outcome.?, true).?);
+    try testing.expectEqual(@as(u16, 64), singleRegisterBits(i32_outcome.?));
+    try testing.expectEqual(@as(u16, 16), singleRegisterBits(void_outcome.?));
+    // An i64 success makes the outcome 16 bytes in two eightbytes.
+    var wide: SemTest = undefined;
+    try wide.init(
+        \\enum E: u8 { a }
+        \\export fn k_i64(x: i64) i64 throws E { return x; }
+        \\fn main() i32 { return 0; }
+    );
+    defer wide.deinit();
+    try wide.run();
+    if (wide.reporter.hasErrors()) return error.UnexpectedDiagnostic;
+    var i64_outcome: ?*Type = null;
+    for (wide.program.?.decls) |decl| {
+        switch (decl.kind) {
+            .fn_decl => |fd| if (std.mem.eql(u8, fd.name, "k_i64")) {
+                i64_outcome = fd.outcome_ty;
+            },
+            else => {},
+        }
+    }
+    try testing.expect(i64_outcome != null);
+    const wide_class = aggregateBoundaryClassFor(i64_outcome.?, true).?;
+    try testing.expect(wide_class.eql(.{ .pair = .{ .first = .i8, .second = .i64 } }));
 }

@@ -1,0 +1,34 @@
+// Number formatting into a caller-supplied buffer, for freestanding code.
+//
+// No allocation, no global state, no OS calls, no trap. The caller owns the
+// buffer; nothing is written unless the whole result fits.
+
+// Number of decimal digits of `value`; zero has one digit.
+fn decimal_digits(value: u64) usize {
+    var count: usize = 1;
+    var rest: u64 = value;
+    while (rest >= 10) {
+        rest = rest / 10;
+        count += 1;
+    }
+    return count;
+}
+
+// Writes `value` in decimal into the front of `buf` and sets `*written` to the
+// number of bytes used. Returns false, writing neither the buffer nor
+// `*written`, when `buf` is shorter than the digits.
+fn format_u64(buf: []u8, value: u64, written: *usize) bool {
+    let count: usize = decimal_digits(value);
+    if (count > buf.len) {
+        return false;
+    }
+    var rest: u64 = value;
+    var i: usize = count;
+    while (i > 0) {
+        i -= 1;
+        buf[i] = (48 + rest % 10) as u8;
+        rest = rest / 10;
+    }
+    *written = count;
+    return true;
+}

@@ -6,7 +6,65 @@ promised between alpha releases.
 
 ## [Unreleased]
 
-Nothing yet. The work described below shipped as `0.1.0-alpha.6`.
+### Targets
+
+- **The target matrix.** `--target` now accepts only triples the compiler's
+  layout model represents: 64-bit little-endian targets with 8-byte pointers
+  (`x86_64-linux-gnu`/`-musl`, `aarch64-linux-gnu`, `riscv64-linux-gnu`,
+  `powerpc64le-linux-gnu`, `x86_64-macos-none`, `x86_64-windows-gnu`,
+  `riscv64`/`aarch64`/`x86_64`-`freestanding`). 32-bit targets (`arm-linux-gnueabi`,
+  `riscv32-*`, `x86_64-linux-gnux32`), big-endian targets (`s390x-linux-gnu`,
+  …), wasm and triples outside the matrix are refused with exit 2 and the
+  reason named, rather than emitting an object whose pointer width or byte
+  order silently disagrees with the target. This is the target matrix the
+  freestanding `std` item was waiting on; the system V aggregate ABI guard
+  (`E0473`) is unchanged.
+
+### Freestanding
+
+- **Freestanding x86_64 executables (partial).** `kync build` and `kync run` on
+  a freestanding target link with `-nostdlib -static`, no C runtime and no
+  `main`. The entry is `_start` or `--entry <symbol>`, which the program must
+  define; `--link-script <file>` passes a linker script. `x86_64-unknown-none` is
+  accepted as the LLVM spelling of `x86_64-freestanding`.
+- **Loops that do not return.** `while (true)` and `for (;;)` with no `break`
+  that leaves them end a function without a `return`; before, they gave `E0414`.
+
+### Standard library
+
+- **`std/core` — the first freestanding slice.** `core/math.kyn` (`min_usize`,
+  `max_usize`, `is_power_of_two`, checked `align_up`) and `core/mem.kyn`
+  (`copy`, `fill`, `equal` over byte slices). No allocation, no global state, no
+  OS call. Built for `x86_64`, `aarch64` and `riscv64` freestanding; the only
+  undefined globals allowed are `memset`, `memcpy`, `memmove` and `memcmp`.
+- **`std/core/bytes.kyn`**: `starts_with`, `ends_with` and `find_byte` over byte
+  slices, with no allocation and no trap.
+- **`std/core/fmt.kyn`**: `format_u64` writes a `u64` in decimal into a
+  caller-supplied buffer. It writes nothing unless the whole result fits.
+
+### Fixed
+
+- **Casts of an unfolded literal.** `0 as usize`, `300 as u8`, `2 as f64` and
+  `1.5 as f32` failed with an internal diagnostic `E0605` because the backend
+  saw a `comptime_int`/`comptime_float` source it does not cast. A literal is
+  now lowered as the `i64` or `f64` it already is, so the documented numeric
+  casts work.
+
+### C ABI
+
+- **Fallible signatures cross the C boundary.** `extern fn` and `export fn` may
+  now declare `throws E`: the signature crosses as the synthesized outcome
+  transport `{ u8 tag; union { Ok: T?; Err: E } }`, classified by the existing
+  eightbyte rules (measured against Clang: an `i32` success is one `i64`, a
+  `void` success one `i16`, 16-byte outcomes two registers, 24 bytes `sret`).
+  `main` remains infallible (`E0513`), because the C runtime calls it and reads
+  its declared `i32`.
+- **Using a boundary function with an aggregate signature as a function value**
+  is rejected (`E0473`): a Kyn function pointer names the source signature, not
+  the boundary transport. Call such functions directly.
+- **Fixed:** a `try` from a function whose outcome transport differed from the
+  callee's emitted a `ret` of the wrong struct type (invalid IR). The error
+  payload is now re-wrapped in the caller's own transport.
 
 ## [0.1.0-alpha.6] - 2026-12-12
 

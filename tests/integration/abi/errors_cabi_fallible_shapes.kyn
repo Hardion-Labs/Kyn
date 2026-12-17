@@ -1,0 +1,81 @@
+// The outcome transport's C class follows the ordinary eightbyte rules, so the
+// four remaining shapes a caller actually meets must all agree with clang:
+// `void` success is 2 bytes (`i16`), `i64` success is 16 bytes (`{ i8, i64 }`),
+// a pointer success is 16 bytes (`{ i8, ptr }` in clang, the same INTEGER pair
+// in Kyn), and a 16-byte struct success pushes the outcome past 16 bytes so it
+// travels by hidden `sret`/`byval` memory. Each direction is exercised.
+enum Err: u8 {
+    Failed = 0,
+}
+
+struct Pair { a: i64, b: i64 }
+
+export fn kyn_void(flag: i32) throws Err {
+    if (flag == 0) {
+        raise Err.Failed;
+    }
+    return;
+}
+
+export fn kyn_i64(flag: i32) i64 throws Err {
+    if (flag == 0) {
+        raise Err.Failed;
+    }
+    return 4294967296;
+}
+
+export fn kyn_ptr(flag: i32) *u8 throws Err {
+    if (flag == 0) {
+        raise Err.Failed;
+    }
+    return null;
+}
+
+export fn kyn_pair(flag: i32) Pair throws Err {
+    if (flag == 0) {
+        raise Err.Failed;
+    }
+    let pair: Pair = Pair { a: 7, b: 9 };
+    return pair;
+}
+
+extern fn c_void(flag: i32) throws Err;
+extern fn c_i64(flag: i32) i64 throws Err;
+extern fn c_pair(flag: i32) Pair throws Err;
+extern fn c_verify_shapes() i32;
+
+export fn kyn_through_void(flag: i32) throws Err {
+    try c_void(flag);
+    return;
+}
+
+export fn kyn_through_i64(flag: i32) i64 throws Err {
+    return try c_i64(flag);
+}
+
+export fn kyn_through_pair(flag: i32) Pair throws Err {
+    return try c_pair(flag);
+}
+
+var void_err: i32 = 0;
+
+fn on_void_err(e: Err) {
+    void_err = 1;
+}
+
+fn main() i32 {
+    // Kyn -> C, read back here. A `void` outcome is `catch`ed with a `void`
+    // handler; the handlers record which arm ran.
+    kyn_through_void(1) catch e => on_void_err(e);
+    if (void_err != 0) { return 1; }
+    kyn_through_void(0) catch e => on_void_err(e);
+    if (void_err != 1) { return 2; }
+    let long: i64 = kyn_through_i64(1) catch e => -1;
+    if (long != 42) { return 3; }
+    let pair: Pair = kyn_through_pair(1) catch e => Pair { a: -1, b: -1 };
+    if (pair.a != 1 || pair.b != 2) { return 4; }
+    // C -> Kyn on the other side.
+    let verified: i32 = c_verify_shapes();
+    if (verified != 0) { return 20 + verified; }
+    return 0;
+}

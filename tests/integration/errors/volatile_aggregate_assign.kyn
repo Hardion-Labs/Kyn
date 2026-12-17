@@ -1,0 +1,12 @@
+// An aggregate store through a volatile pointer is element-wise and not
+// volatile-lowered yet, so it is rejected instead of becoming an ordinary
+// access to a device register. Assign the scalar fields through `p->field`.
+struct Regs { ctrl: u32, data: u32 }
+
+fn main() i32 {
+    var r: Regs = Regs { ctrl: 0, data: 0 };
+    let p: *volatile Regs = &r as *volatile Regs;
+    var s: Regs = Regs { ctrl: 1, data: 2 };
+    *p = s;
+    return 0;
+}

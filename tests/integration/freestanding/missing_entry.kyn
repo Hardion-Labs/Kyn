@@ -1,0 +1,9 @@
+// A freestanding program that defines no `_start`: the build must refuse it
+// with a diagnostic, not link a binary whose entry point is missing.
+fn helper() i32 {
+    return 1;
+}
+
+export fn main() i32 {
+    return helper();
+}

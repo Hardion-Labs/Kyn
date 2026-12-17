@@ -1,0 +1,8 @@
+// A slice does not carry volatility, so slicing a volatile array would make its
+// accesses ordinary. It is rejected until slices can carry the qualifier.
+fn main() i32 {
+    var arr: [4]u32 = [0, 0, 0, 0];
+    let q: *volatile [4]u32 = &arr as *volatile [4]u32;
+    let part: []u32 = (*q)[0..2];
+    return 0;
+}

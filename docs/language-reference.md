@@ -296,7 +296,11 @@ fn log_message() {
   `{ T *ptr; size_t len; }`. Fixed arrays and other unsupported small
   target/class layouts are rejected with `E0473`.
 - A function with a non-void return type must return on every path; otherwise
-  `E0414`.
+  `E0414`. A loop whose condition is absent (`for (;;)`) or literally `true`,
+  and which no `break` leaves, never falls off the end: `while (true) { ... }`
+  is a valid body for a non-void function. A `break` inside a nested loop
+  leaves that inner loop only; a `break` the analysis cannot see counts as an
+  exit, so it never hides a fall-through.
 - `return;` is valid only in a `void` function.
 
 #### Fallible functions: `throws E`
@@ -324,8 +328,11 @@ fn open_config() *u8 throws FileError {
   including `void`. `fn f() throws E` is a fallible `void` function.
 - Function *types* carry the clause too, so an indirect call has the same
   rules as a direct one: `fn(i32) i32 throws NetError`.
-- `throws` is rejected on `extern`, `export` and entry-point functions
-  (`E0513`): errors have no measured C ABI representation in this increment.
+- `throws` is accepted on `extern` and `export` functions: the signature crosses
+  C as the outcome transport `{ u8 tag; union { Ok: T; Err: E } }`, classified
+  by the ordinary aggregate rules ([the C ABI](abi.md#12-fallible-signatures-at-the-boundary)).
+  The entry point `main` stays infallible (`E0513`): the C runtime calls it and
+  reads its declared `i32`.
 - A call to a fallible function is *internal transport*, not a source value.
   It must be consumed immediately by `try` or `catch`; any other use is
   `E0521`. It cannot be stored in a local, a field, an array element or a
@@ -700,9 +707,15 @@ let version: i32 = 1;
   arrays, string literals, and struct or array initializers whose contents are
   also constant. Function calls, address-of, dereference and non-enum value
   reads are rejected (`E0412`).
+- A `const` global whose initializer is a constant of its declared type is a
+  constant name: a reference to it is its value, computed once, in any
+  declaration order. A `const` that depends on itself, directly or through other
+  constants, is `E0540`, and the message shows the chain. `let` and `var` are never
+  folded. See `constant-expressions.md`.
 - Globals are emitted as LLVM globals with explicit storage; no constructor or
   runtime initialization is generated. Aggregate constants are emitted in the
-  same constant section.
+  same constant section. A reference to a constant global reads no storage: it is
+  the value.
 - A non-exported global is private to its compilation unit: its symbol is
   module-mangled and not link-visible. `export` opts a global into C linkage
   under its source name, with `var` emitting writable storage and `let`/`const`
@@ -1132,6 +1145,87 @@ let values: [3]i32 = [1, 2, 3];
   partial or field-wise unless the value is itself an aggregate literal being
   stored field by field.
 
+### 5.11 Volatile pointers
+
+`*volatile T` is a pointer whose every access is an observable access: a read
+or a write through it is emitted as a `volatile` LLVM load or store, which the
+optimizer may not remove, merge, reorder with another volatile access, or
+re-read after a store. It is the form for memory-mapped registers.
+
+- `volatile` qualifies the pointee and may be combined with `const`, in either
+  order: `*volatile T`, `*const volatile T`, `*volatile const T`. A qualifier
+  may appear once; a repeated one is `E0497`.
+- A qualifier is part of the pointer type. `*T` does not convert implicitly to
+  `*volatile T`, nor back. An explicit cast (`p as *volatile T`) adds or drops
+  the qualifier, as it does for `const`; a cast that drops `volatile` is the
+  programmer's decision and then the accesses are no longer volatile.
+- The accesses that are volatile are `*p` as a value, `*p = v`, and the
+  compound forms `*p op= v`. An assignment through a volatile pointer does not
+  read the location back for its value: the value of the assignment is the value
+  stored.
+- Volatile is not atomicity or ordering. It does not make a sequence of
+  accesses atomic and does not order them against other memory.
+
+The volatility of a member or element follows the location it names: `p->f`,
+`(*p).f`, `(*a)[i]` and a bitfield member are volatile when the pointer they go
+through is. Reads and writes of the bitfield unit that holds the member are
+volatile too.
+
+Two forms are rejected rather than lowered, so that no device access can
+silently become an ordinary one:
+
+- Assigning an aggregate (a struct, union or array value) through a volatile
+  pointer, `*p = s`, is `E0498`. Assign its scalar fields through `p->field`.
+- Slicing a volatile array, `(*p)[0..n]` or a slice of a `*volatile [N]T`, is
+  `E0499`. A slice does not carry volatility. Access the elements through the
+  pointer instead.
+
+### 5.12 Atomic loads and stores
+
+`atomic_load(p, order)` and `atomic_store(p, value, order)` are builtins, like
+`va_arg()`: they are not calls, and no word is reserved for them. The order is a
+bare name in the last argument, one of `relaxed`, `acquire`, `release`,
+`acq_rel` and `seq_cst`. The names follow C11; the brief's `Relaxed`, `Acquire`,
+`Release`, `AcquireRelease` and `SequentiallyConsistent` correspond to them in
+that order.
+
+```kyn
+var shared: u32 = 0;
+
+fn publish(value: u32) {
+    atomic_store(&shared, value, release);
+}
+
+fn read() u32 {
+    return atomic_load(&shared, acquire);
+}
+```
+
+- `atomic_load` returns the pointee's type. `atomic_store` has no value.
+- The operand is a pointer to an integer of at most 64 bits, or to a pointer
+  (`E0526` otherwise). These are the widths that are lock-free on the 64-bit
+  targets the matrix supports. A 128-bit or aggregate access is rejected, not
+  lowered to a library call.
+- An order must fit the operation: a load is `relaxed`, `acquire` or `seq_cst`;
+  a store is `relaxed`, `release` or `seq_cst` (`E0527` otherwise).
+- A store through a `*const T` is `E0442`. A `*volatile T` may be accessed
+  atomically; the access keeps both properties.
+- The access is aligned to its size, which LLVM requires. The pointer must be
+  aligned to that size; a misaligned pointer is undefined behaviour, as in C.
+- The operand expressions are ordinary reads. The atomic access is the only
+  access the builtin makes.
+
+Lowering: each access becomes an LLVM `load atomic` or `store atomic` with the
+matching ordering (`relaxed` is LLVM's `monotonic`). On x86_64 a `seq_cst` store
+is emitted as `xchg`, a full barrier; `release` and `relaxed` stores are plain
+`mov`. `tests/integration/run.sh` checks both the emitted orderings and the
+instruction.
+
+Not implemented: read-modify-write operations (exchange, compare-exchange,
+fetch-add and the other fetch operations), test-and-set and clear, and fences.
+Those are the next atomics slice. The orderings are verified at the IR and
+instruction level; no test in this slice runs the accesses from two threads.
+
 ## 6. Entry point and process behavior
 
 The native entry point is:
@@ -1201,3 +1295,15 @@ These are future work, not silently accepted extensions.
 See `tests/integration/cases/` for executable examples and
 `tests/integration/errors/` for programs that must fail with a specific
 diagnostic.
+
+
+## 6. Compile-time constants
+
+- `sizeof(T)`, `alignof(T)` and `offsetof(T, member)` are `usize` constants that
+  name a type, not an expression. `offsetof` names a direct member of a struct or
+  union. The values follow the target's layout.
+- `_Static_assert(condition, "message");` is a top-level declaration. The
+  condition must be a constant `bool` that holds. It emits nothing.
+- Integer overflow, division by zero, out-of-range shifts and non-constant
+  conditions are compile errors. The full rules, the diagnostics and the limits
+  are in [constant-expressions.md](constant-expressions.md).

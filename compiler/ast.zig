@@ -33,6 +33,15 @@ pub const Decl = struct {
         fn_decl: *FnDecl,
         struct_decl: *StructDecl,
         enum_decl: *EnumDecl,
+        /// `_Static_assert(condition, "message");` -- a declaration that emits
+        /// nothing. The condition is evaluated at compile time.
+        static_assert: *StaticAssert,
+    };
+
+    pub const StaticAssert = struct {
+        span: Span,
+        condition: *Expr,
+        message: []const u8,
     };
 };
 
@@ -41,6 +50,9 @@ pub const VarDecl = struct {
     name: []const u8,
     mutable: bool,
     is_global: bool,
+    /// True for a `const` declaration. Only these may be compile-time values; a
+    /// `let` or `var` is never folded, even when its initializer is constant.
+    is_const: bool = false,
     /// True for `export var`/`export let`/`export const`: the variable is
     /// emitted under its source name so a C object can link against it.
     is_export: bool = false,
@@ -174,6 +186,9 @@ pub const TypeExpr = struct {
         pub const Pointer = struct {
             elem: *TypeExpr,
             is_const: bool,
+            /// `*volatile T`: every access through the pointer is an observable
+            /// access that the optimizer must keep (MMIO, signal-visible state).
+            is_volatile: bool = false,
         };
 
         pub const Array = struct {
@@ -369,6 +384,21 @@ pub const Expr = struct {
         /// `va_arg()` — a builtin expression, not a call: there is no callee
         /// symbol, and its type is decided by the expected type.
         va_arg: VaArg,
+        /// `atomic_load(p, order)` -- a builtin atomic read of `*p`, not a call. The
+        /// order is a bare name read by the parser (see `atomicAccess`), so no word
+        /// is reserved. Its type is the pointee's.
+        atomic_load: AtomicLoad,
+        /// `atomic_store(p, v, order)` -- a builtin atomic write of `v` to `*p`.
+        atomic_store: AtomicStore,
+        /// `sizeof(T)` and `alignof(T)` -- a builtin constant of type `usize`
+        /// whose value the target's layout decides. The operand is a type, not
+        /// an expression, so it is parsed by the postfix rule that names the
+        /// builtin and never reaches expression checking.
+        layout_query: LayoutQuery,
+        /// `offsetof(T, member)` -- the byte offset of a direct member of the
+        /// struct or union `T`, as a `usize` constant. Like `sizeof`, the operands
+        /// name a type and a member, not an expression.
+        offset_query: OffsetQuery,
         /// `try expr` -- evaluates a fallible call exactly once; on failure it
         /// returns that same error from the current function. Binds tighter than
         /// every binary operator.
@@ -447,6 +477,39 @@ pub const Expr = struct {
         /// variadic `export fn`. It carries no type of its own: the type comes
         /// from the expected type at the position where it is written, the same
         /// way an integer literal or a `null` takes its type from context.
+        pub const OffsetQuery = struct {
+            type_expr: *TypeExpr,
+            member: []const u8,
+            member_span: Span,
+            /// Filled by the checker: the aggregate, the index of the member in
+            /// its field list, and the member's byte offset in the layout.
+            ty: ?*Type = null,
+            field_index: u32 = 0,
+            offset: ?u64 = null,
+            /// True when the member is promoted out of an anonymous member, so
+            /// `offset` is a sum along the path and `field_index` names the
+            /// anonymous member at the top level.
+            nested: bool = false,
+        };
+
+        pub const LayoutQuery = struct {
+            type_expr: *TypeExpr,
+            is_align: bool,
+            /// Filled by the checker: the type whose layout is queried.
+            ty: ?*Type = null,
+        };
+
+        pub const AtomicLoad = struct {
+            ptr: *Expr,
+            order: types.MemoryOrder,
+        };
+
+        pub const AtomicStore = struct {
+            ptr: *Expr,
+            value: *Expr,
+            order: types.MemoryOrder,
+        };
+
         pub const VaArg = struct {
             /// Filled by the checker: the type the caller passed, which is what
             /// the retrieval instruction names.

@@ -222,6 +222,19 @@ pub const Inst = union(enum) {
     /// caller filled. Emitted once, at function entry.
     va_start: void,
     /// Retrieves one argument the C caller appended after the fixed parameters.
+    /// The byte offset of a member of an aggregate, as an `i64` constant. `slot`
+    /// is the member's index in the emitted LLVM struct.
+    field_offset: struct {
+        dst: u32,
+        ty: *types.Type,
+        slot: u32,
+    },
+    /// `sizeof(ty)` or `alignof(ty)` as an `i64` constant computed by the target.
+    layout_query: struct {
+        dst: u32,
+        ty: *types.Type,
+        is_align: bool,
+    },
     va_arg: struct {
         dst: u32,
         ty: *Type,
@@ -275,11 +288,19 @@ pub const Inst = union(enum) {
         dst: u32,
         ptr: Value,
         ty: *Type,
+        /// A load through `*volatile T`: it must stay an access the optimizer cannot remove or merge.
+        is_volatile: bool = false,
+        /// Set for an atomic load; null is a plain access.
+        ordering: ?types.MemoryOrder = null,
     },
     store: struct {
         ptr: Value,
         value: Value,
         ty: *Type,
+        /// A store through `*volatile T`; see `load.is_volatile`.
+        is_volatile: bool = false,
+        /// Set for an atomic store; null is a plain access.
+        ordering: ?types.MemoryOrder = null,
     },
     br: struct {
         target: u32,

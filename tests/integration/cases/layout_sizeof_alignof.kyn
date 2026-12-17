@@ -1,0 +1,19 @@
+// sizeof and alignof name a type and take the target's layout (LLVM constants).
+// Values match Clang on x86_64 for the same shapes.
+struct P { a: u8, b: u32 }
+struct Q { a: u8, b: u8, c: u64 }
+
+fn main() i32 {
+    let s: usize = sizeof(P);
+    let a: usize = alignof(P);
+    let q: usize = sizeof(Q);
+    let p: usize = sizeof(*u8);
+    let arr: usize = sizeof([4]u16);
+    let b: usize = alignof(u64);
+    let c: usize = sizeof(bool);
+    let d: usize = alignof([3]u16);
+    if (s == 8 && a == 4 && q == 16 && p == 8 && arr == 8 && b == 8 && c == 1 && d == 2) {
+        return 0;
+    }
+    return 1;
+}

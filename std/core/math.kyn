@@ -1,0 +1,43 @@
+// Integer helpers for freestanding code.
+//
+// Every function here is pure: no allocation, no global state, no OS calls,
+// and no runtime trap on its documented inputs. Functions that can fail return
+// an explicit `bool` status and write their result through an out pointer only
+// on success.
+
+// Returns the smaller of two `usize` values.
+fn min_usize(a: usize, b: usize) usize {
+    if (a < b) {
+        return a;
+    }
+    return b;
+}
+
+// Returns the larger of two `usize` values.
+fn max_usize(a: usize, b: usize) usize {
+    if (a > b) {
+        return a;
+    }
+    return b;
+}
+
+// True when `x` is a non-zero power of two.
+fn is_power_of_two(x: usize) bool {
+    return x != 0 && (x & (x - 1)) == 0;
+}
+
+// Rounds `value` up to a multiple of `alignment`.
+//
+// Returns false, and leaves `*out` untouched, when `alignment` is not a power
+// of two or when the rounded result would not fit in `usize`. Never traps.
+fn align_up(value: usize, alignment: usize, out: *usize) bool {
+    if (!is_power_of_two(alignment)) {
+        return false;
+    }
+    let slack: usize = alignment - 1;
+    if (value > ~(0 as usize) - slack) {
+        return false;
+    }
+    *out = (value + slack) & ~slack;
+    return true;
+}

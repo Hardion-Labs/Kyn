@@ -28,8 +28,8 @@ Requirements:
 Install:
 
 ```sh
-tar -xzf kyn-0.1.0-alpha.3-linux-x86_64.tar.gz
-cd kyn-0.1.0-alpha.3-linux-x86_64
+tar -xzf kyn-0.1.0-alpha.6-linux-x86_64.tar.gz
+cd kyn-0.1.0-alpha.6-linux-x86_64
 ./install.sh                 # /usr/local as root, otherwise ~/.local
 ./install.sh --prefix /opt/kyn   # custom prefix
 ```
@@ -61,8 +61,8 @@ Requirements:
 Install (PowerShell):
 
 ```powershell
-Expand-Archive kyn-0.1.0-alpha.3-windows-x86_64.zip -DestinationPath .
-cd kyn-0.1.0-alpha.3-windows-x86_64
+Expand-Archive kyn-0.1.0-alpha.6-windows-x86_64.zip -DestinationPath .
+cd kyn-0.1.0-alpha.6-windows-x86_64
 .\install.ps1                    # installs to %LOCALAPPDATA%\Programs\Kyn
 .\install.ps1 -Prefix C:\tools\kyn
 ```

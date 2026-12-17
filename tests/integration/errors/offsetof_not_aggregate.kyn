@@ -1,0 +1,2 @@
+_Static_assert(offsetof(u32, x) == 0, "not a struct");
+fn main() i32 { return 0; }
