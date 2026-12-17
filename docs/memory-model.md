@@ -189,7 +189,12 @@ v0.1 has no threads. The atomic operations with a memory order exist through
 `atomic_fence` (§5.12 of the language reference); every operation carries the
 ordering it was given, and the compare-exchange failure rules are checked at
 compile time. Volatile access exists through
-`*volatile T` pointers (§5.11), which is not a synchronization primitive. Programs that call into platform threading APIs do so through
+`*volatile T` pointers (§5.11), which is not a synchronization primitive. An
+`asm` statement (`language-reference.md` §4.6) is opaque to this model the way
+a volatile access is opaque, plus whatever its clobbers declare: the
+`"memory"` clobber is a **compiler** barrier — no load or store may move
+across the statement — and not a hardware fence; ordering the machine's
+accesses is the template's job. Programs that call into platform threading APIs do so through
 `extern` declarations and are responsible for synchronization. The compiler
 does not reorder source-level loads and stores beyond what LLVM's optimizer is
 allowed to do for the generated IR.

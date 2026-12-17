@@ -1,0 +1,15 @@
+// Multi-output asm at run time: cpuid with all four registers as outputs
+// (the measured shape, design §2.5). The exit code says only that at
+// least one output came back non-zero — every real CPU reports something
+// for leaf 0. run.sh checks the assembled object contains `cpuid`.
+export fn main() i32 {
+    var ax: i32 = 0;
+    var bx: i32 = 0;
+    var cx: i32 = 0;
+    var dx: i32 = 0;
+    asm("cpuid" : "=a"(ax), "=b"(bx), "=c"(cx), "=d"(dx) : "a"(0) : "memory");
+    if ((ax | bx | cx | dx) == 0) {
+        return 1;
+    }
+    return 0;
+}

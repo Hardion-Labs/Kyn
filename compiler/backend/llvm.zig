@@ -13,6 +13,7 @@ const diagnostics = @import("../diagnostics.zig");
 const analyzer = @import("../analyzer.zig");
 const symbol = @import("../symbol.zig");
 const sema_mod = @import("../sema.zig");
+const asm_mod = @import("../asm.zig");
 
 pub const Error = error{OutOfMemory};
 
@@ -1349,7 +1350,109 @@ pub const Lowering = struct {
                 try self.unwindDefersTo(0, true);
                 try self.emitOutcomeExit(transport, self.currentOutcomeType().?);
             },
+            .asm_stmt => |asm_stmt| try self.lowerAsm(asm_stmt),
             .empty => {},
+        }
+    }
+
+    /// One `asm` statement: resolve the output locations, evaluate the
+    /// inputs left to right, read the read-write outputs, run the
+    /// assembly, store the results — the order design §4 specifies. The
+    /// instruction carries everything the emitter needs to print the
+    /// single `call ... asm sideeffect` and its `extractvalue`s.
+    fn lowerAsm(self: *Lowering, asm_stmt: *ast.Stmt.AsmStmt) Error!void {
+        // 1. Output locations, in source order. `sema` has ruled bitfields
+        //    out, so no bitfield store is pending after these calls.
+        var out_ptrs: std.ArrayList(ir.Value) = .empty;
+        defer out_ptrs.deinit(self.allocator);
+        var out_volatile: std.ArrayList(bool) = .empty;
+        defer out_volatile.deinit(self.allocator);
+        for (asm_stmt.outputs) |operand| {
+            const ptr = try self.lowerLvalue(operand.value);
+            try out_ptrs.append(self.allocator, ptr);
+            try out_volatile.append(self.allocator, isVolatileAccess(operand.value));
+        }
+
+        // 2. Inputs, left to right.
+        var arg_values: std.ArrayList(ir.Value) = .empty;
+        defer arg_values.deinit(self.allocator);
+        var arg_types: std.ArrayList(*types.Type) = .empty;
+        defer arg_types.deinit(self.allocator);
+        for (asm_stmt.inputs) |operand| {
+            const value = try self.lowerExpr(operand.value);
+            const ty = operand.value.ty orelse return;
+            try arg_values.append(self.allocator, value);
+            try arg_types.append(self.allocator, ty);
+        }
+
+        // 3. Read-write outputs: read the current value now — it becomes
+        //    the tied argument. A volatile location is read as a volatile
+        //    load, exactly as a compound assignment reads it.
+        for (asm_stmt.outputs, 0..) |operand, i| {
+            if (!asm_mod.isReadWrite(operand.constraint)) continue;
+            const ty = operand.value.ty orelse return;
+            const current = try self.reg(ty);
+            try self.emit(.{ .load = .{
+                .dst = current,
+                .ptr = out_ptrs.items[i],
+                .ty = ty,
+                .is_volatile = out_volatile.items[i],
+            } });
+            try arg_values.append(self.allocator, .{ .reg = current });
+            try arg_types.append(self.allocator, ty);
+        }
+
+        // 4. The instruction: one register per output; the call's own
+        //    struct-typed result only when there is more than one.
+        var dsts: std.ArrayList(u32) = .empty;
+        defer dsts.deinit(self.allocator);
+        var result_tys: std.ArrayList(*types.Type) = .empty;
+        defer result_tys.deinit(self.allocator);
+        for (asm_stmt.outputs) |operand| {
+            const ty = operand.value.ty orelse return;
+            const dst = try self.reg(ty);
+            try dsts.append(self.allocator, dst);
+            try result_tys.append(self.allocator, ty);
+        }
+        var call_dst: ?u32 = null;
+        if (dsts.items.len > 1) {
+            const id = self.module.temp();
+            // The register really holds the struct of results; the type
+            // map is bookkeeping (nothing in production reads it back) and
+            // the emitter prints the struct type from `result_tys`, so the
+            // first result's type stands in here.
+            try self.module.setRegType(id, result_tys.items[0]);
+            call_dst = id;
+        }
+
+        var out_constraints: std.ArrayList([]const u8) = .empty;
+        defer out_constraints.deinit(self.allocator);
+        for (asm_stmt.outputs) |operand| try out_constraints.append(self.allocator, operand.constraint);
+        var in_constraints: std.ArrayList([]const u8) = .empty;
+        defer in_constraints.deinit(self.allocator);
+        for (asm_stmt.inputs) |operand| try in_constraints.append(self.allocator, operand.constraint);
+
+        // `toOwnedSlice` takes the lists' memory and empties them, so the
+        // slices the instruction carries are also what step 5 stores
+        // through.
+        const dst_slice = try dsts.toOwnedSlice(self.allocator);
+        const ty_slice = try result_tys.toOwnedSlice(self.allocator);
+        try self.emit(.{ .asm_call = .{
+            .call_dst = call_dst,
+            .dsts = dst_slice,
+            .result_tys = ty_slice,
+            .template = asm_stmt.template,
+            .out_constraints = try out_constraints.toOwnedSlice(self.allocator),
+            .in_constraints = try in_constraints.toOwnedSlice(self.allocator),
+            .arg_values = try arg_values.toOwnedSlice(self.allocator),
+            .arg_types = try arg_types.toOwnedSlice(self.allocator),
+            .clobbers = asm_stmt.clobbers,
+        } });
+
+        // 5. Store the results, in source order, to the locations resolved
+        //    in step 1 — one store, volatile when the location is.
+        for (asm_stmt.outputs, 0..) |_, i| {
+            try self.emitFieldStore(out_ptrs.items[i], .{ .reg = dst_slice[i] }, ty_slice[i], null, out_volatile.items[i]);
         }
     }
 
@@ -3927,6 +4030,92 @@ pub const Emitter = struct {
                 }
                 try writer.writeAll(")\n");
             },
+            .asm_call => |call_asm| {
+                // The constraint string: outputs, inputs, one tied input
+                // per read-write output (LLVM has no `+` — the tie is the
+                // measured clang encoding, design §2), then clobbers.
+                var constraints: std.Io.Writer.Allocating = .init(self.allocator);
+                defer constraints.deinit();
+                const cw = &constraints.writer;
+                // Comma only between entries: with no outputs the string
+                // starts at the inputs (or the clobbers), and LLVM rejects
+                // a leading comma ("failed to parse constraints").
+                var first = true;
+                for (call_asm.out_constraints) |constraint| {
+                    if (!first) try cw.writeAll(",");
+                    first = false;
+                    try asm_mod.writeOutputConstraint(cw, constraint);
+                }
+                for (call_asm.in_constraints) |constraint| {
+                    if (!first) try cw.writeAll(",");
+                    first = false;
+                    try asm_mod.writeInputConstraint(cw, constraint);
+                }
+                for (call_asm.out_constraints, 0..) |constraint, i| {
+                    if (!asm_mod.isReadWrite(constraint)) continue;
+                    // The tie names the operand it is tied to: outputs are
+                    // operands 0..n-1 in source order, so output `i` is
+                    // operand `i`.
+                    if (!first) try cw.writeAll(",");
+                    first = false;
+                    try cw.print("{d}", .{i});
+                }
+                for (call_asm.clobbers) |name| {
+                    if (!first) try cw.writeAll(",");
+                    first = false;
+                    try cw.writeAll("~{");
+                    try cw.writeAll(name);
+                    try cw.writeByte('}');
+                }
+
+                // The template, converted to LLVM's spelling and escaped
+                // as a string literal.
+                const template = try asm_mod.llvmTemplate(call_asm.template, self.allocator);
+                defer self.allocator.free(template);
+
+                // The call's result type: void, the single result, or the
+                // struct literal of every result.
+                var struct_ty: std.Io.Writer.Allocating = .init(self.allocator);
+                defer struct_ty.deinit();
+                if (call_asm.dsts.len > 1) {
+                    const sw = &struct_ty.writer;
+                    try sw.writeAll("{ ");
+                    for (call_asm.result_tys, 0..) |ty, i| {
+                        if (i > 0) try sw.writeAll(", ");
+                        try sw.writeAll(try self.typeString(ty));
+                    }
+                    try sw.writeAll(" }");
+                }
+
+                if (call_asm.dsts.len == 0) {
+                    try writer.writeAll("  call void asm sideeffect \"");
+                } else if (call_asm.dsts.len == 1) {
+                    try writer.print("  %t{d} = call {s} asm sideeffect \"", .{ call_asm.dsts[0], try self.typeString(call_asm.result_tys[0]) });
+                } else {
+                    try writer.print("  %t{d} = call {s} asm sideeffect \"", .{ call_asm.call_dst.?, struct_ty.written() });
+                }
+                for (template) |byte| try emitEscapedByte(writer, byte);
+                try writer.print("\", \"{s}\"", .{constraints.written()});
+                if (call_asm.arg_values.len == 0) {
+                    try writer.writeAll("()\n");
+                } else {
+                    try writer.writeByte('(');
+                    for (call_asm.arg_values, 0..) |arg, i| {
+                        if (i > 0) try writer.writeAll(", ");
+                        try writer.writeAll(try self.typeString(call_asm.arg_types[i]));
+                        try writer.writeByte(' ');
+                        try self.emitValue(writer, arg, call_asm.arg_types[i]);
+                    }
+                    try writer.writeAll(")\n");
+                }
+                // With more than one output the call produced a struct;
+                // each output's register takes its field out of it.
+                if (call_asm.dsts.len > 1) {
+                    for (call_asm.dsts, 0..) |dst, i| {
+                        try writer.print("  %t{d} = extractvalue {s} %t{d}, {d}\n", .{ dst, struct_ty.written(), call_asm.call_dst.?, i });
+                    }
+                }
+            },
             .slice_field_ptr => |field| {
                 try writer.print("  %t{d} = getelementptr inbounds %kyn.slice, ptr ", .{field.dst});
                 try self.emitValue(writer, field.base, null);
@@ -5430,4 +5619,69 @@ test "noreturn reaches the IR text on definitions and declarations" {
     // ...and so does the extern declaration, which is what makes a call to
     // it end the caller's path.
     try testing.expect(std.mem.indexOf(u8, ll, "declare void @halt() noreturn") != null);
+}
+
+test "asm reaches the IR text in every result shape" {
+    const lexer = @import("../lexer.zig");
+    const parser = @import("../parser.zig");
+    const source = @import("../source.zig");
+    const analyzer_mod = @import("../analyzer.zig");
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const text =
+        \\fn main() i32 {
+        \\    var a: i32 = 0;
+        \\    var b: i32 = 0;
+        \\    var p: *i32 = &a;
+        \\    asm("nop");
+        \\    asm("movl $7, %0" : "=r"(a));
+        \\    asm("cpuid" : "=a"(a), "=b"(b) : "a"(0) : "memory");
+        \\    asm("addl $1, %0" : "+r"(a) :: "cc");
+        \\    asm("movl $99, (%0)" :: "r"(p) : "memory");
+        \\    return a;
+        \\}
+    ;
+    var src = try source.Source.init(a, "test.kyn", text);
+    var reporter = diagnostics.Reporter.init(a, &src);
+    var prims = try types.Primitives.init(a);
+    var lx = lexer.Lexer.init(a, &src, &reporter);
+    const tokens = try lx.tokenize();
+    var p = parser.Parser.init(a, tokens, &reporter);
+    const program = try p.parse();
+    var sema = sema_mod.Sema.init(a, &reporter, &prims);
+    try sema.analyze(program);
+    var analyzer_pass = analyzer_mod.Analyzer.init(a, &reporter);
+    try analyzer_pass.analyze(program);
+    try testing.expect(!reporter.hasErrors());
+
+    var module = ir.Module.init(a);
+    var lowering = Lowering.init(a, &reporter, &module, .all);
+    try lowering.lower(program);
+    try testing.expect(!reporter.hasErrors());
+
+    var output: std.Io.Writer.Allocating = .init(a);
+    var emitter = Emitter.init(a, &module);
+    try emitter.emit(&output.writer);
+    const ll = try output.toOwnedSlice();
+
+    // No outputs: a void call with the sideeffect marker (design §5, §2.1).
+    try testing.expect(std.mem.indexOf(u8, ll, "call void asm sideeffect \"nop\", \"") != null);
+    // One output: the single result is the call's result type, the
+    // template has been converted to LLVM's spelling ($7 → $$7, %0 → $0),
+    // and with no inputs the argument list is empty — the output is the
+    // result, not an argument.
+    try testing.expect(std.mem.indexOf(u8, ll, "= call i32 asm sideeffect \"movl $$7, $0\", \"=r\"()") != null);
+    // Two outputs: the struct-typed call, the register-class spelling, the
+    // input constraint, and the source clobber (design §2.5, §5).
+    try testing.expect(std.mem.indexOf(u8, ll, "= call { i32, i32 } asm sideeffect \"cpuid\", \"={ax},={bx},{ax},~{memory}\"(i32 0)") != null);
+    try testing.expect(std.mem.indexOf(u8, ll, "= extractvalue { i32, i32 } ") != null);
+    // A read-write output arrives as an output plus a tied input, LLVM
+    // having no `+` (design §2, the measured encoding).
+    try testing.expect(std.mem.indexOf(u8, ll, "\"=r,0,~{cc}\"(i32 ") != null);
+    // With no outputs the string starts at the inputs — no leading comma,
+    // which LLVM rejects ("failed to parse constraints").
+    try testing.expect(std.mem.indexOf(u8, ll, "\"r,~{memory}\"(ptr ") != null);
 }

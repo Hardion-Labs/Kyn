@@ -330,6 +330,41 @@ pub const Inst = union(enum) {
     fence: struct {
         ordering: types.MemoryOrder,
     },
+    /// An inline-assembly statement: one `call ... asm sideeffect` in the
+    /// emitted IR, plus one `extractvalue` per result when there is more
+    /// than one output. LLVM has no `+` modifier (measured — `"+r"` is
+    /// rejected as "without outputs"), so a read-write output arrives as an
+    /// output plus a tied input; the emitter builds that encoding from
+    /// `out_constraints` (docs/development/INLINE_ASSEMBLY_DESIGN.md §5).
+    asm_call: struct {
+        /// The call's own result register when there is more than one
+        /// output: the struct-typed value the `extractvalue` instructions
+        /// read. Null for zero or one output (one output *is* the call's
+        /// result).
+        call_dst: ?u32,
+        /// One register per output, in source order — where each output's
+        /// result lands.
+        dsts: []u32,
+        /// The type of each output, in the same order. Together they are
+        /// the call's result: void (none), the scalar (one), or the struct
+        /// literal the emitter prints for more (N).
+        result_tys: []*Type,
+        /// The source template (`%N` references); the emitter converts it
+        /// to LLVM's spelling and escapes it as a string literal.
+        template: []const u8,
+        /// Output constraints exactly as written, source order.
+        out_constraints: []const []const u8,
+        /// Input constraints exactly as written, source order.
+        in_constraints: []const []const u8,
+        /// The call's arguments: each input's value in source order, then
+        /// the current value of each read-write output (its tied input) in
+        /// output order. The emitter walks `out_constraints` for `+` to
+        /// place the ties, so this order is fixed to match.
+        arg_values: []Value,
+        arg_types: []*Type,
+        /// Clobber names as written; the emitter spells `~{name}`.
+        clobbers: []const []const u8,
+    },
     br: struct {
         target: u32,
     },

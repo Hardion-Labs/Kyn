@@ -917,6 +917,44 @@ else
     bad "noreturn reaches the IR on definitions and declarations" "$(cat "$TMP/noreturn-llvm.stderr")"
 fi
 
+# `asm` keeps the memory clobber on the call, and the surrounding store
+# and load stay on their own sides of it: `"memory"` is the compiler
+# barrier of design §4, and the IR the frontend emits must place the
+# statement between the write it may not be reordered past and the read
+# that observes the template's write.
+asm_mem_ll="$TMP/asm_memory.ll"
+if "$KYNC" emit-llvm "$ROOT/tests/integration/cases/asm_memory.kyn" -o "$asm_mem_ll" >/dev/null 2>"$TMP/asm-memory-llvm.stderr" \
+    && grep -q 'asm sideeffect "movl $$99, ($0)", "r,~{memory}"' "$asm_mem_ll"; then
+    asm_store_line=$(grep -n 'store i32 1' "$asm_mem_ll" | head -1 | cut -d: -f1)
+    asm_call_line=$(grep -n 'asm sideeffect' "$asm_mem_ll" | head -1 | cut -d: -f1)
+    asm_load_line=$(grep -n 'load i32' "$asm_mem_ll" | head -1 | cut -d: -f1)
+    if [ -n "$asm_store_line" ] && [ -n "$asm_call_line" ] && [ -n "$asm_load_line" ] \
+        && [ "$asm_store_line" -lt "$asm_call_line" ] && [ "$asm_call_line" -lt "$asm_load_line" ]; then
+        ok "asm memory clobber sits between the surrounding store and load"
+    else
+        bad "asm memory clobber sits between the surrounding store and load" \
+            "store=$asm_store_line call=$asm_call_line load=$asm_load_line in $asm_mem_ll"
+    fi
+else
+    bad "asm memory clobber sits between the surrounding store and load" "$(cat "$TMP/asm-memory-llvm.stderr")"
+fi
+
+# The assembled object contains the distinctive instruction: cpuid, in the
+# style of the machine-code checks below (design §10 step 4).
+if ! command -v objdump >/dev/null 2>&1; then
+    bad "asm cpuid reaches the object" "objdump not found; it is required to check instruction selection"
+elif [ "$(uname -m)" != "x86_64" ]; then
+    bad "asm cpuid reaches the object" "this check runs on an x86_64 host, found $(uname -m)"
+else
+    asm_cpuid_obj="$TMP/asm_cpuid.o"
+    if "$KYNC" emit-obj "$ROOT/tests/integration/cases/asm_cpuid.kyn" -o "$asm_cpuid_obj" --profile release >/dev/null 2>"$TMP/asm-cpuid-obj.stderr" \
+        && objdump -d --no-show-raw-insn "$asm_cpuid_obj" | grep -q "cpuid"; then
+        ok "asm cpuid reaches the object"
+    else
+        bad "asm cpuid reaches the object" "$(cat "$TMP/asm-cpuid-obj.stderr" 2>/dev/null)"
+    fi
+fi
+
 atomic_src="$TMP/atomic_seq_cst.kyn"
 atomic_obj="$TMP/atomic_seq_cst.o"
 printf '%s\n' 'var shared: u32 = 0;' 'fn main() i32 {' '    let p: *u32 = &shared;' '    atomic_store(p, 5, seq_cst);' '    return 0;' '}' >"$atomic_src"

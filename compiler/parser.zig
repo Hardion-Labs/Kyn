@@ -871,6 +871,7 @@ pub const Parser = struct {
                 stmt.* = .{ .span = payload.span, .kind = .{ .raise_stmt = payload } };
                 return stmt;
             },
+            .kw_asm => return try self.parseAsm(),
             .kw_while => return try self.parseWhile(),
             .kw_return => return try self.parseReturn(),
             .kw_break => {
@@ -906,6 +907,155 @@ pub const Parser = struct {
         _ = try self.expect(.semicolon, "after expression");
         const stmt = try self.allocator.create(ast.Stmt);
         stmt.* = .{ .span = expr.span, .kind = .{ .expr = expr } };
+        return stmt;
+    }
+
+    /// `asm("template" [ : outputs [ : inputs [ : clobbers ] ] ]) ;`
+    ///
+    /// The sections are GNU-ordered (design §3): outputs first, then
+    /// inputs, then clobbers. A section may be empty only when a later one
+    /// exists — a trailing colon with nothing after it is rejected, because
+    /// the last section carries the content the colon promises. Every token
+    /// mismatch here is the existing `E0201` ("expected a specific token"),
+    /// so no new parse code is needed.
+    fn parseAsm(self: *Parser) Error!?*ast.Stmt {
+        const start = self.advance().span;
+
+        const fail = struct {
+            fn go(p: *Parser, context: []const u8) Error!void {
+                try p.reporter.err("E0201", p.peek().span, "expected {s}, found {s}", .{
+                    context,
+                    token.describe(p.peek().kind),
+                });
+            }
+        }.go;
+
+        if (!self.check(.l_paren)) {
+            try fail(self, "'(' after 'asm'");
+            self.synchronize(.semicolon);
+            return null;
+        }
+        _ = self.advance();
+
+        if (!self.check(.string_literal)) {
+            try fail(self, "string literal as the asm template");
+            self.synchronize(.semicolon);
+            return null;
+        }
+        const template = try self.decodeString(self.advance());
+
+        var outputs: std.ArrayList(ast.Stmt.AsmOperand) = .empty;
+        var inputs: std.ArrayList(ast.Stmt.AsmOperand) = .empty;
+        var clobbers: std.ArrayList([]const u8) = .empty;
+
+        // One colon-introduced section. An empty section is allowed only
+        // when another colon follows; the parser cannot know that yet, so
+        // it accepts an empty section only in that case: the caller has
+        // just seen a colon and decides what may come next.
+        if (self.match(.colon)) {
+            if (self.check(.string_literal)) {
+                while (true) {
+                    const constraint_tok = self.advance();
+                    const constraint = try self.decodeString(constraint_tok);
+                    if (!self.check(.l_paren)) {
+                        try fail(self, "'(' after an asm constraint");
+                        self.synchronize(.semicolon);
+                        return null;
+                    }
+                    _ = self.advance();
+                    const value = (try self.parseExpr()) orelse try self.errorExpr(self.peek().span);
+                    if (!self.check(.r_paren)) {
+                        try fail(self, "')' after an asm operand");
+                        self.synchronize(.semicolon);
+                        return null;
+                    }
+                    _ = self.advance();
+                    try outputs.append(self.allocator, .{
+                        .constraint = constraint,
+                        .constraint_span = constraint_tok.span,
+                        .value = value,
+                    });
+                    if (!self.match(.comma)) break;
+                }
+            } else if (!self.check(.colon)) {
+                try fail(self, "an asm operand or ':'");
+                self.synchronize(.semicolon);
+                return null;
+            }
+
+            if (self.match(.colon)) {
+                if (self.check(.string_literal)) {
+                    while (true) {
+                        const constraint_tok = self.advance();
+                        const constraint = try self.decodeString(constraint_tok);
+                        if (!self.check(.l_paren)) {
+                            try fail(self, "'(' after an asm constraint");
+                            self.synchronize(.semicolon);
+                            return null;
+                        }
+                        _ = self.advance();
+                        const value = (try self.parseExpr()) orelse try self.errorExpr(self.peek().span);
+                        if (!self.check(.r_paren)) {
+                            try fail(self, "')' after an asm operand");
+                            self.synchronize(.semicolon);
+                            return null;
+                        }
+                        _ = self.advance();
+                        try inputs.append(self.allocator, .{
+                            .constraint = constraint,
+                            .constraint_span = constraint_tok.span,
+                            .value = value,
+                        });
+                        if (!self.match(.comma)) break;
+                    }
+                } else if (!self.check(.colon)) {
+                    try fail(self, "an asm operand or ':'");
+                    self.synchronize(.semicolon);
+                    return null;
+                }
+
+                // The clobber section is last: it must carry content — an
+                // empty section with nothing after it is the error this
+                // rule exists to catch (design §3).
+                if (self.match(.colon)) {
+                    if (!self.check(.string_literal)) {
+                        try fail(self, "an asm clobber after ':'");
+                        self.synchronize(.semicolon);
+                        return null;
+                    }
+                    while (true) {
+                        const clobber_tok = self.advance();
+                        try clobbers.append(self.allocator, try self.decodeString(clobber_tok));
+                        if (!self.match(.comma)) break;
+                        if (!self.check(.string_literal)) {
+                            try fail(self, "an asm clobber after ','");
+                            self.synchronize(.semicolon);
+                            return null;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!self.check(.r_paren)) {
+            try fail(self, "')' after asm operands");
+            self.synchronize(.semicolon);
+            return null;
+        }
+        _ = self.advance();
+        const end = self.peek().span;
+        _ = try self.expect(.semicolon, "after asm statement");
+
+        const payload = try self.allocator.create(ast.Stmt.AsmStmt);
+        payload.* = .{
+            .span = Span.join(start, end),
+            .template = template,
+            .outputs = try outputs.toOwnedSlice(self.allocator),
+            .inputs = try inputs.toOwnedSlice(self.allocator),
+            .clobbers = try clobbers.toOwnedSlice(self.allocator),
+        };
+        const stmt = try self.allocator.create(ast.Stmt);
+        stmt.* = .{ .span = payload.span, .kind = .{ .asm_stmt = payload } };
         return stmt;
     }
 
@@ -2561,4 +2711,79 @@ test "rejects noreturn on something that is not a function" {
     const program = try parseTest(ctx.src.text, &ctx);
     _ = program;
     try testing.expect(ctx.reporter.hasErrors());
+}
+
+test "parse asm statements: every valid section shape" {
+    var ctx: TestContext = undefined;
+    try ctx.init(
+        \\fn f() i32 {
+        \\    var a: i32 = 0;
+        \\    var b: i32 = 0;
+        \\    asm("nop");
+        \\    asm("movl %1, %0" : "=r"(a) : "r"(b) : "memory");
+        \\    asm("x" :: "i"(7));
+        \\    asm("x" ::: "cc");
+        \\    return a + b;
+        \\}
+    );
+    defer ctx.deinit();
+    const program = try parseTest(ctx.src.text, &ctx);
+    try testing.expect(!ctx.reporter.hasErrors());
+    const stmts = program.decls[0].kind.fn_decl.body.?.stmts;
+    try testing.expectEqual(@as(usize, 7), stmts.len);
+    for (stmts[2..6]) |stmt| {
+        try testing.expectEqual(std.meta.Tag(ast.Stmt.Kind).asm_stmt, std.meta.activeTag(stmt.kind));
+    }
+
+    const bare = stmts[2].kind.asm_stmt;
+    try testing.expectEqual(@as(usize, 0), bare.outputs.len);
+    try testing.expectEqual(@as(usize, 0), bare.inputs.len);
+    try testing.expectEqual(@as(usize, 0), bare.clobbers.len);
+    try testing.expectEqualStrings("nop", bare.template);
+
+    const full = stmts[3].kind.asm_stmt;
+    try testing.expectEqual(@as(usize, 1), full.outputs.len);
+    try testing.expectEqualStrings("=r", full.outputs[0].constraint);
+    try testing.expectEqual(std.meta.Tag(ast.Expr.Kind).ident, std.meta.activeTag(full.outputs[0].value.kind));
+    try testing.expectEqual(@as(usize, 1), full.inputs.len);
+    try testing.expectEqualStrings("r", full.inputs[0].constraint);
+    try testing.expectEqual(@as(usize, 1), full.clobbers.len);
+    try testing.expectEqualStrings("memory", full.clobbers[0]);
+    try testing.expectEqualStrings("movl %1, %0", full.template);
+
+    // An empty outputs section, with the input section after it.
+    const no_outputs = stmts[4].kind.asm_stmt;
+    try testing.expectEqual(@as(usize, 0), no_outputs.outputs.len);
+    try testing.expectEqual(@as(usize, 1), no_outputs.inputs.len);
+    try testing.expectEqualStrings("i", no_outputs.inputs[0].constraint);
+    try testing.expectEqual(std.meta.Tag(ast.Expr.Kind).int_lit, std.meta.activeTag(no_outputs.inputs[0].value.kind));
+
+    // Empty outputs and inputs, clobbers only.
+    const clobbers_only = stmts[5].kind.asm_stmt;
+    try testing.expectEqual(@as(usize, 0), clobbers_only.outputs.len);
+    try testing.expectEqual(@as(usize, 0), clobbers_only.inputs.len);
+    try testing.expectEqual(@as(usize, 1), clobbers_only.clobbers.len);
+    try testing.expectEqualStrings("cc", clobbers_only.clobbers[0]);
+}
+
+test "rejects malformed asm statements with the token code" {
+    const bad = [_][]const u8{
+        "fn f() void { asm \"nop\"; }",
+        "fn f() void { asm(\"nop\"; }",
+        "fn f() void { asm(nop); }",
+        "fn f() void { var a: i32 = 0; asm(\"x\" :); }",
+        "fn f() void { var a: i32 = 0; asm(\"x\" : \"=r\"(a),); }",
+        "fn f() void { var a: i32 = 0; asm(\"x\" : \"=r\" a); }",
+        "fn f() void { asm(\"x\" ::); }",
+        "fn f() void { asm(\"nop\") }",
+    };
+    for (bad) |text| {
+        var ctx: TestContext = undefined;
+        try ctx.init(text);
+        defer ctx.deinit();
+        const program = try parseTest(ctx.src.text, &ctx);
+        _ = program;
+        try testing.expect(ctx.reporter.hasErrors());
+        try testing.expectEqualStrings("E0201", ctx.reporter.list.items[0].code);
+    }
 }

@@ -100,6 +100,13 @@ pub const Analyzer = struct {
             .defer_stmt => |defer_stmt| try self.checkBlock(defer_stmt.body),
             .errdefer_stmt => |errdefer_stmt| try self.checkBlock(errdefer_stmt.body),
             .raise_stmt => |raise_stmt| try self.checkExpr(raise_stmt.expr),
+            // The operands are ordinary expressions — an output is written
+            // (and, for `+`, read) by the assembly, so checking them here
+            // can only be conservative in the safe direction.
+            .asm_stmt => |asm_stmt| {
+                for (asm_stmt.outputs) |operand| try self.checkExpr(operand.value);
+                for (asm_stmt.inputs) |operand| try self.checkExpr(operand.value);
+            },
             .match_stmt => |match_stmt| {
                 // The scrutinee is evaluated once; each arm's block is a path of
                 // its own, so what is known after the match is only what holds on
