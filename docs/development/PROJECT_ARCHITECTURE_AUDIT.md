@@ -85,7 +85,7 @@ well-scoped increments.
 
 | Feature | Boundary | Evidence |
 | --- | --- | --- |
-| `*volatile T` | Reads/writes/compound assignment through `*p`, members, elements, bitfields are volatile. Aggregate assignment (`E0498`) and slicing a volatile array (`E0499`) are rejected, not lowered. | `language-reference.md` §5.11; `IMPLEMENTATION_LOG.md` volatile slices |
+| `*volatile T` | Reads/writes/compound assignment through `*p`, members, elements, bitfields are volatile. Aggregate assignment lowers as one volatile store with no read-back; forming a slice from volatile memory is rejected (`E0499`, slicing and cast forms). | `language-reference.md` §5.11; `IMPLEMENTATION_LOG.md` volatile slices |
 | Atomics | `atomic_load`/`atomic_store` with memory orders (`E0523`–`E0527`), up to 64-bit ints and pointers. **Missing:** exchange, compare-exchange, fetch ops, test-and-set, clear, fences; no multi-thread execution test. | `language-reference.md` §5.12; `IMPLEMENTATION_STATUS.md` §4 |
 | Freestanding executables | `x86_64-unknown-none` links and runs on a Linux host. Missing: inline asm, intrinsics, interrupt/naked conventions, `kyn-build` support, QEMU validation. | `abi.md` §8.3; `IMPLEMENTATION_ORDER.md` item 9 |
 | Constant evaluation | Typed evaluator, `const` globals, top-level `_Static_assert`, `offsetof` (incl. promoted). Missing: `_Static_assert` in a block, `sizeof` of an expression, target-derived `usize`. | `constant-expressions.md` §7; `CONSTANT_EVALUATION_ROADMAP.md` |

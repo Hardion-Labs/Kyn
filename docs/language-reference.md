@@ -1169,16 +1169,25 @@ re-read after a store. It is the form for memory-mapped registers.
 The volatility of a member or element follows the location it names: `p->f`,
 `(*p).f`, `(*a)[i]` and a bitfield member are volatile when the pointer they go
 through is. Reads and writes of the bitfield unit that holds the member are
-volatile too.
+volatile too. Taking the address of a volatile location produces a volatile
+pointer — `&(*q)[i]` for a `q: *volatile [N]T` is a `*volatile T` — so the
+qualifier cannot be dropped on the way to a cast.
 
-Two forms are rejected rather than lowered, so that no device access can
-silently become an ordinary one:
+Aggregate assignment through a volatile pointer is lowered: `*p = s` writes the
+complete value with a single `volatile` store of the aggregate, and the target
+is never read back, so the value of the assignment is the value stored. The
+single store carries the whole aggregate, padding bytes included; when each
+write must land on a specific register, assign the members one by one through
+`p->field`, because each of those writes is its own volatile store.
 
-- Assigning an aggregate (a struct, union or array value) through a volatile
-  pointer, `*p = s`, is `E0498`. Assign its scalar fields through `p->field`.
-- Slicing a volatile array, `(*p)[0..n]` or a slice of a `*volatile [N]T`, is
-  `E0499`. A slice does not carry volatility. Access the elements through the
-  pointer instead.
+One form is rejected rather than lowered, because no correct lowering exists
+while slices do not carry qualifiers:
+
+- Forming a slice from volatile memory — the slicing form `(*p)[0..n]`, or the
+  cast forms `q as []T` and `&(*p) as []T` for a `q: *volatile [N]T` — is
+  `E0499`. A slice does not carry volatility, so every access through it would
+  silently become an ordinary one. Access the elements through the pointer
+  instead.
 
 ### 5.12 Atomic loads and stores
 

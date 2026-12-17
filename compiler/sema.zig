@@ -1854,7 +1854,12 @@ pub const Sema = struct {
                     return self.prims.invalid;
                 }
                 const mutable = self.lvalueMutable(unary.operand);
-                const ptr = try types.makePointer(self.allocator, operand_ty, !mutable);
+                // Taking the address of a volatile location keeps the
+                // qualifier: `&(*q)` for `q: *volatile T` is a `*volatile T`,
+                // so the qualifier cannot be dropped on the way to a cast
+                // (language reference §5.11).
+                const keeps_volatile = self.isVolatileLocation(unary.operand);
+                const ptr = try types.makePointerQ(self.allocator, operand_ty, !mutable, keeps_volatile);
                 return ptr;
             },
             .dereference => {
@@ -2082,11 +2087,9 @@ pub const Sema = struct {
         if (!self.lvalueMutable(assign.target)) {
             try self.reporter.err("E0442", assign.target.span, "cannot assign to immutable location", .{});
         }
-        // Aggregate stores are element-wise and not volatile-lowered yet; reject
-        // them rather than let the device access silently become an ordinary one.
-        if (assign.op == .assign and target_ty.isAggregate() and self.isVolatileLocation(assign.target)) {
-            try self.reporter.err("E0498", assign.target.span, "assigning an aggregate through a volatile pointer is not supported yet; assign its scalar fields instead", .{});
-        }
+        // Aggregate stores through a volatile pointer are lowered as a single
+        // volatile store of the complete value in backend lowering (see
+        // language reference §5.11); nothing is rejected here.
         const value_ty = try self.checkExpr(assign.value, target_ty);
 
         if (assign.op == .assign) {
@@ -2680,6 +2683,12 @@ pub const Sema = struct {
             try self.reporter.err("E0447", expr.span, "cannot cast '{s}' to '{s}'", .{
                 self.typeName(source_ty), self.typeName(target_ty),
             });
+        } else if (target_ty.* == .slice and source_ty.* == .pointer and source_ty.pointer.is_volatile) {
+            // A slice does not carry volatility, so no cast may form one from
+            // a pointer to volatile memory — `q as []T` and `&(*q) as []T`
+            // are the cast forms of the same hole as `q[a..b]` (E0499,
+            // language reference §5.11).
+            try self.reporter.err("E0499", cast.operand.span, "cannot form a slice from a pointer to volatile memory; a slice does not carry volatility", .{});
         }
         return target_ty;
     }

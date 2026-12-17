@@ -6,6 +6,53 @@ not run.
 
 ---
 
+## 2026-12-17 — P1 volatile: aggregate assignment lowered, slice-cast hole closed (TD-4)
+
+- **Area:** compiler volatile lowering (P1 increment 3 of the P0/P1 plan).
+- **What changed (code):**
+  - `sema.zig` — the `E0498` rejection of aggregate assignment through a
+    `*volatile T` is deleted: the form is now lowered, not refused.
+    `address_of` keeps the qualifier of a volatile location (`&(*q)[i]` for a
+    `q: *volatile [N]T` is a `*volatile T`, so the qualifier cannot be dropped
+    on the way to a cast), and `checkCast` reports `E0499` for every slice
+    formed from a volatile pointer — the cast forms `q as []T` and
+    `&(*q) as []T` were silently accepted before and are now the same refusal
+    as the slicing form.
+  - `backend/llvm.zig` — `lowerAssign` writes a volatile aggregate with one
+    `store volatile` of the complete value: the initializer form materializes
+    its value once (stack temp, field-wise, ordinary stores) and the copy form
+    reuses the loaded value; in both cases the target is never read back, so
+    the value of the assignment is the value stored. The non-volatile path is
+    unchanged (field-wise into the destination, then the usual read-back).
+- **Semantics recorded (language reference §5.11):** aggregate assignment
+  through a volatile pointer is one volatile store of the complete value,
+  padding bytes included; member-by-member assignment remains the form for
+  landing each write on a specific register. Slice formation from volatile
+  memory stays rejected by design — a slice does not carry `volatile`, and
+  adding the qualifier to slices would be a type-system feature, not a
+  lowering gap.
+- **Tests:** positive case `tests/integration/cases/volatile_aggregate_assign.kyn`
+  (copy, initializer and value forms; exit 22); `run.sh` IR check asserting a
+  `store volatile %struct` with no `load volatile` in the module; `zig build
+  test` IR test asserting exactly two volatile stores and zero volatile
+  loads; `tests/integration/errors/volatile_slice.kyn` extended to all three
+  refused forms (slicing, `q as []T`, `&(*q) as []T`). The former
+  `errors/volatile_aggregate_assign` fixture became the positive case — the
+  construct it guarded now compiles by design.
+- **Diagnostics:** `E0498` retired (removed from sources and
+  `docs/diagnostics.md`); `E0499` keeps one meaning, now covering the slicing
+  and cast forms. `check_diagnostic_docs.py`: 181 codes.
+- **Gates (local, Zig 0.17.0):** `zig fmt --check build.zig compiler
+  build-system tools` ok; `zig build` ok; `zig build test` ok;
+  `check_docs_links.py` 36 files ok; `check_diagnostic_docs.py` 181 codes
+  ok; `kync check` over every fixture: all positive cases ok, all negative
+  cases fail with their recorded code. Integration (`run.sh`, needs clang)
+  is CI-only and not claimed locally.
+- **Not done:** slices carrying `volatile` (by design, see §5.11); per-field
+  granularity for a single aggregate store (use member assignment); any
+  change to compound assignment, which was already a volatile
+  read-modify-write.
+
 ## 2026-12-17 — P0 layout centralization: one frontend layout model (TD-1, TD-2)
 
 - **Area:** compiler layout architecture (P0 increment 1 of the P0/P1 plan).
@@ -53,9 +100,11 @@ not run.
     as `i64 1`, `i64 10`, `i64 2`; zero `getelementptr` in the module.
   - `check_docs_links.py`, `check_diagnostic_docs.py` — pass (182 codes).
 - **Not executed here:** `zig build integration` (needs clang, absent in
-  this sandbox) and `check_versions.py` (needs built binaries on PATH — the
-  suite runs in CI). The ABI differential fixture is therefore validated by
-  CI, not locally.
+  this sandbox) and `check_versions.py` (needs built binaries on PATH).
+  Both ran in CI on PR #115: **Build and test passed, 2m9s** — fmt, build,
+  unit tests, the full integration suite (Debug and ReleaseSafe, including
+  the new `abi/layout_bitfield_offset` clang differential) and the
+  ReleaseSafe toolchain build. Merged to `review` as `45440ec`.
 - **Not changed:** no language surface change; every existing fixture keeps
   its expected values (they were already the frontend's numbers).
 

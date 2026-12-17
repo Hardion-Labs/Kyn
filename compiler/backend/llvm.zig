@@ -1888,18 +1888,21 @@ pub const Lowering = struct {
         const volatile_target = isVolatileAccess(assign.target);
 
         if (assign.op == .assign) {
-            var stored: ir.Value = .none;
-            if (target_ty.isAggregate() and isAggregateInitializer(assign.value)) {
+            if (target_ty.isAggregate() and isAggregateInitializer(assign.value) and !volatile_target) {
+                // A non-volatile aggregate is written field by field straight
+                // into its destination. A volatile aggregate takes the store
+                // path below instead: its value is materialized once and
+                // written with a single volatile store of the complete value,
+                // and the target is never read back (language reference §5.11).
                 try self.lowerAggregateInto(ptr, target_ty, assign.value);
             } else {
                 const value = try self.lowerExpr(assign.value);
                 try self.emitFieldStore(ptr, value, target_ty, bitfield, volatile_target);
-                stored = value;
+                // The store is the whole access to a volatile location: reading
+                // it back would be a second, observable device access. The
+                // assignment's value is the value that was stored.
+                if (volatile_target) return value;
             }
-            // The store is the whole access to a volatile location: reading it back
-            // would be a second, observable device access. The assignment's value is
-            // the value that was stored.
-            if (volatile_target and !target_ty.isAggregate()) return stored;
             const dst = try self.reg(target_ty);
             try self.emit(.{ .load = .{ .dst = dst, .ptr = ptr, .ty = target_ty } });
             return .{ .reg = dst };
@@ -4976,6 +4979,68 @@ test "sizeof, alignof and offsetof lower to frontend constants, not LLVM queries
     // Nothing in this module takes an address: no layout question was left
     // for LLVM to answer.
     try testing.expect(std.mem.indexOf(u8, ll, "getelementptr") == null);
+}
+
+test "an aggregate store through a volatile pointer is volatile with no read-back" {
+    const lexer = @import("../lexer.zig");
+    const parser = @import("../parser.zig");
+    const source = @import("../source.zig");
+    const analyzer_mod = @import("../analyzer.zig");
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Both the copy form and the initializer form must reach LLVM as one
+    // volatile store of the complete value, and the target must never be read
+    // back: a load of the device after the store would be a second,
+    // observable access (docs/language-reference.md §5.11).
+    const text =
+        \\struct Regs { ctrl: u32, data: u32 }
+        \\fn main() i32 {
+        \\    var r: Regs = Regs { ctrl: 1, data: 2 };
+        \\    let p: *volatile Regs = &r as *volatile Regs;
+        \\    var s: Regs = Regs { ctrl: 5, data: 6 };
+        \\    *p = s;
+        \\    let again = *p = Regs { ctrl: 7, data: 8 };
+        \\    return (r.ctrl + r.data + again.ctrl) as i32;
+        \\}
+    ;
+    var src = try source.Source.init(a, "test.kyn", text);
+    var reporter = diagnostics.Reporter.init(a, &src);
+    var prims = try types.Primitives.init(a);
+    var lx = lexer.Lexer.init(a, &src, &reporter);
+    const tokens = try lx.tokenize();
+    var p = parser.Parser.init(a, tokens, &reporter);
+    const program = try p.parse();
+    var sema = sema_mod.Sema.init(a, &reporter, &prims);
+    try sema.analyze(program);
+    var analyzer_pass = analyzer_mod.Analyzer.init(a, &reporter);
+    try analyzer_pass.analyze(program);
+    try testing.expect(!reporter.hasErrors());
+
+    var module = ir.Module.init(a);
+    var lowering = Lowering.init(a, &reporter, &module, .all);
+    try lowering.lower(program);
+    try testing.expect(!reporter.hasErrors());
+
+    var output: std.Io.Writer.Allocating = .init(a);
+    var emitter = Emitter.init(a, &module);
+    try emitter.emit(&output.writer);
+    const ll = try output.toOwnedSlice();
+
+    // Exactly two volatile stores: the copy and the initializer.
+    const needle = "store volatile %struct";
+    var hits: usize = 0;
+    var rest = ll;
+    while (std.mem.indexOf(u8, rest, needle)) |idx| {
+        hits += 1;
+        rest = rest[idx + needle.len ..];
+    }
+    try testing.expectEqual(@as(usize, 2), hits);
+    // No volatile load exists anywhere: nothing reads the device back, and
+    // the assignment's value comes from the value that was stored.
+    try testing.expect(std.mem.indexOf(u8, ll, "load volatile") == null);
 }
 
 test "the division trap is lowered for i128 without overflowing the compiler" {

@@ -10,9 +10,15 @@ to more than one area. Correctness and diagnostics outrank features.
    closed): `pathByteOffset` reads the `Placed` records; `sizeof`/`alignof`/
    `offsetof` lower to frontend constants and the IR layout-query
    instructions are gone. Unit tests + `abi/layout_bitfield_offset` clang
-   differential + static assertions; see `IMPLEMENTATION_LOG.md`. Next in
-   queue: **Increment 2 — P0 target consistency** (TD-3, needs a validatable
-   32-bit target), then **Increment 3 — P1 volatile** (TD-4).
+   differential + static assertions; see `IMPLEMENTATION_LOG.md`.
+   **Increment 2 — P0 target consistency** (TD-3) was not run: it needs a
+   validatable 32-bit target and none exists here, so it stays queued behind
+   a target rather than claimed. **Increment 3 — P1 volatile** (TD-4) is
+   done (2026-12-17): aggregate assignment through a `*volatile T` lowers as
+   one volatile store of the complete value with no read-back, and every
+   slice formed from a volatile pointer is refused with `E0499` (slicing and
+   cast forms); see `IMPLEMENTATION_LOG.md`. Next in queue:
+   **Increment 4 — P1 atomics** (TD-5).
 1. **Validated error handling — landed and merged** (PRs #77, #78 → `review`).
    `throws`/`raise`/`try`/`catch`/`errdefer`, with the transport-identity and
    handler-typing fixes from §66.
