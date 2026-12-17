@@ -211,31 +211,85 @@ pub const Parser = struct {
         }
     }
 
-    /// `atomic_load(p, order)` and `atomic_store(p, v, order)` are builtins, like
-    /// `va_arg()`: the order is a bare name in the last argument and is read here,
-    /// so no word is reserved. A function cannot take either name, because a call to
-    /// it would be read as the builtin.
+    /// `atomic_load(p, order)` and the other atomic builtins are recognized
+    /// here, like `va_arg()`: the order (or, for a compare-exchange, the two
+    /// orders) is a bare name read by this rule, so no word is reserved. A
+    /// function cannot take a builtin's name, because a call to it would be
+    /// read as the builtin.
     fn atomicAccess(self: *Parser, callee: *ast.Expr, args: []*ast.Expr) !?ast.Expr.Kind {
         if (callee.kind != .ident) return null;
         const name = callee.kind.ident.name;
-        const is_load = std.mem.eql(u8, name, "atomic_load");
-        const is_store = std.mem.eql(u8, name, "atomic_store");
-        if (!is_load and !is_store) return null;
-        const want: usize = if (is_load) 2 else 3;
+        const Op = enum { load, store, exchange, compare_exchange, fetch, fence };
+        const op: Op = if (std.mem.eql(u8, name, "atomic_load"))
+            .load
+        else if (std.mem.eql(u8, name, "atomic_store"))
+            .store
+        else if (std.mem.eql(u8, name, "atomic_exchange"))
+            .exchange
+        else if (std.mem.eql(u8, name, "atomic_compare_exchange"))
+            .compare_exchange
+        else if (std.mem.eql(u8, name, "atomic_fetch_add") or
+            std.mem.eql(u8, name, "atomic_fetch_sub") or
+            std.mem.eql(u8, name, "atomic_fetch_and") or
+            std.mem.eql(u8, name, "atomic_fetch_or") or
+            std.mem.eql(u8, name, "atomic_fetch_xor"))
+            .fetch
+        else if (std.mem.eql(u8, name, "atomic_fence"))
+            .fence
+        else
+            return null;
+        const want: usize = switch (op) {
+            .load => 2,
+            .store, .exchange, .fetch => 3,
+            .compare_exchange => 5,
+            .fence => 1,
+        };
         if (args.len != want) {
             try self.reporter.err("E0524", callee.span, "'{s}' takes {d} arguments", .{ name, want });
             return null;
         }
-        const order_expr = args[want - 1];
-        const order: types.MemoryOrder = blk: {
-            if (order_expr.kind != .ident) break :blk null;
-            break :blk types.MemoryOrder.fromName(order_expr.kind.ident.name);
-        } orelse {
-            try self.reporter.err("E0523", order_expr.span, "unknown memory order; expected relaxed, acquire, release, acq_rel or seq_cst", .{});
+        // An order argument must be a bare identifier. Anything else is read
+        // as an unknown order, the same diagnostic as a misspelled name.
+        const orderAt = struct {
+            fn parse(e: *ast.Expr) ?types.MemoryOrder {
+                if (e.kind != .ident) return null;
+                return types.MemoryOrder.fromName(e.kind.ident.name);
+            }
+        }.parse;
+        if (op == .compare_exchange) {
+            const success = orderAt(args[3]) orelse {
+                try self.reporter.err("E0523", args[3].span, "unknown memory order; expected relaxed, acquire, release, acq_rel or seq_cst", .{});
+                return null;
+            };
+            const failure = orderAt(args[4]) orelse {
+                try self.reporter.err("E0523", args[4].span, "unknown memory order; expected relaxed, acquire, release, acq_rel or seq_cst", .{});
+                return null;
+            };
+            return .{ .atomic_compare_exchange = .{ .ptr = args[0], .expected = args[1], .desired = args[2], .success = success, .failure = failure } };
+        }
+        const order_index: usize = if (op == .fence) 0 else want - 1;
+        const order = orderAt(args[order_index]) orelse {
+            try self.reporter.err("E0523", args[order_index].span, "unknown memory order; expected relaxed, acquire, release, acq_rel or seq_cst", .{});
             return null;
         };
-        if (is_load) return .{ .atomic_load = .{ .ptr = args[0], .order = order } };
-        return .{ .atomic_store = .{ .ptr = args[0], .value = args[1], .order = order } };
+        return switch (op) {
+            .load => .{ .atomic_load = .{ .ptr = args[0], .order = order } },
+            .store => .{ .atomic_store = .{ .ptr = args[0], .value = args[1], .order = order } },
+            .exchange => .{ .atomic_exchange = .{ .ptr = args[0], .value = args[1], .order = order } },
+            .fetch => .{ .atomic_fetch = .{ .op = atomicFetchOp(name), .ptr = args[0], .value = args[1], .order = order } },
+            .fence => .{ .atomic_fence = .{ .order = order } },
+            .compare_exchange => unreachable,
+        };
+    }
+
+    /// The read-modify-write an `atomic_fetch_*` name selects. The name was
+    /// matched by `atomicAccess`, so only its suffix decides.
+    fn atomicFetchOp(name: []const u8) types.AtomicRmwOp {
+        if (std.mem.endsWith(u8, name, "_add")) return .add;
+        if (std.mem.endsWith(u8, name, "_sub")) return .sub;
+        if (std.mem.endsWith(u8, name, "_and")) return .bit_and;
+        if (std.mem.endsWith(u8, name, "_or")) return .bit_or;
+        return .bit_xor;
     }
 
     fn parseFn(self: *Parser, is_extern: bool, is_export: bool) !?*ast.Decl {
@@ -246,8 +300,17 @@ pub const Parser = struct {
             return null;
         }
         const name_tok = self.advance();
-        if (std.mem.eql(u8, name_tok.lexeme, "atomic_load") or std.mem.eql(u8, name_tok.lexeme, "atomic_store")) {
-            try self.reporter.err("E0525", name_tok.span, "'{s}' is a builtin and cannot be declared as a function", .{name_tok.lexeme});
+        const atomic_builtins = [_][]const u8{
+            "atomic_load",             "atomic_store",     "atomic_exchange",
+            "atomic_compare_exchange", "atomic_fetch_add", "atomic_fetch_sub",
+            "atomic_fetch_and",        "atomic_fetch_or",  "atomic_fetch_xor",
+            "atomic_fence",
+        };
+        for (atomic_builtins) |builtin| {
+            if (std.mem.eql(u8, name_tok.lexeme, builtin)) {
+                try self.reporter.err("E0525", name_tok.span, "'{s}' is a builtin and cannot be declared as a function", .{name_tok.lexeme});
+                break;
+            }
         }
 
         var params: std.ArrayList(ast.Param) = .empty;
@@ -1921,6 +1984,63 @@ test "an atomic builtin takes exactly its operands: E0524" {
 test "a function cannot be declared with a builtin atomic name: E0525" {
     var ctx: TestContext = undefined;
     try ctx.init("fn atomic_store() i32 { return 0; }");
+    defer ctx.deinit();
+    _ = try parseTest(ctx.src.text, &ctx);
+    try testing.expectEqualStrings("E0525", ctx.reporter.list.items[0].code);
+}
+
+test "the atomic read-modify-write and fence builtins parse with their orders" {
+    var ctx: TestContext = undefined;
+    try ctx.init(
+        \\fn main() i32 {
+        \\    var x: u32 = 0;
+        \\    let p: *u32 = &x;
+        \\    let old: u32 = atomic_exchange(p, 7, acq_rel);
+        \\    let sum: u32 = atomic_fetch_add(p, 1, relaxed);
+        \\    let masked: u32 = atomic_fetch_and(p, 3, release);
+        \\    var expected: u32 = 8;
+        \\    let ok: bool = atomic_compare_exchange(p, &expected, 9, seq_cst, acquire);
+        \\    atomic_fence(seq_cst);
+        \\    return (old + sum + masked + (ok as u32)) as i32;
+        \\}
+    );
+    defer ctx.deinit();
+    _ = try parseTest(ctx.src.text, &ctx);
+    try testing.expect(!ctx.reporter.hasErrors());
+}
+
+test "a compare-exchange reads both of its orders: E0523" {
+    var ctx: TestContext = undefined;
+    try ctx.init(
+        \\fn main() i32 {
+        \\    var x: u32 = 0;
+        \\    var expected: u32 = 0;
+        \\    let ok: bool = atomic_compare_exchange(&x, &expected, 1, seq_cst, sequential);
+        \\    return ok as i32;
+        \\}
+    );
+    defer ctx.deinit();
+    _ = try parseTest(ctx.src.text, &ctx);
+    try testing.expectEqualStrings("E0523", ctx.reporter.list.items[0].code);
+}
+
+test "each atomic read-modify-write takes exactly its operands: E0524" {
+    var ctx: TestContext = undefined;
+    try ctx.init(
+        \\fn main() i32 {
+        \\    var x: u32 = 0;
+        \\    let old: u32 = atomic_exchange(&x, 7);
+        \\    return old as i32;
+        \\}
+    );
+    defer ctx.deinit();
+    _ = try parseTest(ctx.src.text, &ctx);
+    try testing.expectEqualStrings("E0524", ctx.reporter.list.items[0].code);
+}
+
+test "a function cannot be declared with a read-modify-write builtin name: E0525" {
+    var ctx: TestContext = undefined;
+    try ctx.init("fn atomic_fetch_add() i32 { return 0; }");
     defer ctx.deinit();
     _ = try parseTest(ctx.src.text, &ctx);
     try testing.expectEqualStrings("E0525", ctx.reporter.list.items[0].code);

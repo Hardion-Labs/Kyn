@@ -294,6 +294,42 @@ pub const Inst = union(enum) {
         /// Set for an atomic store; null is a plain access.
         ordering: ?types.MemoryOrder = null,
     },
+    /// An atomic read-modify-write: `atomicrmw` in LLVM, with the result the
+    /// value that was in memory before the operation.
+    atomic_rmw: struct {
+        dst: u32,
+        op: types.AtomicRmwOp,
+        ptr: Value,
+        value: Value,
+        ty: *Type,
+        /// Every ordering is legal for a read-modify-write: it reads and
+        /// writes.
+        ordering: types.MemoryOrder,
+        /// A read-modify-write through `*volatile T`: both properties are
+        /// kept, like `load.is_volatile` for an atomic load.
+        is_volatile: bool = false,
+    },
+    /// An atomic compare-exchange: `cmpxchg` in LLVM. `dst` receives the value
+    /// that was in memory, `ok` whether it matched the comparison value.
+    cmpxchg: struct {
+        dst: u32,
+        ok: u32,
+        ptr: Value,
+        /// The comparison value, loaded from the expected pointer by the
+        /// lowering; the observed value is written back to that pointer after
+        /// the instruction.
+        cmp: Value,
+        desired: Value,
+        ty: *Type,
+        success: types.MemoryOrder,
+        failure: types.MemoryOrder,
+        is_volatile: bool = false,
+    },
+    /// An atomic thread fence. A relaxed fence emits no instruction — it
+    /// orders nothing, and emitting a stronger one would invent an ordering.
+    fence: struct {
+        ordering: types.MemoryOrder,
+    },
     br: struct {
         target: u32,
     },
