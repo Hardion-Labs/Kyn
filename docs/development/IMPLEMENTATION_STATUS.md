@@ -1,7 +1,13 @@
 # Implementation status
 
 Reconciled against the source tree, the test suites and `git log` on
-2026-12-11 (branch `arena/0376a18d-kyn`, base `e6a5787`).
+2026-12-11 (branch `arena/0376a18d-kyn`, base `e6a5787`). Audited again on
+2026-12-17 (branch `arena/332f8dda-kyn`, base `c900d2c`) — see
+[PROJECT_ARCHITECTURE_AUDIT.md](PROJECT_ARCHITECTURE_AUDIT.md); no status
+below changed, and the doc gates were re-run (36 files link-checked, 181
+diagnostic codes covered). The unit/integration counts in §5 are the last
+recorded execution (2026-12-11); they were not re-run in the audit
+environment, which has no Zig toolchain.
 
 Legend: `[DONE]` implemented and validated · `[PARTIAL]` incomplete ·
 `[MISSING]` absent · `[BLOCKED]` depends on something absent ·
@@ -33,8 +39,8 @@ wins; reconcile immediately. The long-form engineering record stays in
 | Target matrix (LP64 little-endian only; ILP32, big-endian and wasm refused with the reason) | `[DONE]` | §75; `target.zig` (`matrix`, `matrixLookup`); `abi.md` §8.1; 3 unit tests + 4 integration checks |
 | Fallible signatures at a C boundary | `[DONE]` | §74; `design-errors.md` §9, `abi.md` §12; `errors_cabi_fallible*` interop fixtures; only `main` rejected by `E0513` |
 | Constant evaluation (typed, no LLVM): literals, unary, binary, shifts, casts, short-circuit, one evaluator for every consumer | `[DONE]` | `compiler/consteval.zig`; `Sema.evalConstInt` removed; overflow, division, shift and cast rules in `docs/constant-expressions.md`; `E0503`–`E0505` from the checker and the analyzer alike |
-| `sizeof(T)`, `alignof(T)` | `[DONE]` for types | LLVM constant expressions (`llvm.zig`), `sizeof_*` checks; `E0528`; no expression form |
-| `offsetof(T, member)` (direct and promoted members) | `[DONE]` | byte offset from the layout walk (`Placed.byte_offset`); promoted members by the language's name rule, constant from the path sum; LLVM slot for direct members; Clang comparison in `docs/constant-expressions.md` §4 (x86_64 Linux); `E0535`–`E0538` |
+| `sizeof(T)`, `alignof(T)` | `[DONE]` for types | lowered to integer constants from the frontend layout model (`aggregateLayoutGuess` in `backend/llvm.zig`; dual LLVM-evaluator removed 2026-12-17, TD-2), `sizeof_*` checks; `E0528` (`E0608` internal backstop); no expression form |
+| `offsetof(T, member)` (direct and promoted members) | `[DONE]` | byte offset from the layout walk (`Placed.byte_offset`), promoted members summed from the records at each level (`pathByteOffset`, TD-1 closed 2026-12-17 — a second cursor walk disagreed over shared bitfield units); constant in every position; clang differential `abi/layout_bitfield_offset`; `E0535`–`E0538` |
 | `_Static_assert(cond, "msg");` (top level) | `[DONE]` | evaluated in sema, no IR; `E0531`–`E0534`; `layout_offsetof_static_assert` |
 | `const` globals in constant expressions (on-demand, cached, cycles as `E0540`) | `[DONE]` | `errors/const_cycle_*`, `errors/const_dep_*`, `cases/const_chain_cross`, `cases/const_cross_module` |
 | `_Static_assert` in a block | `[MISSING]` | not parsed |
@@ -78,7 +84,7 @@ wins; reconcile immediately. The long-form engineering record stays in
 | Device definitions, memory maps, linker-script generator | `[MISSING]` |
 | Freestanding x86_64 executables | `[PARTIAL]` — `kync build --target x86_64-unknown-none` links a `_start` with `-nostdlib -static` and runs it on a Linux host (§79); `--entry`, `--link-script`. No inline asm, intrinsics, volatile/atomics, interrupt ABI, `kyn-build` support, QEMU run |
 | Atomic `load`/`store` with memory orders (`atomic_load`, `atomic_store`) | `[PARTIAL]` — integers up to 64 bits and pointers; orders checked per operation (`E0523`–`E0527`); LLVM `load atomic`/`store atomic`; x86_64 `seq_cst` store checked as `xchg`. Not implemented: exchange, compare-exchange, fetch operations, test-and-set, clear, fences; no multi-thread run (language reference §5.12) |
-| `*volatile T` pointers: reads, writes and compound assignment through `*p` | `[PARTIAL]` — qualifier in the type (`E0497` for repeats), volatile `load`/`store` in LLVM IR, `volatile_pointer` case and IR check in `run.sh`; member, element and bitfield access through a volatile pointer are volatile; aggregate assignment (`E0498`) and slicing a volatile array (`E0499`) are rejected until lowered (language reference §5.11) |
+| `*volatile T` pointers: reads, writes and compound assignment through `*p` | `[IMPLEMENTED]` — qualifier in the type (`E0497` for repeats), volatile `load`/`store` in LLVM IR, `volatile_pointer` case and IR check in `run.sh`; member, element and bitfield access through a volatile pointer are volatile; aggregate assignment lowers as one volatile store of the complete value with no read-back (`volatile_aggregate_assign` case, `run.sh` IR check and a `zig build test` IR test); forming a slice from volatile memory stays rejected (`E0499`, slicing and cast forms) (language reference §5.11) |
 | RTOS integration | `[BLOCKED]` — needs bare-metal first |
 | Debugging integration for embedded | `[MISSING]` |
 
@@ -95,7 +101,7 @@ silently claim one. The only machine-code target exercised today is
 | `zig build test` | 224/224 (174 compiler + 50 tool tests) |
 | `bash tests/integration/run.sh --no-build` | 371/0 (Debug and ReleaseSafe) |
 | Diagnostic-documentation check | 163 codes |
-| Documentation-link check | 30 Markdown files |
+| Documentation-link check | 36 Markdown files |
 | Version metadata | `0.1.0-alpha.6` consistent |
 | Robustness corpus | 902 inputs, deterministic |
 | Cross-compilation | object generation verified for supported targets by `e_machine`/class; ILP32, big-endian, wasm and unlisted triples are refused; no emulator, so cross objects are inspected, not executed |

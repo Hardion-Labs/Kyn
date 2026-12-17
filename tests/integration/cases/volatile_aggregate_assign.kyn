@@ -1,0 +1,19 @@
+// An aggregate store through a volatile pointer is lowered as a single
+// volatile store of the complete value: the copy and the initializer below
+// are each one observable access to `r`, and nothing reads the target back
+// afterwards. The value of the assignment expression is the value that was
+// stored (language reference §5.11).
+//
+// Expected exit is 22: the copy leaves ctrl 5, data 6; the initializer store
+// replaces it with ctrl 7, data 8; `again` is that stored value, and
+// 7 + 8 + 7 = 22.
+struct Regs { ctrl: u32, data: u32 }
+
+fn main() i32 {
+    var r: Regs = Regs { ctrl: 1, data: 2 };
+    let p: *volatile Regs = &r as *volatile Regs;
+    var s: Regs = Regs { ctrl: 5, data: 6 };
+    *p = s;
+    let again = *p = Regs { ctrl: 7, data: 8 };
+    return (r.ctrl + r.data + again.ctrl) as i32;
+}

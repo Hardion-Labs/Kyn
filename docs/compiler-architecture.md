@@ -149,6 +149,42 @@ Types are allocated in the arena and compared structurally, except structs and
 enums which are nominal. `Sema` also exposes constant evaluation used by enum
 values, array lengths and initializer checks.
 
+### The layout model
+
+One frontend module owns layout — deliberately **not** a separate file: the
+layout walk, its queries and their consumers already live together in
+`sema.zig`, and splitting them would create an import cycle for no gain
+(`backend/llvm.zig` imports `sema.zig` for exactly these entry points).
+
+- **`placeFields`** is the single layout walk. For each aggregate it
+  computes, in one pass: every member's byte offset (`Placed.byte_offset`),
+  bit offset inside its storage unit (`Placed.bit_offset`), storage type,
+  the emitted LLVM members (explicit padding, bitfield units), the
+  aggregate's size and alignment (`StructInfo.layout`), and the padding
+  needed for `align(N)`. Packed, union, bitfield, anonymous-member and
+  explicit-alignment rules are decided here and nowhere else.
+- **`aggregateLayoutGuess`** gives size/alignment for any type the model
+  sizes: primitives (pointer = 8 bytes on today's LP64 matrix), arrays
+  (stride = element size × length), slices, function values, enums and
+  completed structs.
+- **`pathByteOffset`** sums the `Placed` records along a promoted member's
+  path. It reads the walk's output; it never re-derives the rule (TD-1).
+- **`layoutOfType`** feeds the constant evaluator, so `sizeof`/`alignof`
+  fold to the same numbers in `_Static_assert`.
+
+Consumers: the checker (`sizeof`/`alignof`/`offsetof`, array lengths, enum
+values), the analyzer (via the same evaluator), the ABI classifier
+(`aggregateBoundaryClass`, `aggregateDataEnd`) and the backend
+(`lowerLayoutQuery`/`lowerOffsetQuery` return integer constants from this
+model — the IR has no layout query instruction, TD-2). LLVM *renders* the
+layout: emitted struct types carry explicit padding so LLVM's own layout of
+the emitted type agrees with the model by construction, and differential
+tests (unit IR assertions, `_Static_assert` fixtures, the
+`abi/layout_bitfield_offset` clang comparison) keep the two honest.
+Target-specific facts (pointer width, endianness) come from
+`target.zig`'s matrix; the model's fixed 64-bit assumptions are valid
+exactly because that matrix refuses every non-LP64 target (TD-3).
+
 ## 7. Static analyzer
 
 `analyzer.Analyzer` walks the typed AST with a per-function initialization

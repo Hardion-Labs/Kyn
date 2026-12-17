@@ -1,8 +1,165 @@
 # Implementation log
 
-One entry per completed increment. Newest last. Each entry records what was
+One entry per completed increment. Newest first. Each entry records what was
 done, what was actually executed, and where it landed — never a claim that was
 not run.
+
+---
+
+## 2026-12-17 — P1 volatile: aggregate assignment lowered, slice-cast hole closed (TD-4)
+
+- **Area:** compiler volatile lowering (P1 increment 3 of the P0/P1 plan).
+- **What changed (code):**
+  - `sema.zig` — the `E0498` rejection of aggregate assignment through a
+    `*volatile T` is deleted: the form is now lowered, not refused.
+    `address_of` keeps the qualifier of a volatile location (`&(*q)[i]` for a
+    `q: *volatile [N]T` is a `*volatile T`, so the qualifier cannot be dropped
+    on the way to a cast), and `checkCast` reports `E0499` for every slice
+    formed from a volatile pointer — the cast forms `q as []T` and
+    `&(*q) as []T` were silently accepted before and are now the same refusal
+    as the slicing form.
+  - `backend/llvm.zig` — `lowerAssign` writes a volatile aggregate with one
+    `store volatile` of the complete value: the initializer form materializes
+    its value once (stack temp, field-wise, ordinary stores) and the copy form
+    reuses the loaded value; in both cases the target is never read back, so
+    the value of the assignment is the value stored. The non-volatile path is
+    unchanged (field-wise into the destination, then the usual read-back).
+- **Semantics recorded (language reference §5.11):** aggregate assignment
+  through a volatile pointer is one volatile store of the complete value,
+  padding bytes included; member-by-member assignment remains the form for
+  landing each write on a specific register. Slice formation from volatile
+  memory stays rejected by design — a slice does not carry `volatile`, and
+  adding the qualifier to slices would be a type-system feature, not a
+  lowering gap.
+- **Tests:** positive case `tests/integration/cases/volatile_aggregate_assign.kyn`
+  (copy, initializer and value forms; exit 22); `run.sh` IR check asserting a
+  `store volatile %struct` with no `load volatile` in the module; `zig build
+  test` IR test asserting exactly two volatile stores and zero volatile
+  loads; `tests/integration/errors/volatile_slice.kyn` extended to all three
+  refused forms (slicing, `q as []T`, `&(*q) as []T`). The former
+  `errors/volatile_aggregate_assign` fixture became the positive case — the
+  construct it guarded now compiles by design.
+- **Diagnostics:** `E0498` retired (removed from sources and
+  `docs/diagnostics.md`); `E0499` keeps one meaning, now covering the slicing
+  and cast forms. `check_diagnostic_docs.py`: 181 codes.
+- **Gates (local, Zig 0.17.0):** `zig fmt --check build.zig compiler
+  build-system tools` ok; `zig build` ok; `zig build test` ok;
+  `check_docs_links.py` 36 files ok; `check_diagnostic_docs.py` 181 codes
+  ok; `kync check` over every fixture: all positive cases ok, all negative
+  cases fail with their recorded code. Integration (`run.sh`, needs clang)
+  is CI-only and not claimed locally.
+  Both ran in CI on PR #116: **Build and test passed, 4m7s** — fmt, build,
+  unit tests, integration in Debug and ReleaseSafe, and the doc gates.
+  Merged to `review` as `8bf2bea`.
+- **Not done:** slices carrying `volatile` (by design, see §5.11); per-field
+  granularity for a single aggregate store (use member assignment); any
+  change to compound assignment, which was already a volatile
+  read-modify-write.
+
+## 2026-12-17 — P0 layout centralization: one frontend layout model (TD-1, TD-2)
+
+- **Area:** compiler layout architecture (P0 increment 1 of the P0/P1 plan).
+- **What changed (code):**
+  - `sema.zig` — `pathByteOffset` now sums the `Placed` records each level
+    of a promoted member's path; the second cursor walk is deleted. This
+    also fixes a live bug: over a shared sub-byte bitfield unit (`{u3, u5,
+    struct { … }}`) the old walk answered 2 where `placeFields` placed the
+    member at 1, so `offsetof` returned a constant that disagreed with the
+    emitted type and with clang.
+  - `backend/llvm.zig` — `lowerLayoutQuery`/`lowerOffsetQuery` return
+    integer constants from `aggregateLayoutGuess` / the checker's offset;
+    the LLVM `getelementptr` forms are gone. A layout query for an unsized
+    type is the new internal `E0608` (documented), never a guess.
+  - `ir.zig` — the `layout_query` and `field_offset` instructions and their
+    writer arms are removed; the IR no longer has a layout query to ask.
+- **What changed (tests):**
+  - `sema.test "a path offset through a shared bitfield unit reads the
+    placement records"` — 4 clang-measured shapes (aligned, packed, two
+    nesting depths); fails against the old walk.
+  - `llvm.test "sizeof, alignof and offsetof lower to frontend constants,
+    not LLVM queries"` — asserts `ret i64 8`/`ret i64 4` and **no**
+    `getelementptr` anywhere in the module.
+  - `cases/layout_offsetof_static_assert.kyn` — static assertions for the
+    shared-unit shapes (`BF.y == 1`, `BD.w == 2`); the stale comment
+    pointing at a non-existent `.c` twin now names the real differential.
+  - New runtime clang differential: `abi/layout_bitfield_offset.{kyn,c,exit}`
+    — Kyn and clang each compute a checksum of three `offsetof` values over
+    shared-bitfield shapes; exit 0 only when the layouts agree.
+- **What changed (docs):** `compiler-architecture.md` gained "The layout
+  model"; `constant-expressions.md` §4, `CONSTANT_EVALUATION_ROADMAP`,
+  `IMPLEMENTATION_STATUS`, the audit (F-1/F-2 marked corrected), this log
+  and `TECHNICAL_DEBT.md` (TD-1/TD-2 closed with root cause, impact,
+  dependencies, resolution, validation); `diagnostics.md` + `E0608`;
+  `AGENTE.md` and `design-principles.md` no longer call F-1/F-2 open.
+- **What was actually executed (local, Zig 0.17.0 from the `ziglang` PyPI
+  wheel — no Zig existed in this environment before this increment):**
+  - `zig fmt --check build.zig compiler build-system tools` — clean.
+  - `zig build` — success.
+  - `zig build test` — **all tests pass**, including the two new unit tests
+    (the new sema test was observed failing while its expectations were
+    wrong, proving it runs).
+  - `kync check` on both touched fixtures — ok.
+  - `kync emit-llvm` on `abi/layout_bitfield_offset.kyn` — offsets appear
+    as `i64 1`, `i64 10`, `i64 2`; zero `getelementptr` in the module.
+  - `check_docs_links.py`, `check_diagnostic_docs.py` — pass (182 codes).
+- **Not executed here:** `zig build integration` (needs clang, absent in
+  this sandbox) and `check_versions.py` (needs built binaries on PATH).
+  Both ran in CI on PR #115: **Build and test passed, 2m9s** — fmt, build,
+  unit tests, the full integration suite (Debug and ReleaseSafe, including
+  the new `abi/layout_bitfield_offset` clang differential) and the
+  ReleaseSafe toolchain build. Merged to `review` as `45440ec`.
+- **Not changed:** no language surface change; every existing fixture keeps
+  its expected values (they were already the frontend's numbers).
+
+---
+
+## 2026-12-17 — master alignment: audit, identity and documentation consolidation
+
+- **Area:** architecture audit, identity, documentation.
+- **What happened:** a full project audit against the master alignment
+  directive (C 2.0 identity, C/Zig references, Zig compiler, LLVM backend).
+  The implementation was inspected directly — all 19 compiler modules, the
+  build system, tools, tests, `std/`, runtime, CI and 36 Markdown files —
+  not via README prose.
+- **What changed (documentation only, no code):**
+  - new `docs/development/PROJECT_ARCHITECTURE_AUDIT.md` — findings with
+    evidence, affected files and dependency-ordered actions;
+  - new `docs/language/README.md` — the official specification index with
+    the four status labels (implemented / defined-not-implemented /
+    proposed / unsupported), mapping each specification area to its
+    canonical document instead of duplicating content;
+  - new `docs/language/design-principles.md` — the binding identity
+    (C 2.0, non-negotiable principles table, prohibited architectural
+    changes, memory/safety/target/stdlib rules);
+  - new `docs/development/TECHNICAL_DEBT.md` — TD-1…TD-10 with evidence,
+    fixes and priorities;
+  - `AGENTE.md` rewritten in English (it was the only Portuguese document
+    in an English repository): corrected the stale pipeline diagram (D-1),
+    the repository layout that never matched the code (D-2), the
+    primitive-type "proposal" note (D-3) and the release sequence that
+    stopped at `alpha.3` (D-4); added the binding identity (§1), the
+    prohibited-changes section (§3a) and the standard-library/allocations
+    rules the directive requires (D-5);
+  - `docs/roadmap.md` gained the dependency-ordered priority phases P0–P5
+    (architectural integrity → systems capabilities → safety/compile-time
+    → stdlib → platforms → self-hosting) above the release history;
+  - `README.md` — C 2.0 philosophy statement, links to the identity and
+    specification index, audit and technical-debt rows in the docs table;
+  - `docs/language-design.md` links to the binding identity;
+  - `docs/development/IMPLEMENTATION_STATUS.md` header records this audit.
+- **What was actually executed:** `check_docs_links.py` (36 files OK),
+  `check_diagnostic_docs.py` (181 codes OK), plus direct source
+  verification of every audit claim (`token.zig`, `target.zig`,
+  `sema.zig`, `consteval.zig`, `backend/llvm.zig`, fixture directories).
+- **Not executed here:** `zig build test`, `zig build integration`,
+  `check_versions.py` — this environment has no Zig/Clang toolchain. The
+  last recorded runs (2026-12-11: 224/224 unit, 371/0 integration) stand
+  unchanged and must be re-run before merge.
+- **Key audit findings carried forward as work items:** TD-1 (member-offset
+  rule implemented twice in `sema`, P0), TD-2 (`sizeof`/`alignof` dual
+  evaluators — sema layout model vs LLVM constant expressions, P0/P1).
+  No identity conflicts were found: the implementation contains no
+  ownership, borrow-checking, GC or hidden-allocation machinery.
 
 ---
 

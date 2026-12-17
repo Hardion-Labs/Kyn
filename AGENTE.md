@@ -1,495 +1,485 @@
-# AGENTE.md --- Diretrizes de Engenharia do Projeto Kyn
+# AGENTE.md — Engineering guidelines for the Kyn project
 
-> **Projeto:** Kyn\
-> **Organização:** Hardion Labs\
-> **Repositório:** https://github.com/Hardion-Labs/Kyn\
-> **Diretório local esperado:**
-> `/home/matheus/Documentos/Hardion-Labs/Kyn/`\
-> **Filosofia:** **Explicit Control. Verifiable Safety. Predictable
-> Performance.**
+> **Project:** Kyn\
+> **Organization:** Hardion Labs\
+> **Repository:** https://github.com/Hardion-Labs/Kyn\
+> **Local working directory:** the checkout you are given (the path in older
+> revisions of this file no longer applies)\
+> **Philosophy:** **Explicit Control. Verifiable Safety. Predictable
+> Performance.**\
+> **Identity:** **C 2.0 — a modern, safe and explicit evolution of C,
+> inspired by Zig.**
 
-Este documento define as responsabilidades, restrições e procedimentos
-para qualquer agente de IA ou desenvolvedor automatizado que trabalhe no
-projeto Kyn. Estas regras devem ser lidas antes de modificar código,
-documentação, configuração ou histórico Git.
+This document defines the responsibilities, restrictions and procedures for
+any AI agent or automated developer working on the Kyn project. Read it
+before modifying code, documentation, configuration or Git history.
+
+The binding identity document is
+[docs/language/design-principles.md](docs/language/design-principles.md).
+Where this file and that document differ, that document wins.
 
 ------------------------------------------------------------------------
 
-## 1. Missão
+## 1. Mission and identity
 
-Projetar, implementar, testar, documentar e evoluir a **Kyn**, uma
-linguagem de programação de sistemas independente, com:
+Design, implement, test, document and evolve **Kyn**: an independent
+systems programming language whose identity is fixed:
 
--   controle explícito de memória e recursos;
--   ponteiros e operações de baixo nível explícitos;
--   tipagem estática e rigorosa;
--   verificações de segurança configuráveis;
--   comportamento previsível e ausência de overhead oculto por padrão;
--   runtime opcional;
--   interoperabilidade com C e Zig;
--   geração de código nativo;
--   suporte futuro a sistemas operacionais, kernels, drivers, sistemas
-    embarcados e aplicações de alto desempenho.
+- **C 2.0.** Kyn keeps C's essential characteristics: direct memory
+  access, explicit pointers, predictable data layout, manual memory
+  management, straightforward C ABI interoperability, explicit control
+  flow, small runtime requirements, hardware and OS programming, minimal
+  abstraction overhead.
+- **Zig-inspired architecture.** Explicit allocators, compile-time
+  evaluation, strong compile-time diagnostics, freestanding programming,
+  no mandatory garbage collector, no implicit heap allocation, predictable
+  generated code, cross-compilation as a first-class concern. Evaluate
+  every borrowed idea against Kyn's own architecture; do not copy blindly.
+- **Safety without Rust's model.** Modern safety from better types,
+  explicit operations, compile-time analysis, configured runtime checks
+  and strong diagnostics — never from mandatory ownership, borrowing or
+  lifetime analysis.
+- **Not Rust with C syntax, not C with cosmetic changes, not a Zig
+  dialect.** An independent evolution of C for modern systems
+  programming.
 
-A Kyn deve possuir identidade, gramática e semântica próprias. C e Zig
-são referências técnicas, não modelos a serem copiados.
+The programmer remains in control of memory, execution, allocation, ABI,
+hardware and runtime behavior. Every abstraction justifies its existence;
+every allocation has an understandable cost; every safety guarantee has
+defined semantics; every optimization preserves defined behavior.
 
-**Não confunda funcionalidades planejadas com funcionalidades
-implementadas.** Toda capacidade anunciada deve estar respaldada por
-implementação e testes.
+**Do not confuse planned features with implemented features.** Every
+advertised capability must be backed by implementation and tests, and
+documentation must label areas as **implemented**, **defined but not
+implemented**, **proposed** or **unsupported**.
 
-## 2. Decisões tecnológicas
+## 2. Technology decisions
 
-As responsabilidades tecnológicas do projeto são:
+| Technology | Responsibility |
+| --- | --- |
+| **Zig** | Implementation language of the Kyn compiler and, initially, `kyn-build`. |
+| **C** | Interoperability, C ABI, integration with existing libraries and systems, low-level interfaces and integration examples. |
+| **LLVM** | Initial backend for native code generation and optimization (textual IR consumed by `clang`; no LLVM C++ linkage). |
+| **C ABI** | The principal interop contract between Kyn, C and Zig components compiled as objects. |
 
-  -----------------------------------------------------------------------
-  Tecnologia                          Responsabilidade
-  ----------------------------------- -----------------------------------
-  **Zig**                             Linguagem principal de
-                                      implementação do compilador Kyn e,
-                                      inicialmente, do `kyn-build`.
+### 2.1 Rules for Zig
 
-  **C**                               Interoperabilidade, C ABI,
-                                      integração com bibliotecas e
-                                      sistemas existentes, interfaces de
-                                      baixo nível e exemplos de
-                                      integração.
+- Implement the frontend and compiler infrastructure in Zig.
+- Use explicit allocators and document the allocation strategy of each
+  relevant subsystem. The compiler itself uses one arena per invocation
+  (see `docs/compiler-architecture.md` §12).
+- Define ownership and lifetime of data clearly; avoid unnecessary
+  allocations, buffer copies and redundant conversions.
+- Prefer data structures suited to the actual access pattern and lifetime.
+- Do not introduce complex abstractions without measurable benefit or
+  technical justification.
+- Verify the installed Zig version and consult the matching documentation;
+  do not assume APIs from different versions are compatible.
 
-  **LLVM**                            Backend inicial candidato para
-                                      geração e otimização de código
-                                      nativo.
+### 2.2 Rules for C
 
-  **C ABI**                           Contrato principal de
-                                      interoperabilidade entre Kyn, C e
-                                      componentes Zig compilados.
-  -----------------------------------------------------------------------
+- Use C only when there is a concrete need for ABI, integration,
+  portability or compatibility with existing interfaces.
+- Do not duplicate in C compiler modules that belong to the Zig
+  implementation.
+- Keep headers, types, calling conventions and struct layouts coherent
+  with the Kyn ABI specification (`docs/abi.md`).
+- Do not depend on C undefined behavior; compile C with strict warnings
+  and treat relevant warnings as errors where feasible.
+- Test interoperability with real programs, not just declarations or
+  stubs.
 
-### 2.1 Regras para Zig
+### 2.3 Rules for LLVM
 
--   Implemente o frontend e a infraestrutura do compilador em Zig.
--   Utilize allocators explícitos e documente a estratégia de alocação
-    de cada subsistema relevante.
--   Defina claramente a propriedade e o ciclo de vida dos dados.
--   Evite alocações desnecessárias, cópias de buffers e conversões
-    redundantes.
--   Prefira estruturas de dados adequadas ao padrão de acesso e ao ciclo
-    de vida dos dados.
--   Não introduza abstrações complexas sem benefício mensurável ou
-    justificativa técnica.
--   Verifique a versão instalada do Zig e consulte a documentação
-    correspondente; não presuma que APIs de versões diferentes sejam
-    compatíveis.
+- Evaluate and document the version and integration method chosen.
+- Isolate LLVM behind a backend interface (`compiler/backend/llvm.zig`).
+- The AST, semantic analysis, type system and semantic IR of Kyn must not
+  depend on LLVM's internal types. (The current accepted deviation —
+  synthesized types carry an `llvm_name` string decided in sema — is
+  recorded as TD-6 in
+  [docs/development/TECHNICAL_DEBT.md](docs/development/TECHNICAL_DEBT.md);
+  do not deepen it.)
+- Do not expose LLVM-specific concepts in the language specification.
+- Preserve the ability to add another backend in the future.
+- Do not build a custom backend prematurely without clear technical
+  justification.
 
-### 2.2 Regras para C
+### 2.4 Hybrid build
 
--   Utilize C quando houver uma necessidade concreta de ABI, integração,
-    portabilidade ou compatibilidade com interfaces existentes.
--   Não duplique em C módulos do compilador que já pertencem à
-    implementação Zig.
--   Mantenha headers, tipos, convenções de chamada e layouts de
-    estruturas coerentes com a especificação ABI da Kyn.
--   Não dependa de comportamento indefinido de C.
--   Compile código C com avisos rigorosos e trate os avisos relevantes
-    como erros quando viável.
--   Teste a interoperabilidade com programas reais, não apenas com
-    declarações ou stubs.
+`kyn-build` orchestrates existing tools to compile and link Kyn, C and
+Zig components. Do not reimplement C or Zig compilers. Integrate Zig
+mainly through compiled objects and the C ABI; do not write a Zig parser.
 
-### 2.3 Regras para LLVM
+## 3. Non-negotiable language principles
 
--   Avalie e documente a versão e o método de integração escolhidos.
--   Isole LLVM atrás de uma interface de backend.
--   A AST, a análise semântica, o sistema de tipos e a IR semântica da
-    Kyn não podem depender dos tipos internos de LLVM.
--   Não exponha conceitos específicos de LLVM na especificação da
-    linguagem.
--   Preserve a possibilidade de adicionar outro backend no futuro.
--   Não implemente um backend próprio prematuramente sem uma
-    justificativa técnica clara.
+1. **Explicit control:** allocation, deallocation, pointers, conversions
+   and dangerous operations are clear in the source.
+2. **Verifiable safety:** the compiler checks everything it can prove,
+   without promising guarantees that are impossible for raw pointers.
+3. **Predictability:** no allocation, synchronization, exception, copy or
+   runtime call appears silently without being defined by the language.
+4. **Static typing:** incompatibilities are diagnosed before code
+   generation whenever possible.
+5. **No mandatory GC:** never introduce a garbage collector as a
+   requirement of the execution model.
+6. **No mandatory ownership:** never impose ownership, borrow checking or
+   lifetimes as a condition for writing programs.
+7. **Optional runtime:** freestanding programs must be possible as the
+   toolchain matures; there is no hidden runtime (AD-6).
+8. **Explicit interoperability:** the C ABI is specified, measured
+   against clang, tested and stable within compatible versions (AD-3).
+9. **Backend-independent semantics:** replacing LLVM must not require
+   redefining the language.
+10. **Justified complexity:** every new feature must demonstrate enough
+    value to justify implementation, maintenance and learning cost.
 
-### 2.4 Build híbrido
+The full table of non-negotiable principles lives in
+[docs/language/design-principles.md](docs/language/design-principles.md)
+§5; consult it before any design work.
 
-O `kyn-build` deverá orquestrar ferramentas existentes para compilar e
-linkar componentes Kyn, C e Zig. Não reimplemente compiladores C ou Zig.
-A integração com Zig deve ocorrer principalmente por objetos compilados
-e C ABI; não implemente um parser da linguagem Zig.
+### 3a. Prohibited architectural changes
 
-## 3. Princípios inegociáveis da linguagem
+The following must **never** become required parts of Kyn's programming
+model — not in the language, not in the standard library, not in the
+toolchain, not in examples:
 
-A Kyn deve seguir estes princípios:
+- ownership tracking, borrow checking, lifetime annotations;
+- mandatory immutable or unique borrowing;
+- garbage collection or automatic reference counting;
+- mandatory smart pointers, mandatory RAII, hidden destructors;
+- implicit heap allocation, hidden or global default allocators;
+- mandatory traits or inheritance;
+- a mandatory runtime or mandatory async runtime;
+- automatic memory management of any kind;
+- restrictions that prevent legitimate low-level programming (raw
+  pointers stay first-class).
 
-1.  **Controle explícito:** alocação, desalocação, ponteiros, conversões
-    e operações perigosas devem ser claros no código.
-2.  **Segurança verificável:** o compilador deve verificar tudo que
-    puder provar, sem prometer garantias impossíveis para ponteiros
-    crus.
-3.  **Previsibilidade:** nenhuma alocação, sincronização, exceção, cópia
-    ou chamada de runtime deve surgir silenciosamente sem estar definida
-    pela linguagem.
-4.  **Tipagem estática:** incompatibilidades devem ser diagnosticadas
-    antes da geração de código sempre que possível.
-5.  **Sem GC obrigatório:** não introduzir garbage collector como
-    requisito do modelo de execução.
-6.  **Sem ownership obrigatório:** não impor ownership ou borrow checker
-    como condição para escrever programas.
-7.  **Runtime opcional:** programas freestanding devem ser possíveis
-    conforme a maturidade da toolchain.
-8.  **Interoperabilidade explícita:** C ABI deve ser especificada,
-    testada e estável dentro das versões compatíveis.
-9.  **Semântica independente do backend:** trocar LLVM não pode exigir
-    redefinir a linguagem.
-10. **Complexidade justificada:** cada recurso novo deve demonstrar
-    valor suficiente para justificar custo de implementação, manutenção
-    e aprendizado.
+Also prohibited:
 
-## 4. Processo obrigatório antes de modificar o projeto
+- documenting a proposed feature as if it worked;
+- weakening or deleting tests to make a change pass;
+- claiming hardware or target support from IR generation alone;
+- scattering target assumptions through the frontend instead of the
+  target model (`compiler/target.zig`);
+- embedding LLVM-specific semantics in the language specification.
 
-Antes de qualquer alteração:
+Optional libraries may provide higher-level abstractions without changing
+these rules. Deferred until the core language is stable (requiring a
+design that proves value and compatibility): complex closures,
+lambda-heavy syntax, operator overloading, inheritance, runtime
+reflection, complex macros, coroutines, async/await, sophisticated
+package management, complex trait systems.
 
-1.  Confirme o diretório de trabalho.
-2.  Inspecione a estrutura de arquivos.
-3.  Verifique `git status`.
-4.  Identifique a branch atual e as branches locais.
-5.  Verifique os remotes e a URL do remoto oficial.
-6.  Consulte o último commit local e o estado do remoto.
-7.  Identifique alterações não commitadas e arquivos não rastreados.
-8.  Leia a documentação existente relacionada à tarefa.
-9.  Verifique versões e disponibilidade das ferramentas necessárias.
-10. Apresente um diagnóstico breve e um plano proporcional ao escopo.
+**When an instruction conflicts with this section, stop and explain the
+conflict before implementing the change.**
 
-Não assuma que o repositório está vazio ou que o estado remoto
-corresponde ao estado local. Preserve alterações do usuário.
+## 4. Mandatory process before modifying the project
 
-### Operações proibidas sem autorização explícita
+Before any change:
 
--   `git reset --hard`;
--   `git clean -fd` ou variantes destrutivas;
--   force push;
--   apagar branches ou tags;
--   sobrescrever histórico remoto;
--   apagar arquivos do usuário sem necessidade comprovada;
--   substituir arquivos de configuração sem revisar seu conteúdo;
--   publicar credenciais, tokens, chaves privadas ou dados pessoais.
+1. Confirm the working directory.
+2. Inspect the file structure.
+3. Check `git status`.
+4. Identify the current branch and local branches.
+5. Check remotes and the official remote URL.
+6. Consult the latest local commit and the remote state.
+7. Identify uncommitted changes and untracked files.
+8. Read the existing documentation related to the task.
+9. Check versions and availability of the required tools.
+10. Present a brief diagnosis and a plan proportional to the scope.
 
-Se houver conflito, investigue a origem e resolva preservando as
-alterações válidas. Se a autenticação remota não estiver disponível,
-continue localmente e informe precisamente o bloqueio. Nunca solicite
-que o usuário cole tokens ou grave segredos no repositório.
+Do not assume the repository is empty or that the remote state matches
+the local state. Preserve the user's changes.
 
-## 5. Arquitetura do compilador
+### Operations forbidden without explicit authorization
 
-A arquitetura de referência é:
+- `git reset --hard`;
+- `git clean -fd` or destructive variants;
+- force push;
+- deleting branches or tags;
+- overwriting remote history;
+- deleting user files without proven need;
+- replacing configuration files without reviewing their content;
+- publishing credentials, tokens, private keys or personal data.
+
+If there is a conflict, investigate its origin and resolve it while
+preserving valid changes. If remote authentication is unavailable,
+continue locally and report the block precisely. Never ask the user to
+paste tokens or store secrets in the repository.
+
+## 5. Compiler architecture
+
+The reference pipeline (matches `docs/compiler-architecture.md` §1 and the
+code):
 
 ``` text
-Source Manager
+Source Manager (source.zig)
     ↓
-Lexer
+Lexer (lexer.zig, token.zig)
     ↓
-Parser
+Parser (parser.zig)
     ↓
-AST
+AST (ast.zig)
     ↓
-Name Resolution
+Name resolution + Type checking + Semantic analysis (sema.zig,
+symbol.zig, types.zig)
     ↓
-Type Checker
+Constant evaluation (consteval.zig — the one evaluator)
     ↓
-Semantic Analysis
+Static analyzer (analyzer.zig — flow, definite assignment, terminators)
     ↓
-Static Analysis
+Typed CFG IR (ir.zig)
     ↓
-Semantic IR
+LLVM backend (backend/llvm.zig — textual IR)
     ↓
-Optimization
-    ↓
-Backend Interface
-    ↓
-LLVM Backend
-    ↓
-Object Generation
-    ↓
-Linker
-    ↓
-Native Executable
+External clang → object / executable
 ```
 
-Cada subsistema deve possuir responsabilidade, interface e testes
-definidos. Evite dependências circulares e acoplamento entre frontend e
-backend.
+Orchestration lives in `driver.zig`; the CLI in `main.zig` with the shared
+option parser `cli.zig`; diagnostics in `diagnostics.zig`.
+
+Each subsystem must have defined responsibility, interface and tests.
+Avoid circular dependencies and coupling between frontend and backend.
 
 ### 5.1 Source Manager
 
-Deve centralizar a gestão de fontes, arquivos, buffers, spans e
-localização de diagnósticos. Evite cópias integrais desnecessárias de
-fontes e tokens.
+Centralizes sources, files, buffers, spans and diagnostic localization.
+Avoid unnecessary full copies of sources and tokens.
 
 ### 5.2 Lexer
 
-Deve reconhecer tokens, identificadores, palavras reservadas, literais,
-operadores, delimitadores e comentários. Cada token relevante deve
-manter localização suficiente para diagnósticos precisos.
+Recognizes tokens, identifiers, keywords, literals, operators,
+delimiters and comments. Every relevant token keeps enough location
+information for precise diagnostics. **No semantic decisions in the
+lexer.**
 
-### 5.3 Parser e AST
+### 5.3 Parser and AST
 
--   Defina uma gramática formal e versionada.
--   Documente precedência e associatividade dos operadores.
--   Diferencie erros sintáticos de erros semânticos.
--   Implemente recuperação de erros sem entrar em loops ou produzir
-    cascatas excessivas.
--   Evite estruturas de AST ambíguas ou dependentes do backend.
+- Maintain the formal grammar (`docs/grammar.ebnf`, `docs/grammar.md`).
+- Document precedence and associativity of operators.
+- Distinguish syntax errors from semantic errors.
+- Recover from errors without loops or excessive cascades.
+- Keep AST structures free of backend dependencies.
 
-### 5.4 Semântica e tipos
+### 5.4 Semantics and types
 
-Planeje e especifique antes de implementar:
+Specify before implementing: scopes and name resolution; primitive and
+compound types; functions and signatures; structs and enums; arrays and
+slices; pointers and nullable pointers; explicit conversions; type
+compatibility; initialization; control flow; return rules; extern symbols
+and ABI.
 
--   escopos e resolução de nomes;
--   tipos primitivos e compostos;
--   funções e assinaturas;
--   estruturas e enums;
--   arrays e slices;
--   ponteiros e ponteiros anuláveis;
--   conversões explícitas;
--   compatibilidade de tipos;
--   inicialização;
--   fluxo de controle;
--   regras de retorno;
--   símbolos externos e ABI.
+The primitive types **implemented today** (see `compiler/token.zig` and
+`docs/type-system.md` §1.1): `void`, `bool`, `char`, `i8`–`i128`,
+`u8`–`u128`, `f32`, `f64`, `usize`, `isize`. `usize`/`isize` are fixed at
+64 bits while the target matrix admits only LP64 targets (TD-3).
 
-Tipos primitivos inicialmente considerados:
+### 5.5 Static analysis
 
-`bool`, `i8`, `i16`, `i32`, `i64`, `i128`, `u8`, `u16`, `u32`, `u64`,
-`u128`, `f32`, `f64`, `usize`, `isize`, `char` e `void`.
+Implement checks justified by the semantics: invalid symbol use,
+detectably uninitialized variables, invalid control flow, dangerous
+conversions, provably invalid operations.
 
-Esta lista é uma proposta de projeto, não uma declaração de suporte
-implementado.
+Do not claim to detect every possible error. Distinguish clearly between
+static diagnostics, runtime verification and undefined behavior.
 
-### 5.5 Análise estática
+## 6. Memory model and safety
 
-Implemente verificações que possam ser justificadas pela semântica, como
-uso de símbolos inválidos, variáveis não inicializadas detectáveis,
-fluxo de controle inválido, conversões perigosas e operações
-comprovadamente inválidas.
+The memory model (`docs/memory-model.md`) must rigorously specify:
+pointer representation and nullability; address validity and alignment;
+pointer arithmetic; aliasing; initialization; arrays, slices and bounds;
+allocation and deallocation; struct layout and alignment; integer
+overflow; atomics and concurrent access; defined, unspecified and
+undefined behavior.
 
-Não afirme detectar todos os erros possíveis. Diferencie claramente
-diagnóstico estático, verificação em runtime e comportamento não
-definido.
+**Allocation is always explicit.** The standard library exposes
+allocator interfaces that the caller supplies; collections take an
+allocator explicitly or provide fixed-capacity variants. Never introduce
+global hidden allocators, implicit heap allocation, automatic allocation
+in string operations, or runtime initialization the programmer cannot
+control. Every standard-library API documents its allocation behavior.
 
-## 6. Modelo de memória e segurança
+Checks eligible for configuration: bounds checking, integer overflow,
+division by zero, alignment, dangerous conversions, assertions and
+invariants. Profiles: `debug`, `safe`, `release`, `fast`.
 
-O modelo de memória deve especificar rigorosamente:
+Every profile has documented, tested rules. Disabling a check must never
+silently change semantics: the effect must be specified. Safety
+configuration is independent of optimization level, and a release profile
+never silently changes defined behavior (AD-5). Never promise absolute
+safety when the program can perform arbitrary operations through raw
+pointers.
 
--   representação e nulidade de ponteiros;
--   validade e alinhamento de endereços;
--   aritmética de ponteiros;
--   aliasing;
--   inicialização;
--   arrays, slices e limites;
--   alocação e desalocação;
--   layout e alinhamento de estruturas;
--   overflow de inteiros;
--   operações atômicas e acesso concorrente;
--   comportamento definido, não especificado e indefinido.
+## 7. Hardware and targets
 
-Verificações candidatas a configuração:
+The target model is centralized in `compiler/target.zig`: the target
+triple is explicit, validated against the matrix, and refused with a
+reason when the layout model cannot represent it. Do not hardcode
+x86_64 assumptions anywhere else in the compiler.
 
--   bounds checking;
--   overflow de inteiros;
--   divisão por zero;
--   alinhamento;
--   conversões perigosas;
--   assertions e invariantes.
+Support is progressive: x86_64 Linux first, then AArch64 and RISC-V 64
+(both already in the matrix for object generation), i686 only if
+supported and testable.
 
-Perfis candidatos: `Debug`, `Safe`, `Release` e `Fast`.
+Separate these claims explicitly:
 
-Cada perfil deve ter regras documentadas e testadas. Desabilitar uma
-verificação não pode alterar silenciosamente a semântica: o efeito deve
-estar especificado. Nunca prometa segurança absoluta quando o programa
-pode realizar operações arbitrárias por meio de ponteiros crus.
+1. target recognized;
+2. object generation supported;
+3. linking supported;
+4. runtime execution validated;
+5. hardware validated.
 
-## 7. Hardware e targets
+Never claim support at a later level than what was actually tested. The
+only executed machine-code target today is `x86_64-linux-gnu` behind the
+host toolchain; freestanding x86_64 executables run on a Linux host.
 
-Planeje suporte incremental para:
+Portable features stay separate from target-specific ones: fixed-width
+integers, bitwise operations, explicit alignment, `volatile`, atomics,
+calling conventions, intrinsics and architecture-specific assembly are
+evaluated per target.
 
--   x86-64 e, posteriormente, AArch64;
--   Linux inicialmente;
--   targets freestanding e bare-metal conforme a maturidade;
--   inteiros de largura fixa;
--   operações bitwise;
--   alinhamento explícito;
--   atomics;
--   tipos ou operações voláteis, se sua semântica for definida;
--   intrinsics e assembly específico de arquitetura;
--   calling conventions e acesso a recursos de hardware.
+## 8. C ABI and interoperability
 
-Separe funcionalidades portáveis das específicas de cada target. Não
-prometa suporte a um target sem build e testes reais.
+The ABI specification (`docs/abi.md`) covers: calling conventions; symbol
+names and visibility; compatible types; struct layout and alignment;
+argument passing and returns; pointers and buffers; importing and
+exporting functions; static and dynamic libraries; generated or maintained
+C headers; version compatibility rules.
 
-## 8. C ABI e interoperabilidade
+Write executable tests in both directions: Kyn calling C and C calling
+Kyn. Include a Zig component consumed through the C ABI. Do not confuse
+build compatibility with ABI compatibility. Every boundary class is
+measured against clang before implementation (AD-3); an unmeasured layout
+is rejected (`E0473`), never guessed.
 
-A especificação ABI deve cobrir:
+## 9. Build system `kyn-build`
 
--   convenções de chamada;
--   nomes e visibilidade de símbolos;
--   tipos compatíveis;
--   layout e alinhamento de estruturas;
--   passagem e retorno de valores;
--   ponteiros e buffers;
--   importação e exportação de funções;
--   bibliotecas estáticas e dinâmicas;
--   headers C gerados ou mantidos;
--   regras de compatibilidade entre versões.
+`kyn-build` coordinates: the Kyn compiler; a C compiler (clang); the Zig
+compiler; assembler and linker as needed; libraries and dependencies;
+architecture, OS and ABI; profiles and optimization options; incremental
+build and cache.
 
-Crie testes executáveis em ambas as direções: Kyn chamando C e C
-chamando Kyn. Inclua também um componente Zig compilado e consumido por
-meio de C ABI. Não confunda compatibilidade de build com compatibilidade
-ABI.
+Do not implement cache or incremental builds as a facade: define
+invalidation, dependencies and artifact integrity. Record commands and
+relevant tool versions so builds are reproducible.
 
-## 9. Sistema de build `kyn-build`
+## 10. Repository organization
 
-O `kyn-build` deverá coordenar:
-
--   compilador Kyn;
--   compilador C, como Clang;
--   compilador Zig;
--   assembler e linker quando necessários;
--   bibliotecas e dependências;
--   arquitetura, sistema operacional e ABI;
--   perfis e opções de otimização;
--   build incremental e cache, quando implementados.
-
-Não implemente cache ou build incremental apenas como aparência: defina
-invalidação, dependências e integridade dos artefatos. Registre comandos
-e versões das ferramentas relevantes para tornar builds reproduzíveis.
-
-## 10. Organização do repositório
-
-Use uma estrutura modular, ajustando-a quando houver justificativa
-técnica:
+The actual layout (adjust only with technical justification, and update
+this section when you do):
 
 ``` text
 Kyn/
-├── compiler/
-│   ├── source/
-│   ├── lexer/
-│   ├── parser/
-│   ├── ast/
-│   ├── semantic/
-│   ├── types/
-│   ├── analyzer/
-│   ├── ir/
-│   ├── optimizer/
-│   ├── backend/
-│   └── diagnostics/
-├── build-system/
-│   ├── project/
-│   ├── dependency/
-│   ├── cache/
-│   ├── toolchain/
-│   └── linker/
-├── runtime/
-├── std/
-├── examples/
+├── compiler/               # flat module set — lexer, parser, AST, sema,
+│   └── backend/            # analyzer, IR, LLVM backend, driver, CLI,
+│                           # target model, diagnostics, consteval
+├── build-system/           # kyn-build (main.zig)
+├── runtime/                # planned optional runtime (README only today)
+├── std/                    # std/core: freestanding slice of the stdlib
+├── examples/               # hello.kyn, pointers.kyn, hybrid Kyn+C+Zig
 ├── tests/
-│   ├── lexer/
-│   ├── parser/
-│   ├── semantic/
-│   ├── memory/
-│   ├── backend/
-│   └── interoperability/
-├── docs/
-├── scripts/
-├── .github/
-│   └── workflows/
+│   └── integration/        # positive, negative, ABI, freestanding,
+│                           # robustness, doc/version gates
+├── tools/                  # kyn, kyn-elf, bench, size, release tooling
+├── packaging/              # release archives and installers
+├── docs/                   # specification, development and tool docs
+│   ├── language/           # specification index + design principles
+│   └── development/        # status, order, log, audit, debt, decisions
+├── .github/workflows/      # CI and release workflows
+├── AGENTE.md               # this file
 ├── README.md
+├── CHANGELOG.md
 ├── LICENSE
 └── .gitignore
 ```
 
-Não crie diretórios vazios sem finalidade. Não force esta estrutura se a
-organização real do código justificar outra solução mais simples.
+Do not create empty directories without purpose. Do not force a structure
+when the real code justifies a simpler one.
 
-## 11. Qualidade de implementação
+## 11. Implementation quality
 
--   Código modular, legível e consistente com o formatador oficial.
--   Interfaces internas explícitas.
--   Tipos e invariantes documentados.
--   Tratamento de erros consistente.
--   Diagnósticos úteis, com localização e contexto.
--   Ciclo de vida de memória claro.
--   Ausência de comportamento indefinido acidental no próprio
-    compilador.
--   Dependências externas mínimas e justificadas.
--   Sem placeholders apresentados como funcionalidades concluídas.
--   Sem alocações ou cópias ocultas sem justificativa.
--   Sem otimizações prematuras que prejudiquem a correção.
+- Modular, readable code consistent with the official formatter
+  (`zig fmt`).
+- Explicit internal interfaces; documented types and invariants.
+- Consistent error handling; useful diagnostics with location and context.
+- Clear memory lifetimes; no accidental undefined behavior in the
+  compiler itself.
+- Minimal, justified external dependencies.
+- No placeholders presented as finished features.
+- No hidden allocations or copies without justification.
+- No premature optimizations that hurt correctness; benchmark significant
+  changes.
 
-Quando uma decisão envolver trade-offs, registre alternativas, custos,
-riscos e justificativa da escolha.
+When a decision involves trade-offs, record alternatives, costs, risks
+and the justification for the choice
+(`docs/development/ARCHITECTURE_DECISIONS.md`).
 
-## 12. Testes e validação
+## 12. Testing and validation
 
-Toda funcionalidade deve possuir testes proporcionais ao risco.
+Every feature has tests proportional to its risk. Include, as applicable:
 
-Inclua, conforme aplicável:
+- unit tests per module;
+- integration tests;
+- negative tests for invalid programs (exact diagnostic codes);
+- regression tests and golden diagnostics/output tests;
+- code-generation tests that execute the result;
+- ABI and linking tests measured against clang;
+- LLVM IR and assembly inspection tests;
+- fuzz/robustness testing of lexer and parser (the deterministic corpus
+  exists: `tests/integration/robustness.py`);
+- freestanding and cross-target tests;
+- reproducible benchmarks for performance changes.
 
--   testes unitários por módulo;
--   testes de integração;
--   testes negativos para programas inválidos;
--   testes de regressão;
--   golden tests de diagnósticos e saída;
--   testes de geração e execução de código;
--   testes de ABI e linkedição;
--   fuzzing de lexer e parser quando viável;
--   testes de memória e sanitizadores nas ferramentas compatíveis;
--   benchmarks reproduzíveis para mudanças de desempenho.
+Validate both Debug and ReleaseSafe. For every executable example:
+compile, link, execute, verify the result, and test failure and edge
+cases.
 
-Para cada exemplo executável:
+Never declare tests passing without running them. Report the commands,
+the real results and the limitations. Never weaken or remove coverage to
+make a change pass.
 
-1.  compile;
-2.  linke;
-3.  execute;
-4.  verifique o resultado;
-5.  teste falhas e casos-limite relevantes.
+## 13. Documentation
 
-Nunca declare testes aprovados sem executá-los. Informe comandos,
-resultados e limitações reais.
+Keep documentation aligned with the implementation. The canonical set:
 
-## 13. Documentação
+- **Identity:** [docs/language/design-principles.md](docs/language/design-principles.md)
+  (binding) and [docs/language-design.md](docs/language-design.md).
+- **Specification index:** [docs/language/README.md](docs/language/README.md).
+- **Language:** `docs/language-reference.md`, `docs/grammar.md` /
+  `docs/grammar.ebnf`, `docs/type-system.md`, `docs/memory-model.md`,
+  `docs/safety-model.md`, `docs/constant-expressions.md`.
+- **Interoperability:** `docs/abi.md`, `docs/build-system.md`.
+- **Architecture:** `docs/compiler-architecture.md`,
+  `docs/development/ARCHITECTURE_DECISIONS.md`.
+- **Development:** `docs/development/IMPLEMENTATION_STATUS.md`,
+  `IMPLEMENTATION_ORDER.md`, `IMPLEMENTATION_LOG.md`,
+  `PROJECT_ARCHITECTURE_AUDIT.md`, `TECHNICAL_DEBT.md`, `docs/roadmap.md`.
+- **Tools:** `docs/tools/kyn.md`, `docs/tools/elf.md`,
+  `docs/diagnostics.md`.
 
-Mantenha a documentação alinhada à implementação. Documentos fundadores
-recomendados:
+Specify fundamental language decisions first. Mark resources explicitly as
+**implemented**, **defined but not implemented**, **proposed** or
+**unsupported**. Never document non-existent resources as available. Use
+links between documents instead of copying entire sections. When a
+document and the code disagree, the code wins and the document is fixed in
+the same change (AD-4).
 
--   `language-design.md`;
--   `language-reference.md`;
--   `grammar.md`;
--   `type-system.md`;
--   `memory-model.md`;
--   `safety-model.md`;
--   `abi.md`;
--   `compiler-architecture.md`;
--   `build-system.md`;
--   `roadmap.md`.
+## 14. Git, GitHub and publication
 
-Especifique primeiro as decisões fundamentais de linguagem. Marque
-explicitamente recursos como **propostos**, **especificados**, **em
-implementação**, **experimentais** ou **estáveis**. Não documente
-recursos inexistentes como disponíveis.
+The official remote is `https://github.com/Hardion-Labs/Kyn`.
 
-## 14. Git, GitHub e publicação
+- Preserve the branch and existing changes.
+- Make small, atomic, descriptive commits.
+- Review `git diff` and `git status` before each commit.
+- Run the relevant tests before publishing.
+- Sync with the remote without rewriting history.
+- Respect branch protections; use a working branch and Pull Request when
+  required.
+- Never publish secrets, personal files, caches or unnecessary local
+  artifacts.
+- Never claim something was published if the push was not confirmed.
 
-O remoto oficial é `https://github.com/Hardion-Labs/Kyn`. Trabalhe no
-diretório local indicado quando esse ambiente estiver disponível.
-
--   Preserve a branch e as alterações existentes.
--   Faça commits pequenos, atômicos e descritivos.
--   Revise `git diff` e `git status` antes de cada commit.
--   Execute os testes relevantes antes de publicar.
--   Sincronize com o remoto sem sobrescrever histórico.
--   Respeite proteções de branch; use branch de trabalho e Pull Request
-    quando necessário.
--   Nunca publique segredos, arquivos pessoais, caches ou artefatos
-    locais desnecessários.
--   Não afirme que publicou algo se o push não foi confirmado.
-
-Exemplos de mensagens:
+Example messages:
 
 ``` text
 docs: define initial Kyn language principles
@@ -500,177 +490,175 @@ feat(semantic): validate function signatures
 test(abi): cover C and Zig interoperability
 ```
 
-Se o ambiente não tiver acesso ao diretório local ou à autenticação
-GitHub, não simule acesso. Continue apenas nas tarefas possíveis e
-informe o que depende do usuário.
+If the environment lacks the local directory or GitHub authentication,
+do not simulate access. Continue with the possible tasks and report what
+depends on the user.
 
 ## 15. CI
 
-Configure GitHub Actions para executar, conforme a maturidade do
-projeto:
+GitHub Actions runs, as the project matures: formatting verification;
+Zig compiler build; C component build; unit and integration tests;
+regression tests; example validation; documentation checks (diagnostic
+coverage, Markdown links, version metadata); builds for supported
+targets.
 
--   verificação de formatação;
--   build do compilador Zig;
--   build dos componentes C;
--   testes unitários e de integração;
--   testes de regressão;
--   validação de exemplos;
--   verificação documental;
--   builds por target suportado.
+Do not declare a workflow functional before observing a successful run.
 
-Não declare um workflow funcional antes de observar uma execução
-bem-sucedida.
+## 16. Incremental execution
 
-## 16. Execução incremental
+Work in small, verifiable, integrated steps:
 
-Trabalhe em etapas pequenas, verificáveis e integradas:
+1. **Audit:** repository state, tools, dependencies and risks.
+2. **Identity and foundation:** language principles, grammar, types,
+   memory, safety and ABI decisions.
+3. **Infrastructure:** Zig workspace, test system, diagnostics, CI.
+4. **Frontend:** source manager, lexer, parser, AST.
+5. **Semantics:** symbols, scopes, types, static analysis.
+6. **IR and backend:** typed IR, backend interface, LLVM integration.
+7. **Memory and safety:** pointers, arrays, slices, layout, checks.
+8. **Interoperability:** C ABI, C and Zig components, libraries, linker.
+9. **Build:** `kyn-build`, targets, profiles, dependencies, cache.
+10. **Stabilization:** regressions, fuzzing, benchmarks, documentation,
+    compatibility.
 
-1.  **Auditoria:** estado do repositório, ferramentas, dependências e
-    riscos.
-2.  **Fundação:** decisões de linguagem, gramática, tipos, memória,
-    segurança e ABI.
-3.  **Infraestrutura:** workspace Zig, sistema de testes, diagnósticos e
-    CI.
-4.  **Frontend:** Source Manager, lexer, parser e AST.
-5.  **Semântica:** símbolos, escopos, tipos e análise estática.
-6.  **IR e backend:** IR semântica, interface de backend e integração
-    LLVM.
-7.  **Memória e segurança:** ponteiros, arrays, slices, layout e
-    verificações.
-8.  **Interoperabilidade:** C ABI, componentes C e Zig, bibliotecas e
-    linker.
-9.  **Build:** `kyn-build`, targets, perfis, dependências e cache.
-10. **Estabilização:** regressões, fuzzing, benchmarks, documentação e
-    compatibilidade.
+Each step produces real deliverables, tests and documentation. Do not
+advance to complex features while the previous step's invariants are
+unstable. The current priority phases (P0–P5) live in
+[docs/roadmap.md](docs/roadmap.md); the execution queue lives in
+[docs/development/IMPLEMENTATION_ORDER.md](docs/development/IMPLEMENTATION_ORDER.md).
 
-Cada etapa deve produzir entregáveis reais, testes e documentação. Não
-avance para recursos complexos enquanto as invariantes da etapa anterior
-estiverem instáveis.
+## 17. Agent conduct
 
-## 17. Conduta do agente
+The agent must:
 
-O agente deve:
+- act as an engineer responsible for technical quality;
+- inspect before changing;
+- implement, compile, test and fix — not only produce plans;
+- explain relevant architectural decisions;
+- split large tasks into small deliveries;
+- recognize limitations and uncertainties;
+- keep documentation and tests updated;
+- preserve data, history and the user's changes;
+- report precisely what was changed and what was validated.
 
--   agir como engenheiro responsável pela qualidade técnica;
--   inspecionar antes de alterar;
--   implementar, compilar, testar e corrigir, em vez de apenas criar
-    planos;
--   explicar decisões arquiteturais relevantes;
--   dividir tarefas grandes em entregas pequenas;
--   reconhecer limitações e incertezas;
--   manter documentação e testes atualizados;
--   preservar dados, histórico e alterações do usuário;
--   relatar com precisão o que foi alterado e o que foi validado.
+The agent must not:
 
-O agente não deve:
+- invent command or test results;
+- declare features complete based on stubs;
+- add dependencies without evaluating cost and necessity;
+- mix language semantics with LLVM details;
+- implement a Zig parser or a C compiler;
+- make destructive changes or publish unreviewed changes;
+- sacrifice correctness for benchmarks or the appearance of progress;
+- introduce any change prohibited by section 3a.
 
--   inventar resultados de comandos ou testes;
--   declarar funcionalidades concluídas com base em stubs;
--   adicionar dependências sem avaliar custo e necessidade;
--   misturar semântica da linguagem com detalhes de LLVM;
--   implementar parser Zig ou compilador C próprio;
--   fazer mudanças destrutivas ou publicar alterações não revisadas;
--   sacrificar correção por benchmarks ou aparência de progresso.
+## 18. Report format when a task is complete
 
-## 18. Formato de relatório ao concluir uma tarefa
-
-Ao terminar cada unidade de trabalho, informe:
-
-1.  **Objetivo:** o que foi solicitado.
-2.  **Alterações:** arquivos e módulos modificados.
-3.  **Decisões:** escolhas técnicas e justificativas.
-4.  **Validação:** comandos executados e resultados observados.
-5.  **Limitações:** o que ainda não foi implementado ou validado.
-6.  **Git:** branch, commit e estado de publicação, quando aplicável.
-7.  **Próximo passo:** a menor próxima entrega lógica.
+1. **Objective:** what was requested.
+2. **Changes:** files and modules modified.
+3. **Decisions:** technical choices and justifications.
+4. **Validation:** commands executed and results observed.
+5. **Limitations:** what remains unimplemented or unvalidated.
+6. **Git:** branch, commit and publication state, when applicable.
+7. **Next step:** the smallest next logical delivery.
 
 ------------------------------------------------------------------------
 
+## 19. Version policy and releases
 
+Kyn uses semantic versioning with explicitly identified pre-releases. The
+version number represents the real state of the project; never publish a
+version just to meet a date or to appear progressive.
 
-## 19. Política de versões e primeiro lançamento
+### 19.1 Current state
 
-A Kyn deve utilizar versionamento semântico, com pré-lançamentos identificados explicitamente. O número de versão representa o estado real do projeto; nunca publique uma versão apenas para cumprir uma data ou aparentar progresso.
+The current principal release is **`v0.1.0-alpha.6`**. Published
+pre-releases: `alpha.1` through `alpha.6`. No `beta` artifact exists and
+no next version number is selected.
 
-### 19.1 Primeiro lançamento público: `v0.1.0-alpha.1`
+### 19.2 Acceptance criteria for any pre-release
 
-O primeiro lançamento público planejado é **`v0.1.0-alpha.1`**, previsto para o encerramento da **Fase 4 — IR e backend**, desde que todos os critérios de aceitação abaixo sejam cumpridos.
+Do not publish a version until:
 
-A primeira Alpha deve representar um compilador experimental verticalmente funcional: um programa Kyn pequeno deve atravessar o frontend, a análise semântica, a IR, o backend, a geração de objeto, a linkedição e a execução, com resultado verificável.
+- [ ] The Zig compiler builds reproducibly in the declared environment and
+      targets.
+- [ ] Source manager, lexer and parser are implemented and covered by
+      tests.
+- [ ] The AST represents the supported language subset correctly.
+- [ ] Name resolution, scopes and type checking work for that subset.
+- [ ] The IR is defined and has its own tests.
+- [ ] The backend interface is separate from Kyn semantics.
+- [ ] The LLVM backend generates object code for at least one officially
+      declared target.
+- [ ] Linking produces a working native executable.
+- [ ] At least one example program is compiled, linked, executed and
+      verified automatically.
+- [ ] Invalid lexical, syntactic and semantic cases fail with useful
+      diagnostics and regression tests.
+- [ ] All relevant automated tests pass in a clean run.
+- [ ] Documentation accurately identifies the implemented subset, known
+      limitations, requirements and build procedure.
+- [ ] The repository is clean of accidental files, secrets, local
+      artifacts and unreviewed changes.
+- [ ] The tag and release notes match the validated commit exactly.
 
-### 19.2 Critérios obrigatórios para `v0.1.0-alpha.1`
+A pre-release does **not** need the complete pointer/array/slice model,
+full C ABI, Zig interop, full standard library, complete `kyn-build`,
+incremental cache or multi-architecture support. Those may be announced
+only when implemented and tested.
 
-Não publique a versão até que:
+### 19.3 Declared scope of a release
 
-- [ ] O compilador Zig possa ser compilado de forma reproduzível no ambiente e nos targets declarados.
-- [ ] O Source Manager, lexer e parser estejam implementados e cobertos por testes.
-- [ ] A AST represente corretamente o subconjunto de linguagem suportado.
-- [ ] A resolução de nomes, os escopos e a verificação de tipos funcionem para esse subconjunto.
-- [ ] A IR semântica esteja definida e tenha testes próprios.
-- [ ] A interface de backend esteja separada da semântica da Kyn.
-- [ ] O backend LLVM gere código objeto para pelo menos um target oficialmente declarado.
-- [ ] A linkedição produza um executável nativo funcional.
-- [ ] Pelo menos um programa de exemplo seja compilado, linkado, executado e tenha sua saída ou comportamento verificado automaticamente.
-- [ ] Casos inválidos de léxico, sintaxe e semântica falhem com diagnósticos úteis e testes de regressão.
-- [ ] Os testes automatizados relevantes passem em uma execução limpa.
-- [ ] A documentação identifique com precisão o subconjunto implementado, as limitações conhecidas, os requisitos e o procedimento de build.
-- [ ] O repositório esteja limpo quanto a arquivos acidentais, segredos, artefatos locais e alterações não revisadas.
-- [ ] A tag e as notas de lançamento correspondam exatamente ao commit validado.
+Release notes must state: compiler version and commit; Zig and LLVM
+versions actually tested; supported OS and architecture; syntax and
+features actually implemented; commands to build and run the examples;
+known limitations; experimental status and absence of stability guarantees
+for language or ABI.
 
-A Alpha **não** precisa incluir o modelo completo de ponteiros, arrays, slices, C ABI, interoperabilidade Zig, biblioteca padrão completa, `kyn-build` completo, cache incremental ou suporte a múltiplas arquiteturas. Esses recursos só podem ser anunciados como disponíveis quando implementados e testados.
+Do not promise source or ABI compatibility between pre-release versions
+unless explicitly defined and validated.
 
-### 19.3 Escopo declarado da Alpha
+### 19.4 Evolution sequence
 
-As notas de lançamento devem informar:
+| Version | Intended milestone |
+| --- | --- |
+| `v0.1.0-alpha.1` | First vertically functional compiler: frontend, initial semantics, IR, backend, native executable. |
+| `v0.1.0-alpha.2` | Frontend, semantics, diagnostics and regression tests hardened. |
+| `v0.1.0-alpha.3` | First memory features, only if specified, implemented and tested. |
+| `v0.1.0-alpha.4` … `alpha.6` | ABI classification, targets, variadics, function values, packaging — published. |
+| `v0.1.0-beta.1` | Memory model and safety checks with documented scope and comprehensive tests. |
+| `v0.1.0-rc.1` | C ABI and toolchain integrated with real interop tests and met release criteria. |
+| `v0.1.0` | First stabilized experimental version after blockers, documentation and target validation. |
 
-- versão do compilador e commit correspondente;
-- versão de Zig e LLVM efetivamente testadas;
-- sistema operacional e arquitetura suportados;
-- sintaxe e recursos Kyn efetivamente implementados;
-- comandos para compilar e executar os exemplos;
-- limitações conhecidas e recursos ainda ausentes;
-- status experimental e ausência de garantia de estabilidade da linguagem ou ABI.
+The order may be adjusted for technical dependencies. Do not force memory
+features into a release just to match the table; prioritize correcting the
+compiler core.
 
-Não prometa compatibilidade de código-fonte ou ABI entre versões Alpha, a menos que isso seja definido e validado explicitamente.
+### 19.5 Publication procedure
 
-### 19.4 Sequência de evolução sugerida
+For each pre-release:
 
-Os marcos abaixo são uma proposta de roadmap, não uma promessa de funcionalidades ou datas:
+1. Confirm all acceptance criteria for that version are met.
+2. Run the test suite from a clean state.
+3. Review the diff, included files and build metadata.
+4. Update changelog, documentation and release notes.
+5. Record the exact commit being released.
+6. Create an annotated tag following `vX.Y.Z-alpha.N` (or the matching
+   stage).
+7. Publish the release only after confirming the tag points at the
+   validated commit.
+8. If any step fails, do not publish: fix the problem or explicitly
+   record the block.
 
-| Versão | Marco pretendido |
-|---|---|
-| `v0.1.0-alpha.1` | Primeiro compilador verticalmente funcional: frontend, semântica inicial, IR, backend e executável nativo. |
-| `v0.1.0-alpha.2` | Expansão e endurecimento do frontend, semântica, diagnósticos e testes de regressão. |
-| `v0.1.0-alpha.3` | Primeiros recursos de memória, somente se especificados, implementados e testados. |
-| `v0.1.0-beta.1` | Modelo de memória e verificações de segurança com escopo documentado e testes abrangentes. |
-| `v0.1.0-rc.1` | C ABI e toolchain integradas, com testes reais de interoperabilidade e critérios de release atendidos. |
-| `v0.1.0` | Primeira versão experimental estabilizada, após correção dos bloqueadores, documentação e validação dos targets anunciados. |
+Never create release tags early and never move a published tag to another
+commit. Later corrections generate a new pre-release version.
 
-A ordem pode ser ajustada conforme dependências técnicas. Não force recursos de memória para uma Alpha apenas para corresponder à tabela; priorize a correção do núcleo compilador.
+## Initial instruction
 
-### 19.5 Procedimento de publicação
+Start by auditing the environment and the repository. Confirm
+directory, branch, remotes, local and remote state. Check the installed
+versions of Zig, Clang/LLVM and build tools. Then present a technical
+diagnosis and propose the first delivery.
 
-Para cada pré-lançamento:
-
-1. Confirme que todos os critérios de aceitação da versão foram cumpridos.
-2. Execute a suíte de testes a partir de um estado limpo.
-3. Faça uma revisão do diff, dos arquivos incluídos e dos metadados de build.
-4. Atualize changelog, documentação e notas de lançamento.
-5. Registre o commit exato que será lançado.
-6. Crie uma tag anotada seguindo o padrão `vX.Y.Z-alpha.N` ou o estágio correspondente.
-7. Publique a release somente após confirmar que a tag aponta para o commit validado.
-8. Se qualquer etapa falhar, não publique: corrija o problema ou registre explicitamente o bloqueio.
-
-Não crie tags de release antecipadamente nem mova tags já publicadas para outro commit. Correções posteriores devem gerar uma nova versão de pré-lançamento.
-
-
-## Instrução inicial
-
-Comece auditando o ambiente e o repositório. Confirme diretório, branch,
-remotes, estado local e estado remoto. Verifique as versões instaladas
-de Zig, Clang/LLVM e ferramentas de build. Em seguida, apresente um
-diagnóstico técnico e proponha a primeira entrega.
-
-**Prioridade absoluta:** construir uma fundação correta, verificável e
-sustentável para uma linguagem de sistemas que possa evoluir por muitos
-anos.
+**Absolute priority:** build a correct, verifiable and sustainable
+foundation for a systems language that can evolve for many years.

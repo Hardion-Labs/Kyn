@@ -8,8 +8,8 @@ Status words follow [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md): `DONE`
 
 | Area | State found | Decision |
 | --- | --- | --- |
-| `sizeof(T)`, `alignof(T)` | `DONE` for types. LLVM constant expressions (PR #110). | Kept. The LLVM lowering stays the runtime truth. No expression form. |
-| Layout walk | `placeFields` in `sema.zig` computes size, alignment, member slots and the emitted members in one pass. | Reused. Each member's byte offset is stored on `Placed`. No second layout rule. |
+| `sizeof(T)`, `alignof(T)` | `DONE` for types. Originally LLVM constant expressions (PR #110). | **Superseded 2026-12-17 (P0 layout centralization):** the backend now lowers both to integer constants from `aggregateLayoutGuess`, the one frontend layout model. LLVM renders the layout; it no longer decides a value (TD-2 closed). No expression form. |
+| Layout walk | `placeFields` in `sema.zig` computes size, alignment, member slots and the emitted members in one pass. | Reused. Each member's byte offset is stored on `Placed`. No second layout rule — `pathByteOffset` now reads those records instead of re-walking (TD-1 closed). |
 | Constant evaluation | Two evaluators with different overflow rules: `Sema.evalConstInt` (wrapping) and `analyzer.constInt` (`null` on overflow). | Unified in `consteval.zig`. Both are now thin callers (§3, step 4). |
 | Global `const` | An identifier was not a constant, so `const B = A + 1` was rejected (`E0412`). | Resolved on demand, cached on the symbol, cycles reported (§3, step 10). |
 | Diagnostics for constants | `E0503`, `E0504`, `E0505`, in the analyzer only. | Also raised by the checker, through the same evaluator. Same codes. |
@@ -24,7 +24,7 @@ sema    --(types, layout walk, name resolution, const globals)-->  typed AST
           +--> consteval.zig (one evaluator) <----+--- analyzer.zig (flow facts)
           |                                       |
           v                                       v
-IR (layout_query, field_offset)           backend/llvm.zig (constants, const globals)
+IR (integer constants: sizeof/alignof/offsetof)       backend/llvm.zig (constants, const globals)
 ```
 
 Responsibilities:
@@ -35,8 +35,9 @@ Responsibilities:
 - **`consteval.zig`** computes values for everyone. No LLVM, no allocation. It
   never type-checks on its own: an expression is evaluated after it is typed.
 - **Analyzer** asks the same evaluator for provably constant operands.
-- **Backend** emits a reference to a constant global as its value, and an
-  `offsetof` of a promoted member as a constant. Everything else is unchanged.
+- **Backend** emits a reference to a constant global as its value, and
+  `sizeof`/`alignof`/`offsetof` as integer constants computed from the
+  frontend layout model. Everything else is unchanged.
 
 ## 3. Steps and status
 
