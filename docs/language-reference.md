@@ -707,9 +707,15 @@ let version: i32 = 1;
   arrays, string literals, and struct or array initializers whose contents are
   also constant. Function calls, address-of, dereference and non-enum value
   reads are rejected (`E0412`).
+- A `const` global whose initializer is a constant of its declared type is a
+  constant name: a reference to it is its value, computed once, in any
+  declaration order. A `const` that depends on itself, directly or through other
+  constants, is `E0540`, and the message shows the chain. `let` and `var` are never
+  folded. See `constant-expressions.md`.
 - Globals are emitted as LLVM globals with explicit storage; no constructor or
   runtime initialization is generated. Aggregate constants are emitted in the
-  same constant section.
+  same constant section. A reference to a constant global reads no storage: it is
+  the value.
 - A non-exported global is private to its compilation unit: its symbol is
   module-mangled and not link-visible. `export` opts a global into C linkage
   under its source name, with `var` emitting writable storage and `let`/`const`

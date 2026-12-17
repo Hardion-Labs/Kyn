@@ -1,0 +1,2 @@
+const A = A + 1;
+fn main() i32 { return A; }

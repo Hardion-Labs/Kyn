@@ -1,25 +1,33 @@
 # Constant expressions, `offsetof` and `_Static_assert`
 
-Status: **partial**. Implemented and tested for the forms listed below. Not
-implemented: references to constant globals, `_Static_assert` inside a block,
-`sizeof`/`alignof` of an expression, and a target-dependent `usize`. Those are
-in [development/CONSTANT_EVALUATION_ROADMAP.md](development/CONSTANT_EVALUATION_ROADMAP.md).
+Status: **implemented and tested** for the forms below, on `x86_64` Linux and in
+the Debug and ReleaseSafe integration runs. Not implemented: `_Static_assert`
+inside a block, `sizeof`/`alignof` of an expression, and a target-dependent
+`usize`. Those are in
+[development/CONSTANT_EVALUATION_ROADMAP.md](development/CONSTANT_EVALUATION_ROADMAP.md).
 
 ## 1. Where constants are evaluated
 
-`compiler/consteval.zig` is the evaluator. It runs in `sema`, after the
-expression is typed, and before any backend. It does not depend on LLVM, emits
-no code, and does not allocate: a value is a small tagged union returned by
-value. Its only input besides the AST is a layout function, which `sema` supplies.
+`compiler/consteval.zig` is the one evaluator. Every consumer calls it: `sema`
+(array lengths, enum values, match patterns, `_Static_assert`, global
+constants), the flow analyzer (`E0503`–`E0505` on provably constant operands),
+and the backend (a reference to a constant global). It does not depend on LLVM,
+emits no code, and does not allocate: a value is a small tagged union returned
+by value. Its only input besides the AST is a layout function, which `sema`
+supplies, and the analyzer and backend pass the same one.
 
-A `_Static_assert` condition is evaluated there and nowhere else. A constant
-that is used at run time is lowered as ordinary code, and LLVM folds it.
+The evaluator never type-checks on its own. An expression is evaluated after it
+has been typed; a match pattern is not an expression and is never checked here.
+
+A failure keeps its cause. `10 / (3 - 3) == 0` is reported as the division, not
+as "not constant", and a constant that depends on it is not reported again.
 
 ## 2. Values and types
 
 | Kind | Value | Type |
 | --- | --- | --- |
 | integer literal, character literal, enum variant | `i128` | the expression's type |
+| a `const` global whose initializer is constant | the value it was computed to | its declared type |
 | `true`, `false`, comparison, `!`, `&&`, `\|\|` | `bool` | `bool` |
 | `sizeof(T)`, `alignof(T)`, `offsetof(T, m)` | `i128` | `usize` |
 
@@ -42,13 +50,23 @@ the widest value the evaluator holds.
 - **Operand types.** Equality is the only operator on booleans. Ordering and
   arithmetic on booleans, and logical operators on integers, are rejected as
   not constant (`E0532`). `sema` reports type errors before this point.
-- **Not constant.** An identifier, a call, a load, or any expression that needs
-  a run-time value is not a constant (`E0532` for a static assertion).
+- **Not constant.** A call, a load, a `var` or `let`, or any expression that
+  needs a run-time value is not a constant (`E0532` for a static assertion).
+  Only a `const` global is a constant name.
+- **Global constants.** A `const` is computed once, on first reference, from the
+  constants it names, in any declaration order. Its value is cached on its
+  symbol, and each use is that value; no storage is read at run time. A `let` or
+  `var` is never folded.
+- **Cycles.** A `const` that depends on itself, directly or through others, is
+  `E0540`, reported once at the declaration with the chain, for example
+  `constant 'A' depends on itself: A -> B -> A`. Nothing recurses without bound.
+- **Failed dependencies.** A constant that depends on one that already failed is
+  not reported again: the first failure is the one to fix.
 
 ## 4. `offsetof(T, member)`
 
-- `T` is a struct or union. The result is the byte offset of a **direct**
-  member, as a `usize`.
+- `T` is a struct or union. The result is the byte offset of a member, direct or
+  promoted out of an anonymous member, as a `usize`.
 - The offset is the one the layout walk recorded for the aggregate, which is the
   one the emitted LLVM type has. Padding, `packed`, and `align(N)` are applied
   there, as they are for `sizeof`.
@@ -57,10 +75,11 @@ the widest value the evaluator holds.
   slot in the emitted struct (`getelementptr T, ptr null, 0, slot`), so LLVM
   computes it for the target. Nothing is read from the text of the IR.
 - Errors: `E0535` (not a struct or union, or not yet laid out), `E0536` (no such
-  direct member), `E0537` (a bitfield, which has no byte offset), `E0538`
+  member, direct or promoted), `E0537` (a bitfield, which has no byte offset), `E0538`
   (malformed: the member is not a name).
-- Promoted members of anonymous aggregates are not found by name (`E0536`). They
-  need a member path, which the language does not have.
+- A promoted member of an anonymous aggregate is found by the same rule `s.y`
+  uses, and its offset is the sum of the offsets along its path. The backend
+  emits that sum as a constant, because the path has no single slot.
 
 Measured against clang for `x86_64` Linux (`tests/integration/cases/layout_offsetof_static_assert.kyn`):
 
@@ -73,6 +92,11 @@ Measured against clang for `x86_64` Linux (`tests/integration/cases/layout_offse
 | `struct N { u16 x; A inner; u8 z; }` | `inner`, `z` | 4, 12 | 4, 12 |
 | `union U { u8 a; u64 b; }` | `b` | 0 | 0 |
 | `struct E { u64 a; u8 b; }` | `b` | 8 | 8 |
+| `struct S1 { u8 a; struct { u32 y; }; u16 z; }` | `y`, `z` | 4, 8 | 4, 8 |
+| `struct S2 { i32 x; struct { i32 y; i8 z; }; }` | `y`, `z` | 4, 8 | 4, 8 |
+| `struct S3 { u8 a; struct { u8 b; struct { u64 c; }; }; }` | `b`, `c`, size | 8, 16, 24 | 8, 16, 24 |
+
+The promoted rows are in `tests/integration/cases/offsetof_promoted.kyn`.
 
 ## 5. `_Static_assert(condition, "message");`
 
@@ -107,20 +131,26 @@ _Static_assert(offsetof(P, b) == 4, "unexpected field offset");
 | `E0533` | `_Static_assert` condition is not `bool` |
 | `E0534` | `_Static_assert` message is not a string literal |
 | `E0535` | `offsetof` on a type that is not a struct or union, or not laid out |
-| `E0536` | `offsetof` names no direct member |
+| `E0536` | `offsetof` names no member, direct or promoted |
 | `E0537` | `offsetof` names a bitfield |
 | `E0538` | malformed `offsetof` or `_Static_assert` |
+| `E0503` | division or remainder by zero in a constant (also through a constant global) |
+| `E0504` | constant shift amount out of range |
+| `E0505` | constant overflows its type |
+| `E0540` | a `const` global depends on itself; the chain is shown |
 
 ## 7. Known limitations
 
-- Identifiers are not evaluated, so a `const` global cannot be used in a
-  constant expression yet.
 - `_Static_assert` is top-level only.
-- `Sema.evalConstInt` (array lengths, enum values, a match pattern) and
-  `analyzer.constInt` (flow analysis) are older evaluators that predate this
-  one. They are not yet replaced; see the roadmap.
+- A `u128` value above `i128`'s maximum is held as its bit pattern. A literal of
+  that size is accepted for a `u128` type, but a constant of that size is not
+  folded, so it keeps its run-time storage. Arithmetic on such a value is
+  reported as an overflow (`E0505`), not computed.
+- An untyped `const` (`const B = 5;`) has the type `i64`, not a width taken from
+  its use. This is the behaviour before this change. It is reported as `E0462`
+  when the constant is used where an `i32` is expected.
 - The constant evaluator's layout answers come from the layout walk. The emitted
   code's answers come from LLVM. The two are checked against each other by the
   tests above, not by a proof.
 - `usize` is 64 bits on every target the matrix accepts. A 32-bit `usize` is not
-  implemented.
+  implemented: no 32-bit target can be validated here.

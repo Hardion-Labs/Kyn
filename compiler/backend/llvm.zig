@@ -1676,6 +1676,13 @@ pub const Lowering = struct {
         // through this path.
         if (sym.kind == .function) return .{ .func = sym.link_name };
         if (sym.kind == .struct_type or sym.kind == .enum_type) return .none;
+        // A resolved `const` is its value: no storage is read at run time.
+        if (sym.const_value) |value| {
+            return switch (value) {
+                .int => |v| .{ .int = v },
+                .boolean => |b| .{ .boolean = b },
+            };
+        }
         const ty = expr.ty orelse sym.ty;
         const ptr: ir.Value = if (sym.kind == .global)
             .{ .global = self.globals.get(sym.id) orelse return .none }
@@ -2021,6 +2028,10 @@ pub const Lowering = struct {
     /// definition, so no slot is consulted for it.
     fn lowerOffsetQuery(self: *Lowering, expr: *ast.Expr, query: ast.Expr.Kind.OffsetQuery) Error!ir.Value {
         const ty = query.ty orelse return .none;
+        // A promoted member's offset is the sum recorded by the checker along
+        // its path. It is a constant, the same value the checker's assertions
+        // use, so it does not depend on a second walk in the backend.
+        if (query.nested) return .{ .int = @intCast(query.offset orelse return .none) };
         const dst = try self.reg(expr.ty orelse return .none);
         const slot = ty.struct_type.placed[query.field_index].emitted_index;
         try self.emit(.{ .field_offset = .{ .dst = dst, .ty = ty, .slot = slot } });
@@ -2974,6 +2985,12 @@ pub const Lowering = struct {
             .int_lit => |lit| return .{ .int = @bitCast(lit.value) },
             .char_lit => |value| return .{ .int = @intCast(value) },
             .bool_lit => |value| return .{ .boolean = value },
+            .ident => |ident| if (ident.sym) |sym| {
+                if (sym.const_value) |value| return switch (value) {
+                    .int => |v| .{ .int = v },
+                    .boolean => |b| .{ .boolean = b },
+                };
+            },
             .float_lit => |lit| return .{ .float = lit.value },
             .string_lit => |lit| return .{ .string = try self.module.addString(lit.bytes) },
             .null_lit => return .null_ptr,

@@ -564,6 +564,7 @@ pub const Parser = struct {
             .name = name_tok.lexeme,
             .mutable = mutable,
             .is_global = true,
+            .is_const = start.kind == .kw_const,
             .ty_expr = ty_expr,
             .init = init_expr,
         };

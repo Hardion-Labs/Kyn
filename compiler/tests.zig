@@ -13,6 +13,7 @@ test {
     _ = @import("target.zig");
     _ = @import("cli.zig");
     _ = @import("types.zig");
+    _ = @import("consteval.zig");
     _ = @import("sema.zig");
     _ = @import("analyzer.zig");
     _ = @import("ir.zig");

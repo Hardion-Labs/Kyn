@@ -1,0 +1,3 @@
+// Exported constants: one depends on another in the same module.
+export const BASE: i32 = 40;
+export const DERIVED = BASE + 2;

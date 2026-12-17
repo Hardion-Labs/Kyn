@@ -1,0 +1,14 @@
+// Global constants that name other constants, in any declaration order: each
+// value is computed once, from the constants it depends on, and folded into
+// its uses. `N` sizes an array, `C` is a cast that wraps, `M` is a chain of
+// three. No global here is read at run time, so the result is fixed by folding.
+const M = N + 1;
+const C: u8 = (B as u8) + 1;
+const N: i32 = A;
+const A: i32 = 4;
+const B: i32 = A * 3;
+
+fn main() i32 {
+    let buf: [N]i32 = [1, 2, 3, 4];
+    return C as i32 + buf[0] + M - 5;
+}

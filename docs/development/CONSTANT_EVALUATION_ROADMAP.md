@@ -1,107 +1,105 @@
 # Constant evaluation, `offsetof`, `_Static_assert` and target `usize`: roadmap
 
-Audit against `origin/review` at `5aa0413` (PR #110 merged). Status words follow
-[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md): `DONE`, `PARTIAL`, `MISSING`.
+Audit against `origin/review` at `b564362` (PR #111 merged), with this cycle on top.
+Status words follow [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md): `DONE`,
+`PARTIAL`, `MISSING`.
 
-## 1. Audit (before this work)
+## 1. Audit (before this cycle)
 
 | Area | State found | Decision |
 | --- | --- | --- |
-| `sizeof(T)`, `alignof(T)` | `DONE` for types. Lowered as LLVM constant expressions (PR #110). Not usable in a compile-time check. | Keep. The LLVM lowering stays the runtime truth. |
-| Layout walk | `placeFields` in `sema.zig` computes size, alignment, member slots and the emitted LLVM members in one pass. Validated against Clang by `cabi_*` and `align_layout` fixtures. | Reuse it. Store the byte offset it already computes. No second layout rule. |
-| `pathByteOffset` | Walks the same cursor again for promoted members in a test helper. | Left alone. It is a test oracle, not a second source of truth. |
-| Constant evaluation | Two evaluators: `Sema.evalConstInt` (wrapping `+%`, no type checks) and `analyzer.constInt` (returns `null` on overflow, no types). They disagree on overflow. | New evaluator `consteval.zig` with typed rules. Old ones kept for now; see §5. |
-| Diagnostics for constants | `E0503` division by zero, `E0504` shift range, `E0505` overflow, all in the analyzer. | Reused with the same codes. |
-| Builtins | `va_arg`, `atomic_load`, `atomic_store`, `sizeof`, `alignof` are recognised after an identifier; no word is reserved. | `offsetof` follows the same rule. `_Static_assert` is recognised at the start of a declaration. |
-| `usize` | `types.Primitives.init` sets `usize` to `integer(64, false)`. The LLVM lowering of `sizeof`/`offsetof` uses `i64` literally. | Not done in this cycle. See §4. |
-| Documentation | No document described constant evaluation. | `docs/constant-expressions.md`. |
+| `sizeof(T)`, `alignof(T)` | `DONE` for types. LLVM constant expressions (PR #110). | Kept. The LLVM lowering stays the runtime truth. No expression form. |
+| Layout walk | `placeFields` in `sema.zig` computes size, alignment, member slots and the emitted members in one pass. | Reused. Each member's byte offset is stored on `Placed`. No second layout rule. |
+| Constant evaluation | Two evaluators with different overflow rules: `Sema.evalConstInt` (wrapping) and `analyzer.constInt` (`null` on overflow). | Unified in `consteval.zig`. Both are now thin callers (§3, step 4). |
+| Global `const` | An identifier was not a constant, so `const B = A + 1` was rejected (`E0412`). | Resolved on demand, cached on the symbol, cycles reported (§3, step 10). |
+| Diagnostics for constants | `E0503`, `E0504`, `E0505`, in the analyzer only. | Also raised by the checker, through the same evaluator. Same codes. |
+| `usize` | `types.Primitives.init` fixes `usize` at 64 bits. | Not done. See §4. |
 
 ## 2. Architecture
 
 ```
 parser  --(builtin syntax: sizeof, alignof, offsetof, _Static_assert)-->  AST
-sema    --(types, layout walk, diagnostics)-->  typed AST
+sema    --(types, layout walk, name resolution, const globals)-->  typed AST
           |                                       |
-          +--> consteval.zig (values, no LLVM)   |
-          |      used by _Static_assert           |
+          +--> consteval.zig (one evaluator) <----+--- analyzer.zig (flow facts)
+          |                                       |
           v                                       v
-analyzer (flow)                          IR (layout_query, field_offset)
-                                                  |
-                                                  v
-                                       backend/llvm.zig: constant expressions
+IR (layout_query, field_offset)           backend/llvm.zig (constants, const globals)
 ```
 
 Responsibilities:
 
-- **Parser** recognises the syntax and reports `E0538`/`E0534`. It does not check
-  types or values.
-- **Sema** resolves types, finds members, records byte offsets, and reports
-  every semantic diagnostic. It calls the evaluator.
-- **`consteval.zig`** computes values. It has no LLVM dependency, no allocation,
-  and no knowledge of the backend. The layout answer for `sizeof`/`alignof` is
-  passed in as a function.
-- **IR and backend** lower `sizeof`, `alignof` and `offsetof` to LLVM constant
-  expressions, so the emitted code is what LLVM computes for the target.
-  `_Static_assert` produces no IR.
+- **Parser** recognises the syntax and reports `E0538`/`E0534`. No types or values.
+- **Sema** resolves names (including promoted members, by the language's rule),
+  types, layout, and `const` globals. It reports every semantic diagnostic.
+- **`consteval.zig`** computes values for everyone. No LLVM, no allocation. It
+  never type-checks on its own: an expression is evaluated after it is typed.
+- **Analyzer** asks the same evaluator for provably constant operands.
+- **Backend** emits a reference to a constant global as its value, and an
+  `offsetof` of a promoted member as a constant. Everything else is unchanged.
 
 ## 3. Steps and status
 
 | # | Step | Status | Evidence |
 | --- | --- | --- | --- |
-| 1 | Audit and this roadmap | `DONE` | §1, `docs/constant-expressions.md` |
+| 1 | Audit and this roadmap | `DONE` | §1 |
 | 2 | Typed value infrastructure | `DONE` | `compiler/consteval.zig` (`Value`, `Outcome`, `Failure`) |
-| 3 | Evaluator: literals, unary, binary, shifts, casts, short-circuit | `PARTIAL` | `consteval.zig`; no identifiers yet |
-| 4 | Integration with types and diagnostics | `DONE` for `_Static_assert`; `PARTIAL` for the older evaluators | `E0503`–`E0505`, `E0531`–`E0534` fixtures |
-| 5 | Offset from the layout walk | `DONE` | `Placed.byte_offset` in `types.zig`, set in `placeFields` |
-| 6 | `offsetof(T, member)` | `DONE` for direct members of structs and unions | `E0535`–`E0538`; `layout_offsetof_static_assert` |
-| 7 | `_Static_assert` | `DONE` at top level | `E0531`–`E0534`; `static_assert_*` fixtures |
-| 8 | Review of `sizeof`/`alignof` | `PARTIAL` | types only; no expression form, see §4 |
-| 9 | `usize` derived from the target | `MISSING` | §4 |
-| 10 | Integration tests | `DONE` for the cases listed | 408/0 Debug and ReleaseSafe |
-| 11 | Documentation | `DONE` | `constant-expressions.md`, `diagnostics.md`, this file |
-| 12 | Status update | `DONE` | `IMPLEMENTATION_STATUS.md`, `IMPLEMENTATION_ORDER.md`, `IMPLEMENTATION_LOG.md` |
+| 3 | Evaluator: literals, unary, binary, shifts, casts, short-circuit | `DONE` | `consteval.zig` tests; `cases/comptime_width_same`, `const_chain_cross` |
+| 4 | One evaluator: `Sema.evalConstInt` removed; `analyzer.constInt` and `literalIntValue` delegate | `DONE` | `consteval.intValue` is the only integer evaluation |
+| 5 | Failure keeps its cause: `10 / (3 - 3) == 0` is `E0503`, not "not constant" | `DONE` | `errors/static_assert_div_zero`, `errors/const_dep_div_zero` |
+| 6 | Offset from the layout walk | `DONE` | `Placed.byte_offset` in `types.zig`, set in `placeFields` |
+| 7 | `offsetof(T, member)`, direct members | `DONE` | `E0535`–`E0538`; `layout_offsetof_static_assert` |
+| 8 | `offsetof` of a promoted member, by the language's name rule | `DONE` on x86_64 Linux | `cases/offsetof_promoted` (exit 28); values equal to clang |
+| 9 | `_Static_assert` (top level) | `DONE` | `E0531`–`E0534`; `static_assert_*` fixtures |
+| 10 | Global `const`: on-demand resolution, cache, dependency order, cycles (`E0540` with the chain) | `DONE` | `errors/const_cycle_*`, `errors/const_dep_not_constant`, `cases/const_chain_cross`, `cases/const_cross_module` |
+| 11 | Review of `sizeof`/`alignof` | `PARTIAL` | types only; `sizeof(expr)` is not implemented, by decision |
+| 12 | `usize` derived from the target | `MISSING` | §4 |
+| 13 | Documentation | `DONE` | `constant-expressions.md`, `diagnostics.md` (E0540), this file |
 
-## 4. `usize` and the target (step 9): not done
+## 4. `usize` and the target (step 12): not done
 
 Where the pointer width reaches the compiler today, and what would change:
 
-- `types.Primitives.init` fixes `usize` and `isize` at 64 bits. Every
-  `usize`-typed value, literal, cast and `len` field takes that width.
-- `sizeof`/`alignof`/`offsetof` lower to `i64` constants with a literal
-  `ptrtoint ... to i64`. A 32-bit target needs the result width taken from the
-  target.
+- `types.Primitives.init` fixes `usize` and `isize` at 64 bits.
+- `sizeof`/`alignof`/`offsetof` lower to `i64` constants. A 32-bit target needs
+  the result width taken from the target.
 - The ABI classifier assumes 8-byte pointers in several places (`abi.md` §8).
 - The target matrix refuses ILP32 (`target.zig`), so there is no 32-bit target
-  to validate against. Declaring 32-bit support requires a target to compile and
-  run, and a Clang comparison on that target. Neither exists.
+  to validate against. Declaring 32-bit support requires a target that compiles
+  and runs, and a Clang comparison on it. Neither exists here.
 
-Decision for this cycle: `usize` stays 64 bits, the only width the supported
-matrix produces. This is recorded as `MISSING`, not as done.
+Decision: `usize` stays 64 bits, the only width the supported matrix produces.
+Recorded as `MISSING`, not as done. The brief allows a 32-bit target only where
+validation is real; it is not.
 
-## 5. Known debt
+## 5. Known limits
 
-- `Sema.evalConstInt` (array lengths, enum discriminants, match patterns) and
-  `analyzer.constInt` (flow facts) still evaluate on their own. They should call
-  `consteval.eval` so that one rule decides overflow. Changing them changes
-  which programs are accepted, so each change needs its own fixtures.
-- Identifiers are not evaluated. A `const` global used in a constant expression
-  needs a decision on evaluation order and cycles.
-- `offsetof` on a promoted member needs a member path. It is not in the language.
-- `_Static_assert` inside a block is not parsed.
+- `_Static_assert` is top level only.
+- A `u128` value above `i128`'s maximum is held as its bit pattern. It is accepted
+  as a literal of type `u128`, but a constant of that size is not folded, so it
+  keeps its run-time storage. Arithmetic on it is reported as overflow (`E0505`).
+- An untyped `const` (`const B = 5;`) is `i64`, as before this cycle. It gives
+  `E0462` where an `i32` is required.
+- `offsetof` of a promoted member is emitted as a constant, not as a slot access.
+  Its value is checked against clang on x86_64 Linux only.
 
 ## 6. Tests
 
 | Kind | Where | Count |
 | --- | --- | --- |
-| Unit: integer checks and shifts | `consteval.zig` tests | 2 |
-| Positive: layout and static assertions, run-time `offsetof` | `cases/layout_offsetof_static_assert` (exit 5) | 1 |
-| Positive: literal arithmetic against a `usize` | `cases/comptime_width_same` (exit 0) | 1 |
-| Negative: each `_Static_assert` and `offsetof` code | `errors/static_assert_*`, `errors/offsetof_*` | 11 |
-| Clang comparison | Offsets in `constant-expressions.md` §4, from a C program on x86_64 Linux | 7 values |
+| Unit: shifts, checked arithmetic, casts | `consteval.zig` tests (run by `compiler/tests.zig`) | 3 |
+| Positive: layout, static assertions, run-time `offsetof` | `cases/layout_offsetof_static_assert` (exit 5) | 1 |
+| Positive: promoted `offsetof` | `cases/offsetof_promoted` (exit 28) | 1 |
+| Positive: chained globals, cast, array length | `cases/const_chain_cross` (exit 14) | 1 |
+| Positive: globals across modules | `cases/const_cross_module` (exit 44) | 1 |
+| Positive: literal arithmetic against `usize` | `cases/comptime_width_same` (exit 0) | 1 |
+| Negative: static assertions and `offsetof` | `errors/static_assert_*`, `errors/offsetof_*` | 11 |
+| Negative: cycles, overflow and division in globals | `errors/const_cycle_*`, `errors/const_overflow_global`, `errors/const_dep_*` | 6 |
+| Clang comparison | Offsets in `constant-expressions.md` §4, from a C program on x86_64 Linux | 7 + 6 values |
 
 ## 7. Limitations
 
 - Only `x86_64` Linux has been measured against Clang. No other target was run.
 - `sizeof`/`alignof` of an expression is not implemented.
-- The evaluator does not run user code. Calls are `not_constant`, which is a
-  decision: a constant is never the result of running the program.
+- The evaluator does not run user code. A call is `not_constant`, by decision: a
+  constant is never the result of running the program.

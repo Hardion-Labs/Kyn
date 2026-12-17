@@ -132,6 +132,15 @@ pub const Sema = struct {
     /// Discriminator for the llvm_name of a synthesized outcome transport.
     outcome_serial: u32 = 0,
     current_fn: ?*ast.FnDecl = null,
+    /// The `const` globals, by symbol id, so a reference can resolve one on demand.
+    const_decls: std.AutoHashMapUnmanaged(u32, *ast.VarDecl) = .{},
+    /// The `const` globals being resolved, outermost first. A reference to one of
+    /// them that is already here is a cycle, and the stack is the chain shown.
+    const_stack: std.ArrayList(*Symbol) = .empty,
+    /// Set when a constant could not be computed because a constant it depends on
+    /// failed or is cyclic. That failure is already reported at its own
+    /// declaration, so the dependent one must not report it again.
+    const_dep_failed: bool = false,
     /// The target whose C ABI the boundary checks apply. Defaults to the host,
     /// which is the only target the System V classifier is defined for; the
     /// driver sets it from `--target` so a cross-compilation rejects C
@@ -365,6 +374,9 @@ pub const Sema = struct {
                     // source spelling rather than the module-mangled one a
                     // Kyn-only global gets.
                     vd.sym = try self.declareGlobal(vd.name, .global, placeholder, decl.span, decl.is_public, vd.is_export);
+                    if (vd.is_const) {
+                        if (vd.sym) |sym| try self.const_decls.put(self.allocator, sym.id, vd);
+                    }
                     if (!existed) {
                         if (vd.sym) |sym| {
                             sym.mutable = vd.mutable;
@@ -678,10 +690,11 @@ pub const Sema = struct {
                 try self.reporter.err("E0507", variant.span, "enum '{s}' is a tagged union: no variant may declare an explicit value", .{ed.name});
             }
             if (variant.value_expr) |value_expr| {
-                if (try self.evalConstInt(value_expr)) |value| {
-                    next_value = value;
-                } else {
-                    try self.reporter.err("E0407", value_expr.span, "enum variant value must be a constant integer", .{});
+                if (value_expr.ty == null) _ = try self.checkExpr(value_expr, null);
+                switch (try self.constIntOf(value_expr)) {
+                    .value => |value| next_value = value,
+                    .not_constant => try self.reporter.err("E0407", value_expr.span, "enum variant value must be a constant integer", .{}),
+                    .invalid => {},
                 }
             }
             if (!fitsInt(info.backing.intInfo(), next_value)) {
@@ -983,7 +996,62 @@ pub const Sema = struct {
         }
     }
 
+    /// Resolves one global. A `const` is resolved at most once, on demand: a
+    /// reference to it from anywhere (a later declaration, an array length, a
+    /// function body) comes here first. Resolution runs at global scope, whatever
+    /// scope the reference came from, so a local cannot capture a global's name.
     fn resolveGlobal(self: *Sema, vd: *ast.VarDecl) Error!void {
+        const sym = vd.sym orelse return self.resolveGlobalBody(vd, false);
+        if (sym.const_state != .unresolved) return;
+        const is_const = vd.is_const and vd.init != null;
+        if (is_const) {
+            sym.const_state = .resolving;
+            try self.const_stack.append(self.allocator, sym);
+        }
+        const saved_scope = self.scope;
+        const saved_fn = self.current_fn;
+        const saved_dep = self.const_dep_failed;
+        self.scope = null;
+        self.current_fn = null;
+        self.const_dep_failed = false;
+        defer {
+            self.scope = saved_scope;
+            self.current_fn = saved_fn;
+        }
+        try self.resolveGlobalBody(vd, is_const);
+        self.const_dep_failed = saved_dep;
+        if (is_const) {
+            _ = self.const_stack.pop();
+            sym.const_state = if (sym.const_value != null) .done else .failed;
+        } else {
+            sym.const_state = .done;
+        }
+    }
+
+    /// Computes and records the value of a `const` whose initializer is a constant
+    /// of the declared type. Returns true when the question is settled, whether by
+    /// a value or by a diagnostic already reported; false means the initializer is
+    /// not constant and the caller decides what that means.
+    fn recordConstValue(self: *Sema, sym: *Symbol, ty: *Type, init_expr: *ast.Expr) Error!bool {
+        return switch (try self.constEvaluate(init_expr)) {
+            .value => |v| switch (v) {
+                .int => |i| blk: {
+                    if (!ty.isInteger() or ty.* == .comptime_int) break :blk false;
+                    if (!ty.intInfo().fits(i)) break :blk false;
+                    sym.const_value = v;
+                    break :blk true;
+                },
+                .boolean => if (ty.* == .bool) blk: {
+                    sym.const_value = v;
+                    break :blk true;
+                } else false,
+            },
+            .invalid => true,
+            .not_constant => false,
+        };
+    }
+
+    fn resolveGlobalBody(self: *Sema, vd: *ast.VarDecl, is_const: bool) Error!void {
         const explicit_ty: ?*Type = if (vd.ty_expr) |te| try self.resolveType(te) else null;
         if (explicit_ty) |ty| {
             if (ty.* == .void) {
@@ -1003,7 +1071,17 @@ pub const Sema = struct {
                 vd.ty = concrete;
                 if (vd.sym) |sym| sym.ty = concrete;
             }
-            if (!isConstInitializer(init_expr)) {
+            // A `const` whose initializer is a constant of its own type has a
+            // compile-time value; a reference to it is that value, not a load.
+            var decided = false;
+            if (is_const) {
+                if (vd.sym) |sym| {
+                    if (vd.ty) |ty| {
+                        if (ty.* != .invalid) decided = try self.recordConstValue(sym, ty, init_expr);
+                    }
+                }
+            }
+            if (!decided and !isConstInitializer(init_expr) and !(is_const and self.const_dep_failed)) {
                 try self.reporter.err("E0412", init_expr.span, "global initializer for '{s}' must be a constant expression", .{vd.name});
             }
         } else {
@@ -1142,7 +1220,11 @@ pub const Sema = struct {
                 }
                 // A repeated constant can never run either, and silently letting
                 // the later arm win is the same class of hole as a missing `_`.
-                if ((try self.evalConstInt(pattern))) |value| {
+                const pattern_value: ?i128 = switch (try self.constIntOf(pattern)) {
+                    .value => |v| v,
+                    .not_constant, .invalid => null,
+                };
+                if (pattern_value) |value| {
                     if (seen_values.contains(value)) {
                         try self.reporter.err("E0496", pattern.span, "unreachable match arm: the value {d} is already matched above", .{value});
                     } else {
@@ -1534,9 +1616,14 @@ pub const Sema = struct {
             .array => |a| blk: {
                 const elem = try self.resolveType(a.elem);
                 if (a.len) |len_expr| {
-                    const value = (try self.evalConstInt(len_expr)) orelse {
-                        try self.reporter.err("E0423", len_expr.span, "array length must be a constant integer", .{});
-                        break :blk self.prims.invalid;
+                    if (len_expr.ty == null) _ = try self.checkExpr(len_expr, null);
+                    const value = switch (try self.constIntOf(len_expr)) {
+                        .value => |v| v,
+                        .not_constant => {
+                            try self.reporter.err("E0423", len_expr.span, "array length must be a constant integer", .{});
+                            break :blk self.prims.invalid;
+                        },
+                        .invalid => break :blk self.prims.invalid,
                     };
                     if (value <= 0) {
                         try self.reporter.err("E0424", len_expr.span, "array length must be greater than zero", .{});
@@ -1712,6 +1799,20 @@ pub const Sema = struct {
             try self.reporter.err("E0467", expr.span, "type of declaration '{s}' is private to another module", .{ident.name});
             expr.ty = self.prims.invalid;
             return self.prims.invalid;
+        }
+        if (sym.kind == .global and self.const_decls.contains(sym.id)) {
+            switch (sym.const_state) {
+                .unresolved => if (self.const_decls.get(sym.id)) |decl| {
+                    try self.resolveGlobal(decl);
+                    if (sym.const_state == .failed) self.const_dep_failed = true;
+                },
+                .resolving => {
+                    try self.reportConstCycle(sym);
+                    self.const_dep_failed = true;
+                },
+                .failed => self.const_dep_failed = true,
+                .done => {},
+            }
         }
         ident.sym = sym;
         // A function name used in value position is its address: that is what
@@ -2046,23 +2147,37 @@ pub const Sema = struct {
             expr.ty = self.prims.invalid;
             return self.prims.invalid;
         }
-        var found: ?usize = null;
-        for (info.fields, 0..) |field, i| {
-            if (field.name.len != 0 and std.mem.eql(u8, field.name, query.member)) found = i;
-        }
-        const index = found orelse {
+        // The name is resolved by the language's own rule, the one a member
+        // access uses, so a promoted member of an anonymous aggregate is found
+        // by its name here exactly as `s.y` finds it.
+        var path: std.ArrayList(u32) = .empty;
+        defer path.deinit(self.allocator);
+        const leaf = (try self.resolveFieldPath(info, query.member, &path)) orelse {
             try self.reporter.err("E0536", query.member_span, "{s} '{s}' has no member '{s}'", .{ self.aggregateLabel(info), info.name, query.member });
             expr.ty = self.prims.invalid;
             return self.prims.invalid;
         };
-        if (isBitfield(info.fields[index].ty)) {
+        if (isBitfield(leaf.ty)) {
             try self.reporter.err("E0537", query.member_span, "'offsetof' cannot name the bitfield '{s}': a bitfield has no byte offset", .{query.member});
             expr.ty = self.prims.invalid;
             return self.prims.invalid;
         }
         query.ty = ty;
-        query.field_index = @intCast(index);
-        query.offset = info.placed[index].byte_offset;
+        query.field_index = path.items[0];
+        if (path.items.len == 1) {
+            query.offset = info.placed[path.items[0]].byte_offset;
+            query.nested = false;
+        } else {
+            // A promoted member sits inside an anonymous member, so its offset is
+            // the sum of the offsets along the path. The layout walk recorded each
+            // step, and the backend emits this sum as a constant.
+            query.offset = pathByteOffset(ty, path.items) orelse {
+                try self.reporter.err("E0535", expr.span, "'offsetof' needs a complete type, and '{s}' is not laid out yet", .{info.name});
+                expr.ty = self.prims.invalid;
+                return self.prims.invalid;
+            };
+            query.nested = true;
+        }
         expr.ty = self.prims.usize;
         return self.prims.usize;
     }
@@ -2076,20 +2191,15 @@ pub const Sema = struct {
             try self.reporter.err("E0533", sa.condition.span, "a static assertion needs a 'bool' condition, found '{s}'; compare it explicitly", .{self.typeName(cond_ty)});
             return;
         }
-        switch (consteval.eval(sa.condition, layoutOfType)) {
+        switch (try self.constEvaluate(sa.condition)) {
             .value => |value| switch (value) {
                 .boolean => |holds| if (!holds) {
                     try self.reporter.err("E0531", sa.span, "static assertion failed: {s}", .{sa.message});
                 },
                 .int => try self.reporter.err("E0533", sa.condition.span, "a static assertion needs a 'bool' condition", .{}),
             },
-            .failed => |failure| switch (failure) {
-                .not_constant, .incompatible => try self.reporter.err("E0532", sa.condition.span, "the condition of a static assertion must be a constant expression", .{}),
-                .overflow => try self.reporter.err("E0505", sa.condition.span, "constant expression overflows its type", .{}),
-                .division_by_zero => try self.reporter.err("E0503", sa.condition.span, "division by zero in a constant expression", .{}),
-                .remainder_by_zero => try self.reporter.err("E0503", sa.condition.span, "remainder by zero in a constant expression", .{}),
-                .shift_out_of_range => try self.reporter.err("E0504", sa.condition.span, "shift amount is out of range in a constant expression", .{}),
-            },
+            .not_constant => try self.reporter.err("E0532", sa.condition.span, "the condition of a static assertion must be a constant expression", .{}),
+            .invalid => {},
         }
     }
 
@@ -3063,82 +3173,82 @@ pub const Sema = struct {
     // Constant evaluation
     // ------------------------------------------------------------------
 
-    pub fn evalConstInt(self: *Sema, expr: *ast.Expr) Error!?i128 {
-        switch (expr.kind) {
-            .int_lit => |lit| {
-                if (lit.value > @as(u128, @intCast(std.math.maxInt(i128)))) return null;
-                return @intCast(lit.value);
-            },
-            .bool_lit => |value| return if (value) 1 else 0,
-            .char_lit => |value| return @intCast(value),
-            .unary => |unary| {
-                const value = (try self.evalConstInt(unary.operand)) orelse return null;
-                return switch (unary.op) {
-                    .negate => -value,
-                    .bit_not => ~value,
-                    .logical_not => if (value == 0) 1 else 0,
-                    else => null,
-                };
-            },
-            .binary => |binary| {
-                const lhs = (try self.evalConstInt(binary.lhs)) orelse return null;
-                const rhs = (try self.evalConstInt(binary.rhs)) orelse return null;
-                return switch (binary.op) {
-                    .add => lhs +% rhs,
-                    .sub => lhs -% rhs,
-                    .mul => lhs *% rhs,
-                    .div => if (rhs == 0) null else @divTrunc(lhs, rhs),
-                    .mod => if (rhs == 0) null else @rem(lhs, rhs),
-                    .shl => if (rhs < 0 or rhs > 127) null else lhs << @intCast(rhs),
-                    .shr => if (rhs < 0 or rhs > 127) null else lhs >> @intCast(rhs),
-                    .bit_and => lhs & rhs,
-                    .bit_or => lhs | rhs,
-                    .bit_xor => lhs ^ rhs,
-                    .eq => if (lhs == rhs) 1 else 0,
-                    .ne => if (lhs != rhs) 1 else 0,
-                    .lt => if (lhs < rhs) 1 else 0,
-                    .le => if (lhs <= rhs) 1 else 0,
-                    .gt => if (lhs > rhs) 1 else 0,
-                    .ge => if (lhs >= rhs) 1 else 0,
-                    .logical_and => if (lhs != 0 and rhs != 0) 1 else 0,
-                    .logical_or => if (lhs != 0 or rhs != 0) 1 else 0,
-                };
-            },
-            .cast => |cast| {
-                const value = (try self.evalConstInt(cast.operand)) orelse return null;
-                const target = try self.resolveType(cast.target);
-                if (!target.isInteger()) return null;
-                const info = target.intInfo();
-                if (info.bits >= 128) return value;
-                if (info.signed) {
-                    const mask = (@as(i128, 1) << @intCast(info.bits)) - 1;
-                    var truncated = value & mask;
-                    if ((truncated & (@as(i128, 1) << @intCast(info.bits - 1))) != 0) {
-                        truncated -= (@as(i128, 1) << @intCast(info.bits));
-                    }
-                    return truncated;
-                }
-                return value & ((@as(i128, 1) << @intCast(info.bits)) - 1);
-            },
-            .field => |field| {
-                if (field.is_enum_variant) return field.variant_value;
-                if (!field.through_pointer and std.mem.eql(u8, field.name, "len")) {
-                    if (field.base.ty) |bt| {
-                        if (bt.* == .array) return @intCast(bt.array.len);
-                    }
-                    if (field.base.kind == .ident) {
-                        if (self.lookupLocal(field.base.kind.ident.name)) |sym| {
-                            if (sym.ty.* == .array) return @intCast(sym.ty.array.len);
-                        } else switch (try self.resolveModuleName(field.base.span.source_id, field.base.kind.ident.name)) {
-                            .found => |sym| if (sym.ty.* == .array) return @intCast(sym.ty.array.len),
-                            else => {},
-                        }
-                    }
-                }
-                return null;
-            },
-            else => return null,
+    /// A `const` that depends on itself: the chain is named, so the reader sees
+    /// which declaration to break, not just that there is a cycle.
+    fn reportConstCycle(self: *Sema, sym: *Symbol) Error!void {
+        var start: usize = 0;
+        for (self.const_stack.items, 0..) |item, i| {
+            if (item == sym) {
+                start = i;
+                break;
+            }
         }
+        var chain: std.ArrayList(u8) = .empty;
+        for (self.const_stack.items[start..]) |item| {
+            try chain.appendSlice(self.allocator, item.name);
+            try chain.appendSlice(self.allocator, " -> ");
+        }
+        try chain.appendSlice(self.allocator, sym.name);
+        const span = if (self.const_decls.get(sym.id)) |decl| decl.span else return;
+        try self.reporter.err("E0540", span, "constant '{s}' depends on itself: {s}", .{ sym.name, chain.items });
+    }
+
+    /// The outcome of a constant expression in a constant context. `invalid` means
+    /// a diagnostic has been reported for it, so the caller adds none.
+    const ConstValueResult = union(enum) {
+        value: consteval.Value,
+        not_constant,
+        invalid,
+    };
+
+    /// Evaluates a constant expression through the one evaluator. The expression
+    /// must already be type-checked: evaluation reads `expr.ty`, and a pattern is
+    /// not an expression, so this never checks one itself. The rule failures (overflow, division by zero, shift range) are reported
+    /// here with their codes; "not constant" is left to the caller, which knows
+    /// what it needed a constant for.
+    fn constEvaluate(self: *Sema, expr: *ast.Expr) Error!ConstValueResult {
+        return switch (consteval.eval(expr, .{ .layout = layoutOfType })) {
+            .value => |v| .{ .value = v },
+            .failed => |failure| switch (failure) {
+                .not_constant => .not_constant,
+                .incompatible => .invalid,
+                .overflow => blk: {
+                    try self.reporter.err("E0505", expr.span, "constant expression overflows its type", .{});
+                    break :blk .invalid;
+                },
+                .division_by_zero => blk: {
+                    try self.reporter.err("E0503", expr.span, "division by zero in a constant expression", .{});
+                    break :blk .invalid;
+                },
+                .remainder_by_zero => blk: {
+                    try self.reporter.err("E0503", expr.span, "remainder by zero in a constant expression", .{});
+                    break :blk .invalid;
+                },
+                .shift_out_of_range => blk: {
+                    try self.reporter.err("E0504", expr.span, "shift amount is out of range for the left operand's type", .{});
+                    break :blk .invalid;
+                },
+            },
+        };
+    }
+
+    /// An integer constant in a constant context (array length, enum value, match
+    /// pattern). A boolean there is not an integer, so it is `not_constant`.
+    const ConstIntResult = union(enum) {
+        value: i128,
+        not_constant,
+        invalid,
+    };
+
+    fn constIntOf(self: *Sema, expr: *ast.Expr) Error!ConstIntResult {
+        return switch (try self.constEvaluate(expr)) {
+            .value => |v| switch (v) {
+                .int => |i| .{ .value = i },
+                .boolean => .not_constant,
+            },
+            .not_constant => .not_constant,
+            .invalid => .invalid,
+        };
     }
 
     // ------------------------------------------------------------------
@@ -3241,9 +3351,9 @@ pub fn literalUnsignedValue(expr: *ast.Expr) ?u128 {
     };
 }
 
-/// Extract an integer literal value through unary minus/casts.
+/// The integer value of a constant expression, through the one evaluator.
 pub fn literalIntValue(expr: *ast.Expr) ?i128 {
-    return analyzer_mod.constInt(expr);
+    return consteval.intValue(expr, .{ .layout = layoutOfType });
 }
 
 /// How an aggregate travels across the C ABI boundary on `x86_64` Linux.
@@ -3949,6 +4059,8 @@ pub fn isConstInitializer(expr: *ast.Expr) bool {
         .unary => |unary| unary.op != .dereference and unary.op != .address_of and isConstInitializer(unary.operand),
         .binary => |binary| isConstInitializer(binary.lhs) and isConstInitializer(binary.rhs),
         .cast => |cast| isConstInitializer(cast.operand),
+        // A `const` global, once resolved, is a constant: its value is what it names.
+        .ident => |ident| if (ident.sym) |sym| sym.const_value != null else false,
         .field => |field| field.is_enum_variant or (!field.through_pointer and std.mem.eql(u8, field.name, "len") and blk: {
             const bt = field.base.ty orelse break :blk false;
             if (bt.* != .array) break :blk false;
@@ -4440,7 +4552,7 @@ fn resolveFieldPathStatic(
 /// The layout the constant evaluator sees for a type: the same answer
 /// `aggregateLayoutGuess` gives the emitter, which is what `sizeof` is checked
 /// against in the tests.
-fn layoutOfType(ty: *types.Type) ?types.AggregateLayoutValue {
+pub fn layoutOfType(ty: *types.Type) ?types.AggregateLayoutValue {
     const layout = aggregateLayoutGuess(ty) orelse return null;
     return .{ .size = layout.size, .align_ = layout.align_ };
 }
