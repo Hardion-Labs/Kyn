@@ -43,7 +43,7 @@ digits or `_`. Keywords are reserved and cannot be used as identifiers.
 ### 1.4 Keywords
 
 ```
-as      break   const   continue    else    enum    export  extern
+asm     as      break   const   continue    else    enum    export  extern
 false   fn      for     if          import  let     null    private  return
 struct
 true    var     while
@@ -749,11 +749,17 @@ statement =
   | "return" [ expr ] ";"
   | "break" ";"
   | "continue" ";"
+  | "asm" "(" string-literal [ ":" asm-operands
+                               [ ":" asm-operands [ ":" asm-clobbers ] ] ]
+           ")" ";"
   | ("let" | "var" | "const") ident [ ":" Type ] [ "=" expr ] ";"
   | expr ";"
   | ";"
 
 match-arm = ( "_" | expr ) "=>" block
+
+asm-operands = string-literal "(" expr ")" { "," string-literal "(" expr ")" }
+asm-clobbers = string-literal { "," string-literal }
 ```
 
 ### 4.1 Local declarations
@@ -886,6 +892,65 @@ fn copy(dst: *u8, src: *const u8, len: usize) i32 throws CopyError {
   fallible function only if it handles the outcome with `catch`.
 - The value being returned or raised is fully evaluated **before** cleanup
   starts, so a cleanup that mutates a variable cannot change the outcome.
+
+### 4.6 `asm`
+
+`asm` is a statement of inline assembly for the target the program is
+compiled for (x86_64 at first):
+
+```kyn
+asm("nop");
+
+var out: i32 = 0;
+asm("movl %1, %0" : "=r"(out) : "r"(some_i32) : "memory");
+
+var ax: i32 = 0;
+asm("cpuid" : "=a"(ax) : "a"(0) : "ebx", "ecx", "edx");
+```
+
+- **Shape** (GNU order): `asm("template" [ : outputs [ : inputs [
+  clobbers ] ] ]) ;`. Each output and input is a constraint string and a
+  parenthesised expression; each clobber is a bare string. A section may
+  be empty only when a later one exists — `asm("x" :: "r"(v))` has no
+  outputs and one input. Operands are positional: the template refers to
+  them as `%0`, `%1`, … and `%%` is a literal percent. The statement is
+  always opaque to the optimizer (LLVM's `sideeffect`): there is no
+  removable form and no `volatile` marker to ask for one.
+- **Outputs** must be mutable lvalues of integer, pointer or boolean
+  type — a `var` or an assignable path, never a `let`, a temporary, or a
+  bitfield member. **Inputs** are integer, pointer or boolean values. An
+  input with constraint `i` must be an integer literal; an input with
+  constraint `m` must be a pointer (Kyn spells the address explicitly);
+  an untyped literal input takes the default integer type `i32`. The
+  constraint and clobber vocabulary is the target's — `E0543`–`E0547`
+  report a bad template reference, a bad operand, a bad constraint, a
+  bad clobber, or a target with no table.
+- **Evaluation order** (specified, not inherited): output locations are
+  resolved first, inputs are evaluated left to right, read-write (`+`)
+  outputs are read, the assembly runs, and the results are stored left
+  to right.
+- **Memory.** `asm` does not read or write Kyn-level memory unless its
+  clobbers say so. The `"memory"` clobber is a **compiler barrier** — no
+  load or store may move across the statement — and not a hardware fence;
+  ordering the machine's accesses is the template's job (`mfence`,
+  `lock` prefix, …), exactly as in C. See
+  [`memory-model.md`](memory-model.md) §5.
+- **Control flow.** The statement always returns: `asm` does not diverge
+  for reachability. A template that jumps away simply never comes back
+  at run time. A `noreturn fn` whose body ends in such an `asm` therefore
+  needs the `while (true) { asm(...) }` spelling (§4.2's loop rule).
+- **Unchecked by decision.** The compiler checks syntax, lvalues, types,
+  the constraint vocabulary and the clobber vocabulary; it does not check
+  that the template assembles, that the clobbers are complete or
+  accurate, that the instruction exists on the run-time CPU, or what the
+  instructions do to memory, flags or control flow. There is no `unsafe`
+  wrapper — Kyn has no `unsafe` construct to wrap it in
+  ([`design-principles.md`](language/design-principles.md) §6).
+- **Scope today.** Positional operands, x86_64, integer/pointer/boolean
+  operands. Named operands, `asm goto`, floating-point and SIMD classes,
+  and other targets are out of scope for now; the full contract is the
+  design document
+  [`INLINE_ASSEMBLY_DESIGN.md`](development/INLINE_ASSEMBLY_DESIGN.md).
 
 ## 5. Expressions
 
@@ -1350,7 +1415,7 @@ The following are rejected or simply not part of v0.1:
 - implicit numeric conversions and implicit pointer mutability conversion;
 - runtime alignment and full initialization checks;
 - a preprocessor or macros;
-- threads, atomics and inline assembly syntax.
+- threads and compiler intrinsics.
 
 These are future work, not silently accepted extensions.
 

@@ -123,6 +123,7 @@ statement      = block
                | return_statement
                | break_statement
                | continue_statement
+               | asm_statement
                | local_var
                | expression_statement
                | empty_statement
@@ -144,6 +145,18 @@ match_statement = "match" , "(" , expression , ")" , "{" ,
                   [ match_arm , { "," , match_arm } , [ "," ] ] , "}" ;
 
 match_arm      = ( wildcard | pattern ) , "=>" , block ;
+
+(* Inline assembly. The three sections are GNU-ordered: outputs, inputs,
+   clobbers. A section may be empty only when a later one exists. *)
+asm_statement  = "asm" , "(" , string_literal ,
+                 [ ":" , asm_operands ,
+                   [ ":" , asm_operands ,
+                     [ ":" , asm_clobbers ] ] ] ,
+                 ")" , ";" ;
+
+asm_operands   = asm_operand , { "," , asm_operand } ;
+asm_operand    = string_literal , "(" , expression , ")" ;
+asm_clobbers   = string_literal , { "," , string_literal } ;
 
 defer_statement = "defer" , block ;
 

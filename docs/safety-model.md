@@ -162,6 +162,14 @@ compile time:
 - pointer alignment;
 - uninitialized reads that the conservative analysis cannot prove;
 - data races;
+- an `asm` template — that it assembles, that its clobbers are complete or
+  accurate, that the instruction exists on the run-time CPU, and what the
+  instructions do to memory, flags or control flow. This is unchecked **by
+  decision** (`INLINE_ASSEMBLY_DESIGN.md` §7): the compiler checks the
+  static rules only — syntax, lvalue and type rules, the target's
+  constraint and clobber vocabularies (`E0543`–`E0547`) — and Kyn has no
+  `unsafe` construct to wall the rest behind (design-principles §6). The
+  user-facing description is `language-reference.md` §4.6;
 - invalid pointer provenance after integer casts;
 - a bitfield struct laid out beyond the documented C-compatible subset (widths
   summing to at most 8 bits, no non-bitfield member). The layout is deterministic

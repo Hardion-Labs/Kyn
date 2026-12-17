@@ -1,0 +1,18 @@
+// Round trip (design §10 step 4): an input reaches the template, the
+// template writes output lvalues, and the program exits with the result.
+// The second statement exercises an `i` (immediate) input referenced as
+// %1; the first a read-write `+r` output with a register input.
+export fn main() i32 {
+    var a: i32 = 40;
+    var b: i32 = 2;
+    asm("addl %1, %0" : "+r"(a) : "r"(b) : "cc");
+    var seven: i32 = 0;
+    asm("movl %1, %0" : "=r"(seven) : "i"(7));
+    if (a != 42) {
+        return 1;
+    }
+    if (seven != 7) {
+        return 2;
+    }
+    return a;
+}

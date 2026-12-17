@@ -1,12 +1,11 @@
 # Design: inline assembly
 
-Status: **proposed**. This document is the design for statement-level inline
+Status: **implemented**. This document is the design for statement-level inline
 assembly — the roadmap requires a written design *before* any assembly work
-lands, and this is it. Steps 1–3 of §10 (parse, sema, IR and emission) are
-implemented; the status stays `proposed` until every increment in §10 has
-passed its gates. The user-facing description will live in
-[`language-reference.md`](../language-reference.md) when (and only when) the
-feature exists.
+lands, and this is it. All five steps of §10 have landed for x86_64
+(§6's checks as `E0543`–`E0547`, fixtures, and the documentation set); the
+user-facing description lives in
+[`language-reference.md`](../language-reference.md) §4.6.
 
 ## 1. Why this needs a design
 

@@ -1,0 +1,11 @@
+// The `memory` clobber is a compiler barrier (design §4): this template
+// writes Kyn-visible memory through a pointer, the clobber declares it,
+// and the program reads the new value back. run.sh checks the IR carries
+// `~{memory}` on the call and keeps the surrounding store and load on
+// their sides of it.
+export fn main() i32 {
+    var x: i32 = 1;
+    var p: *i32 = &x;
+    asm("movl $99, (%0)" :: "r"(p) : "memory");
+    return x;
+}
