@@ -35,7 +35,9 @@ not run.
 - **Gates (local):** `zig fmt --check` ok (no code touched);
   `check_docs_links.py` 37 files ok; `check_diagnostic_docs.py` 182 codes
   unchanged ok; `zig build` / `zig build test` / integration unaffected
-  (documentation only) and re-run green before the PR. CI runs on the PR.
+  (documentation only) and re-run green before the PR — 424/0 in both
+  profiles. All gates ran in CI on PR #120: **Build and test passed,
+  2m33s**; merged to `review` as `638fd88`.
 
 ## 2026-12-17 — Function attribute: `noreturn` (increment 5)
 
