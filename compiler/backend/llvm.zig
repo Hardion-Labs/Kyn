@@ -4037,12 +4037,18 @@ pub const Emitter = struct {
                 var constraints: std.Io.Writer.Allocating = .init(self.allocator);
                 defer constraints.deinit();
                 const cw = &constraints.writer;
-                for (call_asm.out_constraints, 0..) |constraint, i| {
-                    if (i > 0) try cw.writeAll(",");
+                // Comma only between entries: with no outputs the string
+                // starts at the inputs (or the clobbers), and LLVM rejects
+                // a leading comma ("failed to parse constraints").
+                var first = true;
+                for (call_asm.out_constraints) |constraint| {
+                    if (!first) try cw.writeAll(",");
+                    first = false;
                     try asm_mod.writeOutputConstraint(cw, constraint);
                 }
                 for (call_asm.in_constraints) |constraint| {
-                    try cw.writeAll(",");
+                    if (!first) try cw.writeAll(",");
+                    first = false;
                     try asm_mod.writeInputConstraint(cw, constraint);
                 }
                 for (call_asm.out_constraints, 0..) |constraint, i| {
@@ -4050,10 +4056,14 @@ pub const Emitter = struct {
                     // The tie names the operand it is tied to: outputs are
                     // operands 0..n-1 in source order, so output `i` is
                     // operand `i`.
-                    try cw.print(",{d}", .{i});
+                    if (!first) try cw.writeAll(",");
+                    first = false;
+                    try cw.print("{d}", .{i});
                 }
                 for (call_asm.clobbers) |name| {
-                    try cw.writeAll(",~{");
+                    if (!first) try cw.writeAll(",");
+                    first = false;
+                    try cw.writeAll("~{");
                     try cw.writeAll(name);
                     try cw.writeByte('}');
                 }
@@ -5625,10 +5635,12 @@ test "asm reaches the IR text in every result shape" {
         \\fn main() i32 {
         \\    var a: i32 = 0;
         \\    var b: i32 = 0;
+        \\    var p: *i32 = &a;
         \\    asm("nop");
         \\    asm("movl $7, %0" : "=r"(a));
         \\    asm("cpuid" : "=a"(a), "=b"(b) : "a"(0) : "memory");
         \\    asm("addl $1, %0" : "+r"(a) :: "cc");
+        \\    asm("movl $99, (%0)" :: "r"(p) : "memory");
         \\    return a;
         \\}
     ;
@@ -5669,4 +5681,7 @@ test "asm reaches the IR text in every result shape" {
     // A read-write output arrives as an output plus a tied input, LLVM
     // having no `+` (design §2, the measured encoding).
     try testing.expect(std.mem.indexOf(u8, ll, "\"=r,0,~{cc}\"(i32 ") != null);
+    // With no outputs the string starts at the inputs — no leading comma,
+    // which LLVM rejects ("failed to parse constraints").
+    try testing.expect(std.mem.indexOf(u8, ll, "\"r,~{memory}\"(ptr ") != null);
 }
