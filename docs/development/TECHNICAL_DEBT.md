@@ -5,117 +5,181 @@ the risk, the recommended fix and the priority phase from
 [ROADMAP.md](../roadmap.md). Items are closed only when the code and the
 tests change — deleting a line here requires evidence, not optimism.
 
-Reconciled 2026-12-17 against the source tree (see
+Reconciled 2026-12-17 against the source tree after the P0 layout
+centralization increment (see
 [PROJECT_ARCHITECTURE_AUDIT.md](PROJECT_ARCHITECTURE_AUDIT.md)).
 
-## Open debt
-
-### TD-1 — The member-offset rule is implemented twice in `sema` (P0)
-
-`placeFields` records `Placed.byte_offset`; `pathByteOffset`
-(`sema.zig:4560`) re-implements the same cursor/alignment walk for
-multi-level `offsetof` paths while its comment claims it reads the offsets
-`placeFields` computed. Packed, bitfield and anonymous-member shapes are
-where the two loops can drift, and a drift would silently disagree with
-`abi.md` and the clang measurements.
-
-**Fix:** answer `pathByteOffset` from the `Placed` records, or add a
-differential test asserting both agree for every fixture shape.
-**Status:** open.
-
-### TD-2 — `sizeof`/`alignof` have two evaluators on two layout engines (P0/P1)
-
-Constant contexts answer via `layoutOfType` → `aggregateLayoutGuess`
-(`sema.zig:4555`); lowered code emits an LLVM `getelementptr` constant
-expression (`backend/llvm.zig:3899–3912`) so "the target's layout decides
-the value". Agreement rests on explicit padding in the emitted types plus
-tests, not on one shared computation. This is the duplicated-evaluator
-pattern the architecture rules prohibit.
-
-**Fix:** lower layout queries to constants computed from the sema layout
-model; keep the LLVM form as a differential test against clang.
-**Status:** open.
-
-### TD-3 — `usize`/`isize` are fixed at 64 bits (P2)
-
-`types.zig:690` hardcodes 64-bit `usize`. Correct for every target in the
-matrix (LP64 only), but it must be derived from the target pointer width
-before any 32-bit target is admitted. Tracked by
-`CONSTANT_EVALUATION_ROADMAP.md` §4; no 32-bit target can be validated in
-the current environment.
-
-**Fix:** thread the target pointer width into `Primitives`; admit a 32-bit
-matrix entry only with execution validation. **Status:** open, correctly
-blocked.
-
-### TD-4 — Volatile is partial (P1)
-
-Aggregate assignment through a volatile pointer (`E0498`) and slicing a
-volatile array (`E0499`) are rejected rather than lowered. Correct as an
-honest refusal, but it blocks MMIO structures.
-
-**Fix:** lower both forms as element-wise volatile access, with IR tests.
-**Status:** open.
-
-### TD-5 — Atomics are partial (P1)
-
-Only `atomic_load`/`atomic_store` exist. Exchange, compare-exchange, fetch
-operations, test-and-set, clear and memory fences are missing, and no test
-runs a multi-threaded scenario.
-
-**Fix:** complete the RMW/fence set behind the existing memory-order
-checking (`E0523`–`E0527`); add IR-shape tests and, where possible, a
-two-thread execution test. **Status:** open.
-
-### TD-6 — Backend-owned naming in the semantic type model (P2)
-
-Synthesized types carry `llvm_name` decided in `sema.zig` (336, 722, 761,
-829, 854, 1596). Not an LLVM-type dependency (AD/§2.3 intact), but the
-semantic layer should not own backend mangling.
-
-**Fix:** document as an accepted deviation or move naming to the backend
-keyed by declaration identity. **Status:** open (documentation fix
-accepted first).
-
-### TD-7 — Two user-visible codes are emitted from the backend (P2)
-
-`E0603` and `E0604` (`backend/llvm.zig:1875,1958`) are reachable by user
-code, while `safety-model.md` §4 defines `E06xx` as compiler-internal.
-
-**Fix:** close the gap in sema or reclassify the two codes in
-`docs/diagnostics.md`. **Status:** open.
-
-### TD-8 — No cross-target or hardware execution validation (P4)
-
-Cross objects are inspected (`e_machine`/class) but never executed; there
-is no emulator in CI and no hardware. Freestanding tests are object-level.
-
-**Fix:** add QEMU (or equivalent) to CI for aarch64/riscv64/freestanding
-smoke runs; never claim runtime support from IR generation alone.
-**Status:** open, environment-blocked.
-
-### TD-9 — `std/` has no allocator interface (P3)
-
-`std/core` is four pure modules. Allocators, collections, I/O and OS
-layers do not exist. This is deliberate: the allocator contract must be
-explicit (caller-supplied `*Allocator`, fixed-capacity variants) before any
-collection lands, per the project's non-negotiable principles.
-
-**Fix:** design the allocator interface first (P3.1), then collections that
-take it explicitly. **Status:** open by design.
-
-### TD-10 — Pending language decisions (P2)
-
-- Re-export syntax for modules (current unaliased imports expose only the
-  transitive closure).
-- Any profile-specific check removal (currently forbidden by AD-5; needs a
-  language decision plus profile-specific regressions).
-- `unsafe`-style explicit contexts: not present in v0.1 by decision
-  (`language-design.md` non-goals); revisit only with defined semantics.
-
-**Status:** open, decisions required before code.
+**Classification legend:** `FIXED` · `PARTIAL` · `OPEN` · `DEFERRED` ·
+`N/A`. Every item records root cause, architectural impact, dependencies,
+resolution and validation.
 
 ## Closed debt
 
-None closed in this increment (documentation alignment only; no code
-changes). Closing TD-1 or TD-2 requires tests, not doc edits.
+### TD-1 — The member-offset rule was implemented twice in `sema` — `FIXED` (2026-12-17)
+
+- **Root cause:** `pathByteOffset` re-implemented the field cursor walk to
+  answer `offsetof` for promoted paths, while its comment claimed it read
+  `placeFields`' records. The two walks disagree exactly where a sub-byte
+  bitfield run shares one storage unit: the record walk knows the run
+  occupies one 1/2/4/8-byte unit, the second walk counted each member's own
+  `(bits+7)/8` bytes.
+- **Architectural impact:** a wrong `offsetof` constant over such a struct
+  (e.g. `{u3, u5, struct { … }}` → 2 instead of 1), silently disagreeing
+  with the emitted type and with clang — the audit's "duplicated layout
+  algorithm" class.
+- **Dependencies:** none (self-contained in `sema.zig`).
+- **Resolution:** `pathByteOffset` sums the `Placed` records at each path
+  level; the second cursor walk is deleted.
+- **Validation:** unit test `sema.test "a path offset through a shared
+  bitfield unit reads the placement records"` (4 shapes, clang-measured
+  expectations); static assertions in
+  `tests/integration/cases/layout_offsetof_static_assert.kyn`; runtime
+  clang differential pair `tests/integration/abi/layout_bitfield_offset.{kyn,c,exit}`.
+
+### TD-2 — `sizeof`/`alignof` had two evaluators on two layout engines — `FIXED` (2026-12-17)
+
+- **Root cause:** constant positions folded through
+  `layoutOfType` → `aggregateLayoutGuess`, but lowered code emitted an LLVM
+  `getelementptr` constant expression, delegating the value to LLVM's layout
+  of the emitted type — a second evaluator whose agreement with the frontend
+  rested on tests, not on one implementation.
+- **Architectural impact:** the exact "duplicated constant evaluator" the
+  architecture rules prohibit; a future disagreement would make folded and
+  executed `sizeof` differ inside one program.
+- **Dependencies:** none beyond `backend/llvm.zig` already importing
+  `sema.zig`.
+- **Resolution:** `lowerLayoutQuery`/`lowerOffsetQuery` return integer
+  constants from the frontend model; the IR instructions `layout_query` and
+  `field_offset` and their writer arms are removed; an unsized type reaching
+  the backend is `E0608` (internal), never a guess.
+- **Validation:** unit test `llvm.test "sizeof, alignof and offsetof lower
+  to frontend constants, not LLVM queries"` (asserts the constant `ret`s and
+  the absence of any `getelementptr` in the module); existing `sizeof_*`,
+  `layout_*` and `_Static_assert` fixtures re-run in CI; `kync emit-llvm`
+  inspected locally on the fixtures (offsets appear as `i64 1`/`i64 10`/
+  `i64 2`, zero `getelementptr`).
+
+## Open debt
+
+### TD-3 — `usize`/`isize` are fixed at 64 bits — `OPEN` (P2)
+
+- **Root cause:** `types.zig:690` hardcodes 64-bit `usize`; correct only
+  because the target matrix admits LP64 targets exclusively.
+- **Architectural impact:** any future 32-bit matrix entry would silently
+  disagree with pointer width.
+- **Dependencies:** a 32-bit target that can be executed in validation
+  (none available; Increment 2 of the P0/P1 plan).
+- **Resolution:** thread the target pointer width into `Primitives`; admit
+  a 32-bit entry only with execution validation. Never claim 32-bit support
+  from IR generation alone.
+- **Validation:** unit tests over two target widths plus an executed 32-bit
+  fixture before any matrix change.
+
+### TD-4 — Volatile is partial — `OPEN` (P1, Increment 3)
+
+- **Root cause:** aggregate assignment through a volatile pointer (`E0498`)
+  and slicing a volatile array (`E0499`) were rejected rather than lowered
+  — an honest refusal, but it blocks MMIO structs.
+- **Architectural impact:** MMIO code cannot copy a register block or take
+  a volatile slice; no correctness risk, a capability gap.
+- **Dependencies:** element-wise lowering through the existing volatile
+  load/store path; no layout work required (P0 now stable).
+- **Resolution:** lower both forms as element-wise volatile access where
+  volatile semantics are preservable; keep a precise diagnostic for any
+  form that cannot be lowered correctly.
+- **Validation:** IR tests asserting `load volatile`/`store volatile` for
+  every supported form, MMIO-oriented fixtures, and negative tests for the
+  remaining refusals.
+
+### TD-5 — Atomics are partial — `OPEN` (P1, Increment 4)
+
+- **Root cause:** only `atomic_load`/`atomic_store` with memory orders were
+  built (first slice); RMW operations and fences were never added.
+- **Architectural impact:** no lock-free algorithms, no atomic flags; the
+  memory-order checker (`E0523`–`E0527`) exists and must be extended, not
+  replaced.
+- **Dependencies:** none for the operations themselves; concurrency
+  execution tests need a harness that can validate them reliably.
+- **Resolution:** `atomic_exchange`, `atomic_compare_exchange` (with
+  success/failure ordering rules), `atomic_fetch_{add,sub,and,or,xor}`,
+  test-and-set/clear and fences, mapped to LLVM atomic instructions without
+  strengthening or weakening the requested order.
+- **Validation:** per-operation unit tests, IR-shape tests, negative tests
+  for invalid order combinations, and machine-code inspection where
+  meaningful. Lock-free claims only where measured.
+
+### TD-6 — Backend naming lives in the semantic type model — `OPEN` (P2)
+
+- **Root cause:** synthesized types carry an `llvm_name` string decided in
+  `sema.zig` so the emitter and tests agree on one spelling.
+- **Architectural impact:** none today (a name string, not an LLVM type;
+  the backend-independence rule holds), but the semantic layer should not
+  own backend mangling indefinitely.
+- **Dependencies:** a naming scheme keyed by declaration identity in the
+  backend; touches synthesized-type tests.
+- **Resolution:** document as an accepted deviation (current state) or move
+  naming into the backend keyed by declaration identity.
+- **Validation:** either way, the emitted-IR tests must stay byte-identical
+  or the rename must be deliberate and recorded.
+
+### TD-7 — Two user-visible codes are emitted from the backend — `OPEN` (P2)
+
+- **Root cause:** `E0603` (pointer difference without a known scalar size)
+  and `E0604` (callee without a function signature) are reachable by user
+  code while `safety-model.md` §4 defines `E06xx` as compiler-internal.
+- **Architectural impact:** a semantic gap is surfaced late; diagnostics
+  remain honest, but the stage attribution is wrong.
+- **Dependencies:** closing each gap in sema (may require new sema
+  diagnostics with their own codes).
+- **Resolution:** close the gap in sema, or reclassify the two codes in
+  `docs/diagnostics.md` with a note. `E0608` (added with TD-2) follows the
+  documented internal pattern.
+- **Validation:** negative fixtures for whatever sema diagnostic replaces
+  each; doc-code coverage gate (`check_diagnostic_docs.py`).
+
+### TD-8 — No cross-target or hardware execution validation — `OPEN` (P4, environment-blocked)
+
+- **Root cause:** no emulator in CI and no hardware; cross objects are
+  inspected (`e_machine`/class) but never executed.
+- **Architectural impact:** target claims must stay at "object generation"
+  level; nothing in the compiler is wrong, the evidence is missing.
+- **Dependencies:** QEMU (or equivalent) in CI — not installable from the
+  allowed hosts in this environment.
+- **Resolution:** add an emulator smoke run per target; never claim runtime
+  support from IR generation alone.
+- **Validation:** executed freestanding/cross fixtures in CI before any
+  support-level claim is promoted.
+
+### TD-9 — `std/` has no allocator interface — `OPEN by design` (P3)
+
+- **Root cause:** the allocator contract must be explicit (caller-supplied
+  `*Allocator`, fixed-capacity variants) before any collection lands, per
+  the non-negotiable principles.
+- **Architectural impact:** none; the absence is the correct state until
+  the contract is designed.
+- **Dependencies:** the allocator interface design first (P3.1), then
+  collections that take it explicitly.
+- **Resolution:** design document → interface → collections; every API
+  documents its allocation behavior.
+- **Validation:** freestanding tests proving `core/` stays allocation-free;
+  explicit-allocator tests for each collection.
+
+### TD-10 — Pending language design decisions — `OPEN` (P2, decision required before code)
+
+- **Root cause:** three questions were deliberately left undecided:
+  re-export syntax for modules; any profile-specific check removal
+  (forbidden by AD-5 until a language decision plus profile-specific
+  regressions exist); explicit `unsafe`-style contexts (absent in v0.1 by
+  decision).
+- **Architectural impact:** none while undecided; the risk is an
+  undocumented decision creeping in.
+- **Dependencies:** a design decision recorded in
+  `docs/development/ARCHITECTURE_DECISIONS.md` (or the language spec) for
+  each.
+- **Resolution:** decide each explicitly, in writing, before code.
+- **Validation:** decision record + tests for whatever is decided.
+
+## No longer applicable
+
+None. (The audit's F-1/F-2 findings are tracked here as TD-1/TD-2 and are
+closed above; the `llvm_name` and `E0603`/`E0604` findings remain TD-6/TD-7.)

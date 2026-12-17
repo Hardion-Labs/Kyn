@@ -4546,9 +4546,6 @@ fn resolveFieldPathStatic(
     return null;
 }
 
-/// Byte offset of the member a resolved path lands on. Walks the same offsets
-/// `placeFields` computed, so a test asserting an offset asserts the layout rather
-/// than a second copy of the rule.
 /// The layout the constant evaluator sees for a type: the same answer
 /// `aggregateLayoutGuess` gives the emitter, which is what `sizeof` is checked
 /// against in the tests.
@@ -4557,35 +4554,27 @@ pub fn layoutOfType(ty: *types.Type) ?types.AggregateLayoutValue {
     return .{ .size = layout.size, .align_ = layout.align_ };
 }
 
+/// Byte offset of the member a resolved path lands on, summed from the
+/// `Placed` records `placeFields` wrote. This reads the layout walk rather
+/// than re-deriving it: a second cursor walk disagrees with `placeFields`
+/// whenever a sub-byte bitfield run precedes the field (a run occupies its
+/// 1/2/4/8-byte storage unit, not `(bits+7)/8` bytes per member), which is
+/// exactly how `offsetof` through such a struct used to return a wrong
+/// constant. Every level of the path is a struct field — a bitfield cannot be
+/// a level (it has no byte offset, `E0537`), and a union member is at offset
+/// 0, which is what its `Placed` record holds.
 fn pathByteOffset(ty: *Type, path: []const u32) ?u64 {
     var current_ty = ty;
     var offset: u64 = 0;
     for (path) |index| {
         if (current_ty.* != .struct_type) return null;
         const info = current_ty.struct_type;
-        var cursor: u64 = 0;
-        var found = false;
-        for (info.fields, 0..) |field, i| {
-            const member = aggregateLayoutGuess(field.ty) orelse return null;
-            if (info.is_union) {
-                if (i == index) {
-                    offset += 0;
-                    current_ty = field.ty;
-                    found = true;
-                    break;
-                }
-                continue;
-            }
-            if (!info.is_packed) cursor = std.mem.alignForward(u64, cursor, member.align_);
-            if (i == index) {
-                offset += cursor;
-                current_ty = field.ty;
-                found = true;
-                break;
-            }
-            cursor += member.size;
-        }
-        if (!found) return null;
+        // A level that has not been laid out has no record to read; the
+        // caller turns this into the "not laid out yet" diagnostic.
+        if (info.placed.len != info.fields.len) return null;
+        if (index >= info.placed.len) return null;
+        offset += info.placed[index].byte_offset;
+        current_ty = info.fields[index].ty;
     }
     return offset;
 }
@@ -4671,6 +4660,76 @@ test "an anonymous member occupies its own space and promotes its names" {
                 return error.UnexpectedDiagnostic;
             }
             _ = found;
+        }
+    }
+}
+
+test "a path offset through a shared bitfield unit reads the placement records" {
+    // `a: u3` and `b: u5` share one 1-byte storage unit, so the anonymous
+    // member sits at offset 1. A second cursor walk that adds each member's
+    // own `(bits+7)/8` size counts the shared unit twice and answers 2 — the
+    // divergence this test pins shut. Only promoted members reach this path
+    // (`resolveFieldPathStatic` recurses through anonymous members), so the
+    // cases are all promoted shapes. Measured against clang on x86_64 Linux:
+    //   struct { uint8_t a:3, b:5; struct { int8_t y; }; }        -> y at 1
+    //   packed { uint8_t a:3, b:5; struct { int8_t y; }; }        -> y at 1
+    //   struct { uint8_t a:3, b:5; struct { uint8_t c;
+    //           struct { int8_t w; }; }; }                        -> w at 2
+    //   struct { uint8_t a:3, b:5; struct { uint8_t c;
+    //           struct { int64_t w; }; }; }                       -> w at 16
+    //     (the anonymous member inherits align 8 from the i64 and sits at 8)
+    const cases = [_]struct {
+        decl: []const u8,
+        name: []const u8,
+        member: []const u8,
+        expected: u64,
+    }{
+        .{
+            .decl = "struct M { a: u3, b: u5, struct { y: i8 } }",
+            .name = "M",
+            .member = "y",
+            .expected = 1,
+        },
+        .{
+            .decl = "struct PO { packed struct { a: u3, b: u5, struct { y: i8 } } }",
+            .name = "PO",
+            .member = "y",
+            .expected = 1,
+        },
+        .{
+            .decl = "struct E { a: u3, b: u5, struct { c: u8, struct { w: i8 } } }",
+            .name = "E",
+            .member = "w",
+            .expected = 2,
+        },
+        .{
+            .decl = "struct D { a: u3, b: u5, struct { c: u8, struct { w: i64 } } }",
+            .name = "D",
+            .member = "w",
+            .expected = 16,
+        },
+    };
+    for (cases) |case| {
+        const text = try std.fmt.allocPrint(testing.allocator, "{s}\nfn main() i32 {{ return 0; }}\n", .{case.decl});
+        defer testing.allocator.free(text);
+        var ctx: SemTest = undefined;
+        try ctx.init(text);
+        defer ctx.deinit();
+        try ctx.run();
+        if (ctx.reporter.hasErrors()) return error.UnexpectedDiagnostic;
+        const ty = ctx.typeNamed(case.name) orelse return error.MissingStructType;
+        var path: std.ArrayList(u32) = .empty;
+        defer path.deinit(testing.allocator);
+        _ = (try resolveFieldPathStatic(testing.allocator, ty.struct_type, case.member, &path)) orelse {
+            std.debug.print("{s}: '{s}' did not resolve\n", .{ case.name, case.member });
+            return error.UnexpectedDiagnostic;
+        };
+        // The sum along the path comes from the records `placeFields` wrote,
+        // never from a second walk of the layout rule.
+        const summed = pathByteOffset(ty, path.items) orelse return error.MissingLayout;
+        if (summed != case.expected) {
+            std.debug.print("{s}.{s}: expected {d}, got {d}\n", .{ case.name, case.member, case.expected, summed });
+            return error.UnexpectedDiagnostic;
         }
     }
 }

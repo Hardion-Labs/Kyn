@@ -133,7 +133,7 @@ and the fixture directories).
 
 ## 6. Duplicated implementations and architectural inconsistencies
 
-### F-1 — The member-offset rule exists twice inside `sema` `[DEBT]`
+### F-1 — The member-offset rule exists twice inside `sema` `[CORRECTED 2026-12-17]`
 
 - **Evidence:** `placeFields` (`sema.zig` ~3889) walks the cursor and
   records `Placed.byte_offset`; `pathByteOffset` (`sema.zig:4560`) re-implements
@@ -143,31 +143,38 @@ and the fixture directories).
   rather than a second copy of the rule".
 - **Risk:** packed, bitfield and anonymous-member shapes are exactly where
   the two loops can drift; a drift would silently disagree with `abi.md`
-  and the clang measurements.
-- **Recommended action:** make `pathByteOffset` read the `Placed` records
-  produced by `placeFields` (resolving promoted paths to field indices, which
-  name resolution already does), or add a differential test that asserts
-  `pathByteOffset(ty, path) == info.placed[path[0]].byte_offset` for every
-  fixture shape. Priority **P0** (small, testable).
+  and the clang measurements. The divergence is not hypothetical: over a
+  shared sub-byte bitfield unit (`{u3, u5, …}`) the second walk answers 2
+  where the layout walk placed the member at 1.
+- **Resolution (P0 increment 1):** `pathByteOffset` now sums the `Placed`
+  records at each level of the path; the second cursor walk is gone.
+  Regression test: `sema.test "a path offset through a shared bitfield unit
+  reads the placement records"`; clang differential: the
+  `abi/layout_bitfield_offset` fixture pair; static assertions in
+  `cases/layout_offsetof_static_assert.kyn`.
 
-### F-2 — `sizeof`/`alignof` have two evaluators on two different layout engines `[DEBT]`
+### F-2 — `sizeof`/`alignof` have two evaluators on two different layout engines `[CORRECTED 2026-12-17]`
 
-- **Evidence:** in a constant context the query is answered by
+- **Evidence:** in a constant context the query was answered by
   `layoutOfType` → `aggregateLayoutGuess` (`sema.zig:4555`,
-  `consteval.zig:86`); in lowered code the backend emits an LLVM constant
+  `consteval.zig:86`); in lowered code the backend emitted an LLVM constant
   expression (`getelementptr` trick, `backend/llvm.zig:3899–3912`) and the
-  comment states "the target's layout decides the value". Agreement is
+  comment stated "the target's layout decides the value". Agreement was
   guaranteed by explicit padding entries in the emitted types and by tests,
   not by sharing one computation.
-- **Risk:** this is precisely the "duplicated constant evaluator" class the
+- **Risk:** this was precisely the "duplicated constant evaluator" class the
   project's own architecture rules prohibit; if the emitted type and
-  `aggregateLayoutGuess` ever disagree for a shape, constant-folded and
-  runtime-evaluated `sizeof` return different answers in one program.
-- **Recommended action:** lower `layout_query`/`field_offset` to integer
-  constants computed from the sema layout model (the single source of
-  truth), and keep the LLVM GEP form as a differential test against clang.
-  Priority **P0/P1**; touches `sema.zig`, `backend/llvm.zig`, and the
-  `sizeof_*` fixtures.
+  `aggregateLayoutGuess` ever disagreed for a shape, constant-folded and
+  runtime-evaluated `sizeof` returned different answers in one program.
+- **Resolution (P0 increment 1):** `lowerLayoutQuery` and
+  `lowerOffsetQuery` now return integer constants computed from
+  `aggregateLayoutGuess` / the checker's `Placed` records; the IR
+  instructions `layout_query` and `field_offset` and their LLVM
+  `getelementptr` writer arms are deleted (`ir.zig` documents their absence).
+  An unsized type reaching the backend is `E0608`, not a guess. Pinned by
+  `llvm.test "sizeof, alignof and offsetof lower to frontend constants, not
+  LLVM queries"` (asserts `ret i64 8`/`ret i64 4` and **no**
+  `getelementptr` in the module).
 
 ### F-3 — Backend naming lives in the semantic type model `[DEBT]` (minor)
 
