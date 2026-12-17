@@ -106,6 +106,25 @@ pub const MemoryOrder = enum {
     pub fn fromName(name: []const u8) ?MemoryOrder {
         return std.meta.stringToEnum(MemoryOrder, name);
     }
+
+    /// Whether the ordering is one a read half may use: release and acq_rel
+    /// express a store half only, so a load (and the failure half of a
+    /// compare-exchange) rejects them.
+    pub fn isLoadOrder(self: MemoryOrder) bool {
+        return self == .relaxed or self == .acquire or self == .seq_cst;
+    }
+};
+
+/// The read-modify-write an atomic instruction performs. Shared by the AST
+/// (`atomic_exchange`, `atomic_fetch_*`) and the IR (`atomic_rmw`), so neither
+/// depends on the other, like `MemoryOrder`.
+pub const AtomicRmwOp = enum {
+    xchg,
+    add,
+    sub,
+    bit_and,
+    bit_or,
+    bit_xor,
 };
 
 pub const PointerInfo = struct {

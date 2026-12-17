@@ -17,8 +17,15 @@ to more than one area. Correctness and diagnostics outrank features.
    done (2026-12-17): aggregate assignment through a `*volatile T` lowers as
    one volatile store of the complete value with no read-back, and every
    slice formed from a volatile pointer is refused with `E0499` (slicing and
-   cast forms); see `IMPLEMENTATION_LOG.md`. Next in queue:
-   **Increment 4 — P1 atomics** (TD-5).
+   cast forms); see `IMPLEMENTATION_LOG.md`.
+   **Increment 4 — P1 atomics** (TD-5) is done (2026-12-17):
+   `atomic_exchange`, `atomic_compare_exchange` (success/failure ordering
+   rules), `atomic_fetch_*` and `atomic_fence` lower to
+   `atomicrmw`/`cmpxchg`/`fence` with the requested orderings — never
+   strengthened, never weakened; a relaxed fence emits no instruction; the
+   x86_64 machine code is checked with `objdump`. See
+   `IMPLEMENTATION_LOG.md`. Next in queue: **Increment 5 — function
+   attributes (`noreturn` first)**.
 1. **Validated error handling — landed and merged** (PRs #77, #78 → `review`).
    `throws`/`raise`/`try`/`catch`/`errdefer`, with the transport-identity and
    handler-typing fixes from §66.

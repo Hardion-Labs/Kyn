@@ -210,6 +210,21 @@ pub const Analyzer = struct {
                 try self.checkExpr(atomic.ptr);
                 try self.checkExpr(atomic.value);
             },
+            .atomic_exchange => |atomic| {
+                try self.checkExpr(atomic.ptr);
+                try self.checkExpr(atomic.value);
+            },
+            .atomic_compare_exchange => |atomic| {
+                try self.checkExpr(atomic.ptr);
+                try self.checkExpr(atomic.expected);
+                try self.checkExpr(atomic.desired);
+            },
+            .atomic_fetch => |atomic| {
+                try self.checkExpr(atomic.ptr);
+                try self.checkExpr(atomic.value);
+            },
+            // A fence has no sub-expression to read.
+            .atomic_fence => {},
             .slice => |slice| {
                 try self.checkExpr(slice.base);
                 if (slice.start) |start_expr| try self.checkExpr(start_expr);

@@ -6,6 +6,68 @@ not run.
 
 ---
 
+## 2026-12-17 — P1 atomics: exchange, compare-exchange, fetch operations, fences (TD-5)
+
+- **Area:** compiler atomics (P1 increment 4 of the P0/P1 plan).
+- **What changed (code):**
+  - `types.zig` — `AtomicRmwOp` (shared by the AST and the IR, like
+    `MemoryOrder`) and `MemoryOrder.isLoadOrder()`.
+  - `ast.zig` / `parser.zig` — four new builtin forms recognized in call
+    position, no word reserved: `atomic_exchange(p, v, order)`,
+    `atomic_compare_exchange(p, &expected, desired, success, failure)`,
+    `atomic_fetch_{add,sub,and,or,xor}(p, v, order)` and
+    `atomic_fence(order)`. `E0524` covers the new arities, `E0525` the new
+    reserved names, `E0523` reads both compare-exchange orders.
+  - `sema.zig` — checks per operation: exchange and the fetch operations
+    accept every order (each reads and writes); the compare-exchange failure
+    half must be a load ordering and no stronger than its success half
+    (`orderStronger`, the C11/LLVM lattice: `acquire` under `release` is
+    allowed, `seq_cst` under either one-sided half is not) — `E0527`; a
+    fetch needs an integer element and the expected operand a pointer to the
+    target's type — `E0526`; const targets — `E0442`. The order checker was
+    extended in place, not replaced.
+  - `ir.zig` / `backend/llvm.zig` — `atomic_rmw`, `cmpxchg` and `fence`
+    instructions; the lowering emits `atomicrmw`, `cmpxchg` (with the
+    observed-value write-back clang also emits) and `fence`. A relaxed fence
+    emits **no instruction**: C11 defines it as ordering no access, and a
+    stronger fence would invent an ordering the source did not ask for. A
+    `*volatile T` keeps both properties (`atomicrmw volatile`, `cmpxchg
+    volatile`).
+- **Semantics recorded (§5.12, now "Atomic operations"):** operations table,
+  the order rules for every operation, test-and-set/clear as the
+  exchange/store pattern on a one-byte object (C11's `atomic_flag` follows
+  the same route), and lock-free statements only where `objdump` measures
+  them.
+- **Tests:** parser (all builtins parse; `E0523`/`E0524`/`E0525` on the new
+  names); sema (`expectClean` for the valid forms plus four negatives: a
+  release failure, a failure stronger than its success, a fetch on a pointer
+  element, a mismatched expected pointer); `zig build test` IR test asserting
+  the orderings as written and exactly one `fence` (seq_cst emitted, relaxed
+  not); positive case `tests/integration/cases/atomic_rmw.kyn` (all six
+  read-modify-writes, both compare-exchange outcomes, both fences; exit 130);
+  `run.sh` IR greps and an `objdump` machine-code check (`xchg` and locked
+  fetch instructions on x86_64 — the only place a lock-free statement is
+  made).
+- **Local toolchain note:** `clang` is absent, but Zig 0.17.0's bundled
+  clang runs through a `zig cc` shim, which made two extra local checks
+  possible: the emitted `.ll` is parsed by LLVM (`zig cc -c`) and the full
+  integration suite runs — **422/0 in Debug and 422/0 in ReleaseSafe**. CI
+  remains the authority for the integration gate.
+- **Gates (local, Zig 0.17.0):** `zig fmt --check build.zig compiler
+  build-system tools` ok; `zig build` ok; `zig build test` 196/196;
+  `check_docs_links.py` 36 files ok; `check_diagnostic_docs.py` 181 codes ok
+  (no new codes: the existing five cover the new surface); integration
+  422/0 Debug and 422/0 ReleaseSafe (shim toolchain, informational).
+- **Also this turn:** PR #117 promoted the then-current `review` state
+  (increments 1–3) to `main` — CI pass 2m57s, merged as `d01d03c`. The
+  GitHub merge API returned 500s for about 25 minutes (all methods,
+  including REST); the merge succeeded unchanged once the service
+  recovered.
+- **Not done:** threads and a concurrency harness (v0.1 has no threads,
+  memory-model §5); a distinct `atomic_flag` type (documented as the
+  exchange/store pattern instead); 128-bit atomics (rejected by `E0526`, as
+  before).
+
 ## 2026-12-17 — P1 volatile: aggregate assignment lowered, slice-cast hole closed (TD-4)
 
 - **Area:** compiler volatile lowering (P1 increment 3 of the P0/P1 plan).
@@ -48,6 +110,9 @@ not run.
   ok; `kync check` over every fixture: all positive cases ok, all negative
   cases fail with their recorded code. Integration (`run.sh`, needs clang)
   is CI-only and not claimed locally.
+  Both ran in CI on PR #116: **Build and test passed, 4m7s** — fmt, build,
+  unit tests, integration in Debug and ReleaseSafe, and the doc gates.
+  Merged to `review` as `8bf2bea`.
 - **Not done:** slices carrying `volatile` (by design, see §5.11); per-field
   granularity for a single aggregate store (use member assignment); any
   change to compound assignment, which was already a volatile

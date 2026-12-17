@@ -45,9 +45,11 @@ testable and useful to more than one area. One item per cycle.
 
 - [x] Complete volatile lowering (aggregate assignment) and close the
       slice-cast hole — TD-4; forming a slice from volatile memory stays
-      rejected by design (§5.11).
-- [ ] Complete atomics: exchange, compare-exchange, fetch operations,
-      fences — TD-5, with generated-code tests.
+      rejected by design (§5.11). Full CI suite green on PR #116, 4m7s;
+      merged as `8bf2bea`.
+- [x] Complete atomics: exchange, compare-exchange, fetch operations,
+      fences — TD-5, with generated-code tests (IR-shape test, `objdump`
+      machine-code check, negative order tests; `atomic_rmw` case exits 130).
 - [ ] Inline assembly, compiler intrinsics, `noreturn`, calling-convention
       and section/export attributes — each with semantic and IR tests.
 - [ ] Control-flow completeness decision (`switch` vs `match`; `do`,

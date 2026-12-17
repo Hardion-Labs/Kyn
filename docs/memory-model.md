@@ -183,9 +183,12 @@ Enums use their declared integer backing type as their representation.
 
 ## 5. Concurrency and atomics
 
-v0.1 has no threads. Atomic loads and stores with a memory order exist through
-`atomic_load` and `atomic_store` (§5.12 of the language reference). Read-modify-
-write operations and fences do not exist yet. Volatile access exists through
+v0.1 has no threads. The atomic operations with a memory order exist through
+`atomic_load`, `atomic_store`, `atomic_exchange`,
+`atomic_compare_exchange`, the `atomic_fetch_*` operations and
+`atomic_fence` (§5.12 of the language reference); every operation carries the
+ordering it was given, and the compare-exchange failure rules are checked at
+compile time. Volatile access exists through
 `*volatile T` pointers (§5.11), which is not a synchronization primitive. Programs that call into platform threading APIs do so through
 `extern` declarations and are responsible for synchronization. The compiler
 does not reorder source-level loads and stores beyond what LLVM's optimizer is
