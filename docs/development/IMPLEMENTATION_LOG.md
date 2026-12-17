@@ -6,6 +6,61 @@ not run.
 
 ---
 
+## 2026-12-17 — P0 layout centralization: one frontend layout model (TD-1, TD-2)
+
+- **Area:** compiler layout architecture (P0 increment 1 of the P0/P1 plan).
+- **What changed (code):**
+  - `sema.zig` — `pathByteOffset` now sums the `Placed` records each level
+    of a promoted member's path; the second cursor walk is deleted. This
+    also fixes a live bug: over a shared sub-byte bitfield unit (`{u3, u5,
+    struct { … }}`) the old walk answered 2 where `placeFields` placed the
+    member at 1, so `offsetof` returned a constant that disagreed with the
+    emitted type and with clang.
+  - `backend/llvm.zig` — `lowerLayoutQuery`/`lowerOffsetQuery` return
+    integer constants from `aggregateLayoutGuess` / the checker's offset;
+    the LLVM `getelementptr` forms are gone. A layout query for an unsized
+    type is the new internal `E0608` (documented), never a guess.
+  - `ir.zig` — the `layout_query` and `field_offset` instructions and their
+    writer arms are removed; the IR no longer has a layout query to ask.
+- **What changed (tests):**
+  - `sema.test "a path offset through a shared bitfield unit reads the
+    placement records"` — 4 clang-measured shapes (aligned, packed, two
+    nesting depths); fails against the old walk.
+  - `llvm.test "sizeof, alignof and offsetof lower to frontend constants,
+    not LLVM queries"` — asserts `ret i64 8`/`ret i64 4` and **no**
+    `getelementptr` anywhere in the module.
+  - `cases/layout_offsetof_static_assert.kyn` — static assertions for the
+    shared-unit shapes (`BF.y == 1`, `BD.w == 2`); the stale comment
+    pointing at a non-existent `.c` twin now names the real differential.
+  - New runtime clang differential: `abi/layout_bitfield_offset.{kyn,c,exit}`
+    — Kyn and clang each compute a checksum of three `offsetof` values over
+    shared-bitfield shapes; exit 0 only when the layouts agree.
+- **What changed (docs):** `compiler-architecture.md` gained "The layout
+  model"; `constant-expressions.md` §4, `CONSTANT_EVALUATION_ROADMAP`,
+  `IMPLEMENTATION_STATUS`, the audit (F-1/F-2 marked corrected), this log
+  and `TECHNICAL_DEBT.md` (TD-1/TD-2 closed with root cause, impact,
+  dependencies, resolution, validation); `diagnostics.md` + `E0608`;
+  `AGENTE.md` and `design-principles.md` no longer call F-1/F-2 open.
+- **What was actually executed (local, Zig 0.17.0 from the `ziglang` PyPI
+  wheel — no Zig existed in this environment before this increment):**
+  - `zig fmt --check build.zig compiler build-system tools` — clean.
+  - `zig build` — success.
+  - `zig build test` — **all tests pass**, including the two new unit tests
+    (the new sema test was observed failing while its expectations were
+    wrong, proving it runs).
+  - `kync check` on both touched fixtures — ok.
+  - `kync emit-llvm` on `abi/layout_bitfield_offset.kyn` — offsets appear
+    as `i64 1`, `i64 10`, `i64 2`; zero `getelementptr` in the module.
+  - `check_docs_links.py`, `check_diagnostic_docs.py` — pass (182 codes).
+- **Not executed here:** `zig build integration` (needs clang, absent in
+  this sandbox) and `check_versions.py` (needs built binaries on PATH — the
+  suite runs in CI). The ABI differential fixture is therefore validated by
+  CI, not locally.
+- **Not changed:** no language surface change; every existing fixture keeps
+  its expected values (they were already the frontend's numbers).
+
+---
+
 ## 2026-12-17 — master alignment: audit, identity and documentation consolidation
 
 - **Area:** architecture audit, identity, documentation.

@@ -6,6 +6,13 @@ to more than one area. Correctness and diagnostics outrank features.
 
 ## Now
 
+0. **P0 layout centralization — done (2026-12-17)** (audit F-1/F-2, TD-1/TD-2
+   closed): `pathByteOffset` reads the `Placed` records; `sizeof`/`alignof`/
+   `offsetof` lower to frontend constants and the IR layout-query
+   instructions are gone. Unit tests + `abi/layout_bitfield_offset` clang
+   differential + static assertions; see `IMPLEMENTATION_LOG.md`. Next in
+   queue: **Increment 2 — P0 target consistency** (TD-3, needs a validatable
+   32-bit target), then **Increment 3 — P1 volatile** (TD-4).
 1. **Validated error handling — landed and merged** (PRs #77, #78 → `review`).
    `throws`/`raise`/`try`/`catch`/`errdefer`, with the transport-identity and
    handler-typing fixes from §66.

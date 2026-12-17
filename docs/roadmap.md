@@ -27,12 +27,18 @@ testable and useful to more than one area. One item per cycle.
       ([language/design-principles.md](language/design-principles.md)),
       agent instructions ([../AGENTE.md](../AGENTE.md)),
       [TECHNICAL_DEBT.md](development/TECHNICAL_DEBT.md).
-- [ ] Unify the member-offset rule in `sema` (audit F-1 / TD-1) with a
-      differential test.
-- [ ] Make the sema layout model the single evaluator for
-      `sizeof`/`alignof`/`offsetof` in lowered code (audit F-2 / TD-2).
+- [x] Unify the member-offset rule in `sema` (audit F-1 / TD-1) with a
+      differential test — done 2026-12-17: `pathByteOffset` reads the
+      `Placed` records; unit test + `abi/layout_bitfield_offset` clang
+      differential + static assertions.
+- [x] Make the sema layout model the single evaluator for
+      `sizeof`/`alignof`/`offsetof` in lowered code (audit F-2 / TD-2) —
+      done 2026-12-17: backend returns frontend constants; the IR layout
+      query instructions are deleted; `E0608` internal backstop.
 - [ ] Re-run `zig build test` + `zig build integration` and record results
-      in [IMPLEMENTATION_LOG.md](development/IMPLEMENTATION_LOG.md).
+      in [IMPLEMENTATION_LOG.md](development/IMPLEMENTATION_LOG.md)
+      (`zig build test` green locally on 2026-12-17 with Zig 0.17.0;
+      integration runs in CI — record when the increment's CI is green).
 
 ### P1 — Core systems capabilities
 

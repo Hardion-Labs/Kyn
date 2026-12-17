@@ -71,15 +71,22 @@ the widest value the evaluator holds.
   one the emitted LLVM type has. Padding, `packed`, and `align(N)` are applied
   there, as they are for `sizeof`.
 - A union member is at offset `0`.
-- At run time the same value is an LLVM constant expression over the member's
-  slot in the emitted struct (`getelementptr T, ptr null, 0, slot`), so LLVM
-  computes it for the target. Nothing is read from the text of the IR.
+- The value is answered by the frontend layout model in every position — in a
+  constant expression and at run time alike. The backend lowers it to an
+  integer constant from the checker's own record of the offset; LLVM never
+  computes a language-level offset, and nothing is read from the text of the
+  IR. (Before this was unified, a direct member's offset reached the backend
+  as an LLVM `getelementptr` constant expression — a second evaluator whose
+  agreement with the layout walk rested on tests alone.)
 - Errors: `E0535` (not a struct or union, or not yet laid out), `E0536` (no such
   member, direct or promoted), `E0537` (a bitfield, which has no byte offset), `E0538`
   (malformed: the member is not a name).
 - A promoted member of an anonymous aggregate is found by the same rule `s.y`
-  uses, and its offset is the sum of the offsets along its path. The backend
-  emits that sum as a constant, because the path has no single slot.
+  uses, and its offset is the sum of the offsets along its path — summed from
+  the `Placed` records the layout walk wrote at each level, never from a
+  second walk of the layout rule (a shared sub-byte bitfield unit is where a
+  second walk disagrees; `abi/layout_bitfield_offset` pins the difference
+  against clang).
 
 Measured against clang for `x86_64` Linux (`tests/integration/cases/layout_offsetof_static_assert.kyn`):
 

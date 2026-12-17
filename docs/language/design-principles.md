@@ -139,9 +139,13 @@ generation succeeds.
   resolution → semantic analysis → constant evaluation → typed IR →
   backend → object/executable.
 - No semantic decisions in the lexer; no type checking in the backend; one
-  constant evaluator; one layout algorithm per query (see
+  constant evaluator; one layout algorithm per query (the audit's F-1/F-2
+  deviations were closed 2026-12-17: `pathByteOffset` reads the placement
+  records and `sizeof`/`alignof`/`offsetof` lower to frontend constants —
+  see
   [../development/PROJECT_ARCHITECTURE_AUDIT.md](../development/PROJECT_ARCHITECTURE_AUDIT.md)
-  F-1/F-2 for the known deviations to close).
+  and [../compiler-architecture.md](../compiler-architecture.md) "The layout
+  model").
 - The language specification is independent of LLVM; LLVM is an
   implementation backend, not the definition of Kyn, and another backend
   must remain possible.

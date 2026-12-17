@@ -231,6 +231,7 @@ Warnings:
 | `E0605` | internal: unsupported cast from the semantic layer |
 | `E0606` | internal: expected an aggregate initializer |
 | `E0607` | internal: a synthesized outcome transport could not be laid out or is missing |
+| `E0608` | internal: a layout query reached the backend for a type the frontend does not size |
 
 `E0604` and `E0607` are user-facing only in the sense that they are reported as
 `internal` rather than as source errors; reaching either indicates a compiler
