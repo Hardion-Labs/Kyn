@@ -1,5 +1,9 @@
 # Kyn language design
 
+> The binding identity and the non-negotiable principles live in
+> [language/design-principles.md](language/design-principles.md). This
+> document explains the rationale and shape that follow from it.
+
 ## Philosophy
 
 > **Explicit Control. Verifiable Safety. Predictable Performance.**
@@ -142,6 +146,8 @@ are public by default and `private` restricts cross-file access.
 
 ## Related documents
 
+- [Design principles (binding identity)](language/design-principles.md)
+- [Specification index](language/README.md)
 - [Language reference](language-reference.md)
 - [Grammar](grammar.ebnf)
 - [Type system](type-system.md)
