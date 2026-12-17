@@ -48,6 +48,9 @@ not run.
   ok; `kync check` over every fixture: all positive cases ok, all negative
   cases fail with their recorded code. Integration (`run.sh`, needs clang)
   is CI-only and not claimed locally.
+  Both ran in CI on PR #116: **Build and test passed, 4m7s** — fmt, build,
+  unit tests, integration in Debug and ReleaseSafe, and the doc gates.
+  Merged to `review` as `8bf2bea`.
 - **Not done:** slices carrying `volatile` (by design, see §5.11); per-field
   granularity for a single aggregate store (use member assignment); any
   change to compound assignment, which was already a volatile
