@@ -721,3 +721,50 @@ not run.
 - **Not done:** identifiers in constant expressions, block-level `_Static_assert`,
   folding the two older evaluators, `sizeof` of an expression, `usize` from the
   target (fixed at 64 bits), validation on any target but x86_64 Linux.
+
+## Constant evaluation: one evaluator, `const` globals, promoted `offsetof` (Fase 1, third slice)
+
+- **Audit:** `compiler/`, `docs/`, `tests/integration/` and the commits after PR #111
+  were read. Code and tests were the source; the docs had said that identifiers and
+  the two evaluators were still separate, which was true then and is now updated.
+- **One evaluator:** `Sema.evalConstInt` is removed. `analyzer.constInt`,
+  `literalIntValue` and the checker all call `consteval`. The analyzer and the
+  checker pass the same layout function, so `sizeof`/`alignof` answer the same in
+  both. Before this, the analyzer missed `10 / (sizeof(u32) - 4)` (E0503 now).
+- **Failures keep their cause:** an operand's failure is passed up. `10 / (3 - 3) == 0`
+  is `E0503` at the division, not "not constant".
+- **`const` globals:** a `const` with a constant initializer of its declared type is
+  resolved on first reference, its value cached on the symbol, and every use is that
+  value. Order of declarations does not matter. A cycle is `E0540`, reported once at
+  the declaration with the chain (`A -> B -> A`). A constant that depends on a failed
+  one is not reported again. `isConstInitializer` now accepts an identifier that
+  names a constant; `Symbol.const_state` and `const_value` carry the state.
+- **Promoted `offsetof`:** the name is resolved by `resolveFieldPath`, the rule `s.y`
+  already uses. The offset is the sum along the path (`pathByteOffset`), emitted as a
+  constant. Checked against clang on x86_64 Linux: `S1.y=4 S1.z=8`, `S2.y=4 S2.z=8`,
+  `S3.b=8 S3.c=16 size=24`.
+- **Found and fixed while testing:** (1) the evaluator type-checked match patterns
+  (`Shape.Circle(r)`), reporting `r` as unknown: patterns are not expressions, so the
+  evaluator no longer checks on its own; enum values and array lengths check
+  explicitly. (2) A `u128` literal above `i128::MAX` was reported as overflow in
+  `const X: u128 = ...`; it is now held as its bit pattern and not folded, which keeps
+  the old run-time storage (`cabi_exported_wide_global`).
+- **Not done:** `usize` from the target (no 32-bit target can be validated here;
+  `target.zig` refuses ILP32). `sizeof(expr)` (by decision). `_Static_assert` in a
+  block. Validation on any target other than x86_64 Linux.
+- **Diagnostics:** `E0540` added to `docs/diagnostics.md`; `check_diagnostic_docs.py`
+  covers 181 codes.
+- **Tests added:** `errors/const_cycle_direct|typed|self`, `errors/const_overflow_global`,
+  `errors/const_dep_div_zero`, `errors/const_dep_not_constant`,
+  `cases/const_chain_cross` (exit 14), `cases/const_cross_module` (exit 44, with
+  `modules/const_base.kyn`), `cases/offsetof_promoted` (exit 28). Unit: the three
+  `consteval` tests now run, through `compiler/tests.zig`.
+- **Gates:** `zig fmt --check compiler tools` ok; `zig build test` 183/183 unit tests;
+  `zig build integration` 417/0 in Debug; `zig build integration -Doptimize=ReleaseSafe`
+  417/0 on the rerun. One ReleaseSafe run before that showed 416/1 on
+  `elf header and sections`, an ELF inspection check that does not touch constants. It
+  did not reproduce: the rerun passed, and 40 consecutive runs of the same command
+  sequence passed. Its cause is not known; it is recorded as an intermittent failure,
+  not as a fix.
+- **Toolchain note:** Zig 0.17.1 at `/tmp/zigenv/lib/python3.11/site-packages/ziglang/zig`
+  (the `/tmp/zigenv/bin` directory has no compiler).

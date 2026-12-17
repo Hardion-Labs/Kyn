@@ -56,10 +56,11 @@ to more than one area. Correctness and diagnostics outrank features.
    from the allowed hosts, so that last step is blocked.
 
 10. **Constant evaluation, `offsetof`, `_Static_assert` — partial** (`CONSTANT_EVALUATION_ROADMAP.md`,
-   `constant-expressions.md`). Typed evaluator, `offsetof` from the layout walk,
-   top-level `_Static_assert`. Still open: identifiers in constants, block-level
-   `_Static_assert`, folding the two older evaluators into one, and a
-   target-derived `usize`.
+   `constant-expressions.md`). One typed evaluator for every consumer; `const` globals
+   (on-demand, cached, cycles reported as `E0540`); promoted-member `offsetof`
+   (x86_64 Linux, against clang); top-level `_Static_assert`. Still open:
+   `_Static_assert` in a block, `sizeof` of an expression, and a target-derived
+   `usize` (no 32-bit target can be validated here).
 
 ## Blocked
 

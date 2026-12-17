@@ -1,0 +1,16 @@
+// offsetof of promoted members of anonymous aggregates, found by the same rule
+// `s.y` uses. The values were compared with clang on x86_64 Linux:
+// S1.y=4 S1.z=8, S2.y=4 S2.z=8, S3.b=8 S3.c=16 (docs/constant-expressions.md, section 4).
+struct S1 { a: u8, struct { y: u32 }, z: u16 }
+struct S2 { x: i32, struct { y: i32, z: i8 } }
+struct S3 { a: u8, struct { b: u8, struct { c: u64 } } }
+_Static_assert(offsetof(S1, y) == 4, "S1.y");
+_Static_assert(offsetof(S1, z) == 8, "S1.z");
+_Static_assert(offsetof(S2, y) == 4, "S2.y");
+_Static_assert(offsetof(S2, z) == 8, "S2.z");
+_Static_assert(offsetof(S3, b) == 8, "S3.b");
+_Static_assert(offsetof(S3, c) == 16, "S3.c");
+_Static_assert(sizeof(S3) == 24, "S3 size");
+fn main() i32 {
+    return offsetof(S3, c) as i32 + offsetof(S1, z) as i32 + offsetof(S2, y) as i32;
+}

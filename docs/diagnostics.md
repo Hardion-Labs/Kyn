@@ -182,6 +182,7 @@ unsupported construct or an internal compiler invariant violation.
 | `E0536` | `offsetof` names a member the struct or union does not have as a direct member (promoted members are not found by name) |
 | `E0537` | `offsetof` names a bitfield, which has no byte offset |
 | `E0538` | `offsetof(T, member)` or `_Static_assert(cond, "msg");` is malformed: a missing part, or a member that is not a name |
+| `E0540` | a `const` depends on itself, directly or through other constants; the message names the chain, e.g. `A -> B -> A` |
 | `E0507` | a tagged union's variant declares an explicit discriminant, which is assigned automatically |
 | `E0508` | a tagged union's payload has no known size or a layout the emitted type cannot mirror |
 | `E0509` | a variant construction passes the wrong number of arguments, or a payload of the wrong type |

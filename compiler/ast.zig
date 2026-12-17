@@ -50,6 +50,9 @@ pub const VarDecl = struct {
     name: []const u8,
     mutable: bool,
     is_global: bool,
+    /// True for a `const` declaration. Only these may be compile-time values; a
+    /// `let` or `var` is never folded, even when its initializer is constant.
+    is_const: bool = false,
     /// True for `export var`/`export let`/`export const`: the variable is
     /// emitted under its source name so a C object can link against it.
     is_export: bool = false,
@@ -483,6 +486,10 @@ pub const Expr = struct {
             ty: ?*Type = null,
             field_index: u32 = 0,
             offset: ?u64 = null,
+            /// True when the member is promoted out of an anonymous member, so
+            /// `offset` is a sum along the path and `field_index` names the
+            /// anonymous member at the top level.
+            nested: bool = false,
         };
 
         pub const LayoutQuery = struct {
