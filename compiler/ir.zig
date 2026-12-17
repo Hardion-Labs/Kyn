@@ -221,20 +221,12 @@ pub const Inst = union(enum) {
     /// Initialises this function's `va_list` from the argument registers the C
     /// caller filled. Emitted once, at function entry.
     va_start: void,
+    // `sizeof`, `alignof` and `offsetof` are deliberately absent from this
+    // instruction set: the checker answers them from the one frontend layout
+    // model, so they reach lowering as `ir.Value` integers, never as a
+    // backend query (docs/development/TECHNICAL_DEBT.md, TD-2).
+
     /// Retrieves one argument the C caller appended after the fixed parameters.
-    /// The byte offset of a member of an aggregate, as an `i64` constant. `slot`
-    /// is the member's index in the emitted LLVM struct.
-    field_offset: struct {
-        dst: u32,
-        ty: *types.Type,
-        slot: u32,
-    },
-    /// `sizeof(ty)` or `alignof(ty)` as an `i64` constant computed by the target.
-    layout_query: struct {
-        dst: u32,
-        ty: *types.Type,
-        is_align: bool,
-    },
     va_arg: struct {
         dst: u32,
         ty: *Type,

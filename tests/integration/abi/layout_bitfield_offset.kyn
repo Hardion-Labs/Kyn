@@ -1,0 +1,20 @@
+// Frontend layout vs clang, executed on every CI run: `offsetof` over a
+// shared sub-byte bitfield unit. `a: u3` and `b: u5` share one 1-byte
+// storage unit, so the anonymous member after them sits at offset 1 — a
+// second cursor walk that counts each member's own `(bits+7)/8` size would
+// put it at 2. The C twin computes the same offsets with <stddef.h>; main
+// compares a checksum of the three shapes and fails if the layouts ever
+// disagree. Measured against clang on x86_64 Linux: M.y=1, PO.y=1, E.w=2.
+struct M { a: u3, b: u5, struct { y: i8 } }
+packed struct PO { a: u3, b: u5, struct { y: i8 } }
+struct E { a: u3, b: u5, struct { c: u8, struct { w: i8 } } }
+
+extern fn c_checksum() i64;
+
+fn main() i32 {
+    let kyn: i64 = offsetof(M, y) as i64 * 100 + offsetof(PO, y) as i64 * 10 + offsetof(E, w) as i64;
+    if (kyn == c_checksum()) {
+        return 0;
+    }
+    return 1;
+}

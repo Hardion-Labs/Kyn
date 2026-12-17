@@ -2013,29 +2013,36 @@ pub const Lowering = struct {
         return .none;
     }
 
-    /// `sizeof(T)` is the offset of the element after the first `T` in an array
-    /// of `T`; `alignof(T)` is the offset of `T` after one byte of padding. Both
-    /// are LLVM constant expressions, so the target's layout decides the value.
+    /// `sizeof(T)` and `alignof(T)` are answered by the frontend layout
+    /// model — the same `aggregateLayoutGuess` `placeFields`, the constant
+    /// evaluator and the ABI classifier use. LLVM renders the layout; it
+    /// never decides a language-level size. The `getelementptr` form this
+    /// used to emit delegated the value to LLVM's layout of the emitted
+    /// type, a second evaluator whose agreement with the frontend rested on
+    /// tests alone.
     fn lowerLayoutQuery(self: *Lowering, expr: *ast.Expr, query: ast.Expr.Kind.LayoutQuery) Error!ir.Value {
         const ty = query.ty orelse return .none;
-        const dst = try self.reg(expr.ty orelse return .none);
-        try self.emit(.{ .layout_query = .{ .dst = dst, .ty = ty, .is_align = query.is_align } });
-        return .{ .reg = dst };
+        const layout = sema_mod.aggregateLayoutGuess(ty) orelse {
+            // Unreachable: `checkLayoutQuery` accepts only types the model
+            // sizes, and an incomplete aggregate is rejected when it is
+            // declared (`E0488`). Reported rather than guessed, the way every
+            // other internal backend boundary is.
+            try self.reporter.err("E0608", expr.span, "internal: a layout query reached the backend for a type the frontend does not size", .{});
+            return .none;
+        };
+        return .{ .int = @intCast(if (query.is_align) layout.align_ else layout.size) };
     }
 
-    /// `offsetof(T, m)` is the offset of the member's slot in the emitted type,
-    /// which LLVM computes for the target. A union member is at offset 0 by
-    /// definition, so no slot is consulted for it.
+    /// `offsetof(T, m)` is the byte offset the checker read out of the
+    /// `Placed` records `placeFields` wrote — for a direct member and for a
+    /// promoted one alike (`checkOffsetQuery` sums the path). It is a
+    /// constant by definition, so no backend walk and no LLVM `getelementptr`
+    /// is involved. A union member is at offset 0, which is what its record
+    /// holds.
     fn lowerOffsetQuery(self: *Lowering, expr: *ast.Expr, query: ast.Expr.Kind.OffsetQuery) Error!ir.Value {
-        const ty = query.ty orelse return .none;
-        // A promoted member's offset is the sum recorded by the checker along
-        // its path. It is a constant, the same value the checker's assertions
-        // use, so it does not depend on a second walk in the backend.
-        if (query.nested) return .{ .int = @intCast(query.offset orelse return .none) };
-        const dst = try self.reg(expr.ty orelse return .none);
-        const slot = ty.struct_type.placed[query.field_index].emitted_index;
-        try self.emit(.{ .field_offset = .{ .dst = dst, .ty = ty, .slot = slot } });
-        return .{ .reg = dst };
+        _ = self;
+        _ = expr;
+        return .{ .int = @intCast(query.offset orelse return .none) };
     }
 
     fn lowerVaArg(self: *Lowering, expr: *ast.Expr, va_arg: ast.Expr.Kind.VaArg) Error!ir.Value {
@@ -3892,26 +3899,6 @@ pub const Emitter = struct {
             .va_start => {
                 try writer.print("  call void @llvm.va_start(ptr %v{d})\n", .{self.current_va_list});
             },
-            .field_offset => |offset| {
-                if (offset.ty.struct_type.is_union) {
-                    try writer.print("  %t{d} = add i64 0, 0\n", .{offset.dst});
-                } else {
-                    try writer.print("  %t{d} = add i64 ptrtoint (ptr getelementptr ({s}, ptr null, i32 0, i32 {d}) to i64), 0\n", .{
-                        offset.dst,
-                        try self.typeString(offset.ty),
-                        offset.slot,
-                    });
-                }
-            },
-            .layout_query => |query| {
-                const elem = try self.typeString(query.ty);
-                if (query.is_align) {
-                    // The offset of the second member is the alignment of `T`.
-                    try writer.print("  %t{d} = add i64 ptrtoint (ptr getelementptr ({{ i8, {s} }}, ptr null, i64 0, i32 1) to i64), 0\n", .{ query.dst, elem });
-                } else {
-                    try writer.print("  %t{d} = add i64 ptrtoint (ptr getelementptr ({s}, ptr null, i64 1) to i64), 0\n", .{ query.dst, elem });
-                }
-            },
             .va_arg => |va_arg| {
                 try writer.print("  %t{d} = va_arg ptr %v{d}, {s}\n", .{
                     va_arg.dst,
@@ -4936,6 +4923,59 @@ test "a folded constant uses the signedness it is lowered with" {
     // zero: a bound of `2` for a 64-bit value is legal.
     try testing.expect(std.mem.indexOf(u8, ll, "icmp sge i128 ") != null);
     try testing.expect(std.mem.indexOf(u8, ll, ", 64\n") != null);
+}
+
+test "sizeof, alignof and offsetof lower to frontend constants, not LLVM queries" {
+    const lexer = @import("../lexer.zig");
+    const parser = @import("../parser.zig");
+    const source = @import("../source.zig");
+    const analyzer_mod = @import("../analyzer.zig");
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // The frontend layout model answers all three queries; the emitter must
+    // print plain integers. A `getelementptr` here would mean the second
+    // evaluator — LLVM's layout of the emitted type — had crept back in
+    // (docs/development/TECHNICAL_DEBT.md, TD-2).
+    const text =
+        \\struct S { a: u8, b: u32 }
+        \\fn sz() usize { return sizeof(S); }
+        \\fn al() usize { return alignof(S); }
+        \\fn off() usize { return offsetof(S, b); }
+        \\fn main() i32 { return 0; }
+    ;
+    var src = try source.Source.init(a, "test.kyn", text);
+    var reporter = diagnostics.Reporter.init(a, &src);
+    var prims = try types.Primitives.init(a);
+    var lx = lexer.Lexer.init(a, &src, &reporter);
+    const tokens = try lx.tokenize();
+    var p = parser.Parser.init(a, tokens, &reporter);
+    const program = try p.parse();
+    var sema = sema_mod.Sema.init(a, &reporter, &prims);
+    try sema.analyze(program);
+    var analyzer_pass = analyzer_mod.Analyzer.init(a, &reporter);
+    try analyzer_pass.analyze(program);
+    try testing.expect(!reporter.hasErrors());
+
+    var module = ir.Module.init(a);
+    var lowering = Lowering.init(a, &reporter, &module, .all);
+    try lowering.lower(program);
+    try testing.expect(!reporter.hasErrors());
+
+    var output: std.Io.Writer.Allocating = .init(a);
+    var emitter = Emitter.init(a, &module);
+    try emitter.emit(&output.writer);
+    const ll = try output.toOwnedSlice();
+
+    // `sizeof(S)` is 8, `alignof(S)` is 4, `offsetof(S, b)` is 4 — the same
+    // numbers the checker's static assertions and clang's C layout give.
+    try testing.expect(std.mem.indexOf(u8, ll, "ret i64 8") != null);
+    try testing.expect(std.mem.indexOf(u8, ll, "ret i64 4") != null);
+    // Nothing in this module takes an address: no layout question was left
+    // for LLVM to answer.
+    try testing.expect(std.mem.indexOf(u8, ll, "getelementptr") == null);
 }
 
 test "the division trap is lowered for i128 without overflowing the compiler" {
