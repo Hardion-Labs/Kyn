@@ -93,6 +93,10 @@ pub const FnDecl = struct {
     body: ?*Block,
     is_extern: bool,
     is_export: bool,
+    /// `noreturn fn ...` — the function never gives control back to its
+    /// caller. Checked by `sema` (the body must not return, raise, or reach
+    /// its end) and carried into the LLVM `noreturn` attribute.
+    is_noreturn: bool = false,
     ty: ?*Type = null,
     sym: ?*symbol.Symbol = null,
 };

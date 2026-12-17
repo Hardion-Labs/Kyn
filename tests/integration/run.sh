@@ -906,6 +906,17 @@ else
     bad "atomic read-modify-write, compare-exchange and fences lower to LLVM atomics" "$(cat "$TMP/atomic-rmw-llvm.stderr")"
 fi
 
+# `noreturn` reaches the IR on both the definition and the extern declaration:
+# without the attribute LLVM would let a caller assume control comes back.
+noreturn_ll="$TMP/noreturn.ll"
+if "$KYNC" emit-llvm "$ROOT/tests/integration/cases/noreturn.kyn" -o "$noreturn_ll" >/dev/null 2>"$TMP/noreturn-llvm.stderr" \
+    && grep -q "define .*spin() noreturn" "$noreturn_ll" \
+    && grep -q "declare void @exit(i32 .*noreturn" "$noreturn_ll"; then
+    ok "noreturn reaches the IR on definitions and declarations"
+else
+    bad "noreturn reaches the IR on definitions and declarations" "$(cat "$TMP/noreturn-llvm.stderr")"
+fi
+
 atomic_src="$TMP/atomic_seq_cst.kyn"
 atomic_obj="$TMP/atomic_seq_cst.o"
 printf '%s\n' 'var shared: u32 = 0;' 'fn main() i32 {' '    let p: *u32 = &shared;' '    atomic_store(p, 5, seq_cst);' '    return 0;' '}' >"$atomic_src"

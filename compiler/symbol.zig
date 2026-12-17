@@ -37,6 +37,10 @@ pub const Symbol = struct {
     /// For functions: whether the symbol is defined in Kyn.
     is_extern: bool = false,
     is_export: bool = false,
+    /// For functions: whether the declaration is `noreturn`, so a call to it
+    /// never gives control back and the end-reachability analysis may treat
+    /// the call as diverging.
+    is_noreturn: bool = false,
     /// For `extern` functions: whether the declaration ends in `...`, so calls
     /// may pass more arguments than the fixed parameters.
     is_variadic: bool = false,

@@ -6,6 +6,71 @@ not run.
 
 ---
 
+## 2026-12-17 — Function attribute: `noreturn` (increment 5)
+
+- **Area:** function declarations and IR attributes (P1 increment 5 of the
+  P0/P1 plan; the first of the audited attributes, per the queue in
+  `IMPLEMENTATION_ORDER.md`).
+- **What changed (code):**
+  - `token.zig` — `noreturn` is a keyword (`kw_noreturn`).
+  - `parser.zig` — statement/declaration modifier like `extern` and
+    `export`, accepted in either order: `noreturn fn`, `extern noreturn
+    fn`, `noreturn extern fn`, `export noreturn fn`, `noreturn export fn`.
+    A `noreturn` that is not followed by `fn` is `E0201` (the existing
+    generic "expected a specific token" code — no new parse code).
+  - `ast.zig` / `symbol.zig` — `FnDecl.is_noreturn` and
+    `Symbol.is_noreturn`, set alongside `is_extern`/`is_export` at both
+    symbol-creation sites.
+  - `sema.zig` — `checkFunction` gives a `noreturn` function the sharper
+    contract: a body that `return`s, `raise`s, or may reach its end is
+    `E0541` (one code, three message variants, following the `E0527`
+    precedent). The end-reachability analysis (`stmtAlwaysReturns`) now
+    treats an expression statement that calls a `noreturn` function as
+    diverging, so (a) a `noreturn` body may end on such a call and (b) a
+    value function ending on one no longer trips `E0414` — the call's
+    callee symbol is already filled when the analysis runs. The loop
+    divergence rule (AD-14) is untouched.
+  - `ir.zig` / `backend/llvm.zig` — `Function.noreturn`, set from
+    `fd.is_noreturn` at both `ir.Function` creation sites; the emitters
+    print the LLVM `noreturn` attribute on `define` and on `declare`
+    (precedent: `declare void @llvm.trap() noreturn nounwind`).
+- **Attribute audit (recorded, not implemented here):** linkage
+  (`export`/`extern`/`private`), `variadic` and `throws` were already
+  implemented; `section`, `callconv`, `inline`, `pure`/`const` and
+  `alias`/`weak` remain defined-not-implemented and are now rows in
+  `IMPLEMENTATION_STATUS.md` and the §4 queue of
+  `PROJECT_ARCHITECTURE_AUDIT.md`. Each needs a language decision before
+  syntax.
+- **Design note:** `noreturn` is a declaration attribute, not a type —
+  recorded as AD-15, consistent with the freestanding increment's
+  decision that no `noreturn` type exists.
+- **Tests:** parser (all five modifier orders parse; `noreturn var` →
+  `E0201`); sema (`expectClean`: a function ending on a `noreturn` call,
+  an extern `exit`, a diverging non-void `noreturn`; four `E0541`
+  negatives: falls off the end, `return`, `raise`, `return` nested in an
+  `if`); `zig build test` IR-text test asserting `@spin() noreturn {` on
+  the definition and `declare void @halt() noreturn` on the extern;
+  positive case `tests/integration/cases/noreturn.kyn` — `classify`
+  ends on `exit(2)` with no `return` after it and `main` ends on
+  `exit(...)` (the end-reachability extension exercised as a fixture),
+  exits 42 (`noreturn.exit`); `run.sh` IR greps for both the `define`
+  and the `declare` attribute.
+- **Gates (local, Zig 0.17.0 via the PyPI wheel, `clang` shimmed with
+  `zig cc`):** `zig fmt --check build.zig compiler build-system tools`
+  ok; `zig build` ok; `zig build test` 201/201; `check_docs_links.py`
+  36 files ok; `check_diagnostic_docs.py` 182 codes ok (E0541 added —
+  the first new code since the audit baseline); integration **424/0 in
+  Debug and 424/0 in ReleaseSafe** (shim toolchain, reported as local;
+  CI remains the authority for the gate claim). The integration run
+  itself executes both doc checks and the new IR greps.
+- **Not done:** the remaining attributes in the audit table (each needs
+  its own decision + increment); intrinsic recognition (queue: increment
+  6 is the assembly design doc); no `noreturn` *type* (AD-15); a
+  module-qualified callee (`mod.fail()`) is not yet recognised by the
+  divergence analysis — only a direct call by name is (conservative:
+  such a call still counts as returning, which can only over-report
+  `E0414`, never under-report it).
+
 ## 2026-12-17 — P1 atomics: exchange, compare-exchange, fetch operations, fences (TD-5)
 
 - **Area:** compiler atomics (P1 increment 4 of the P0/P1 plan).

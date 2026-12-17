@@ -363,6 +363,7 @@ pub const Sema = struct {
                     if (fd.sym) |sym| {
                         sym.is_extern = fd.is_extern;
                         sym.is_export = fd.is_export;
+                        sym.is_noreturn = fd.is_noreturn;
                         sym.is_variadic = fd.is_variadic;
                     }
                 },
@@ -962,6 +963,7 @@ pub const Sema = struct {
             sym.ty = fn_ty;
             sym.is_extern = fd.is_extern;
             sym.is_export = fd.is_export;
+            sym.is_noreturn = fd.is_noreturn;
             sym.is_variadic = fd.is_variadic;
         }
         try self.checkEntryPoint(fd, params, ret);
@@ -1134,9 +1136,23 @@ pub const Sema = struct {
         }
         try self.checkBlock(body);
 
-        const ret = fd.ty.?.fn_type.ret;
-        if (ret.* != .void and !blockAlwaysReturns(body) and !self.reporter.hasErrors()) {
-            try self.reporter.err("E0414", fd.span, "function '{s}' may reach the end without returning a value", .{fd.name});
+        // A `noreturn` function carries the sharper contract: it must never
+        // return, never raise, and never reach its end, because every call
+        // site is allowed to assume control never comes back.
+        if (fd.is_noreturn) {
+            if (!self.reporter.hasErrors()) {
+                if (findReturnOrRaise(body)) |offending| {
+                    const action = if (std.meta.activeTag(offending.kind) == .return_stmt) "return" else "raise";
+                    try self.reporter.err("E0541", offending.span, "a noreturn function must not {s}", .{action});
+                } else if (!blockAlwaysReturns(body)) {
+                    try self.reporter.err("E0541", fd.span, "function '{s}' is noreturn but may reach its end", .{fd.name});
+                }
+            }
+        } else {
+            const ret = fd.ty.?.fn_type.ret;
+            if (ret.* != .void and !blockAlwaysReturns(body) and !self.reporter.hasErrors()) {
+                try self.reporter.err("E0414", fd.span, "function '{s}' may reach the end without returning a value", .{fd.name});
+            }
         }
     }
 
@@ -4175,6 +4191,39 @@ pub fn blockAlwaysReturns(block: *ast.Block) bool {
     return false;
 }
 
+/// The first `return` or `raise` reachable through `block`'s own control
+/// flow — the statements that would hand control back to the caller. A
+/// `noreturn` function rejects every one of them, so the walk descends into
+/// the statements an `if`, loop, `match`, or `defer` body can hold.
+fn findReturnOrRaise(block: *ast.Block) ?*ast.Stmt {
+    for (block.stmts) |stmt| {
+        if (findReturnOrRaiseInStmt(stmt)) |found| return found;
+    }
+    return null;
+}
+
+fn findReturnOrRaiseInStmt(stmt: *ast.Stmt) ?*ast.Stmt {
+    switch (stmt.kind) {
+        .return_stmt, .raise_stmt => return stmt,
+        .block => |nested| return findReturnOrRaise(nested),
+        .if_stmt => |if_stmt| {
+            if (findReturnOrRaise(if_stmt.then_branch)) |found| return found;
+            if (if_stmt.else_branch) |else_stmt| return findReturnOrRaiseInStmt(else_stmt);
+            return null;
+        },
+        .while_stmt => |while_stmt| return findReturnOrRaise(while_stmt.body),
+        .for_stmt => |for_stmt| return findReturnOrRaise(for_stmt.body),
+        .match_stmt => |match_stmt| {
+            for (match_stmt.arms) |arm| {
+                if (findReturnOrRaise(arm.body)) |found| return found;
+            }
+            return null;
+        },
+        .defer_stmt, .errdefer_stmt => |defer_stmt| return findReturnOrRaise(defer_stmt.body),
+        else => return null,
+    }
+}
+
 fn isAlwaysTrue(expr: *ast.Expr) bool {
     return switch (expr.kind) {
         .bool_lit => |value| value,
@@ -4242,8 +4291,26 @@ fn stmtAlwaysReturns(stmt: *ast.Stmt) bool {
             }
             break :blk has_wildcard;
         },
+        // An expression statement that calls a `noreturn` function never comes
+        // back, so a path ending in one does not fall off the end. This is
+        // what lets a function end on `abort();` without an unreachable
+        // `return` after it.
+        .expr => |e| callIsNoreturn(e),
         else => false,
     };
+}
+
+/// True when `expr` is a call to a function declared `noreturn`, whose
+/// control never comes back to the statement after it. The callee's symbol is
+/// filled in while the body is checked and this analysis runs afterwards, so
+/// the flag is already there. Only a direct call by name is recognised;
+/// anything else stays conservatively "returns".
+fn callIsNoreturn(expr: *ast.Expr) bool {
+    if (expr.kind != .call) return false;
+    const callee = expr.kind.call.callee;
+    if (callee.kind != .ident) return false;
+    const sym = callee.kind.ident.sym orelse return false;
+    return sym.is_noreturn;
 }
 
 // ---------------------------------------------------------------------------
@@ -6466,4 +6533,25 @@ test "a fallible boundary outcome is classified like any aggregate" {
     try testing.expect(i64_outcome != null);
     const wide_class = aggregateBoundaryClassFor(i64_outcome.?, true).?;
     try testing.expect(wide_class.eql(.{ .pair = .{ .first = .i8, .second = .i64 } }));
+}
+
+test "a call to a noreturn function ends the path it is on" {
+    // The callee never comes back, so a function may end on the call with
+    // no `return` after it -- this is the E0414 contract, honoured.
+    try expectClean("fn main() i32 {\n fail();\n}\n" ++ "noreturn fn fail() void {\n while (true) {\n}\n}\n");
+    // Same through an extern declaration: the attribute lives on the symbol.
+    try expectClean("fn main() i32 {\n exit(3);\n}\nextern noreturn fn exit(code: i32) void;\n");
+    // A non-void noreturn function may diverge in a loop like any other.
+    try expectClean("fn main() i32 {\n return 0;\n}\nnoreturn fn spin() i32 {\n while (true) {\n}\n}\n");
+}
+
+test "E0541: a noreturn function must not return, raise, or reach its end" {
+    // Falls off the end: nothing diverges.
+    try expectOnlyError("noreturn fn bad() void {\n}\n", "E0541");
+    // An explicit return hands control straight back.
+    try expectOnlyError("noreturn fn bad() i32 {\n return 1;\n}\n", "E0541");
+    // A raise comes back to the caller as an error outcome -- also a return.
+    try expectOnlyError("enum E {\n A,\n}\nnoreturn fn bad() void throws E {\n raise E.A;\n}\n", "E0541");
+    // A return nested in an `if` is still a return.
+    try expectOnlyError("noreturn fn bad() i32 {\n if (true) {\n return 1;\n }\n while (true) {\n}\n}\n", "E0541");
 }

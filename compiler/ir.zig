@@ -360,6 +360,9 @@ pub const Function = struct {
     /// calls, or an `export` definition C calls. The marker is emitted in both
     /// cases, because it is what makes the trailing arguments well defined.
     variadic: bool = false,
+    /// `noreturn` — the function never gives control back to its caller.
+    /// Printed as the LLVM `noreturn` attribute on `define` and `declare`.
+    noreturn: bool = false,
     /// The local that holds this function's `va_list`. Only a variadic
     /// *definition* has one: a declaration has no body to walk it.
     va_list_local: ?u32 = null,

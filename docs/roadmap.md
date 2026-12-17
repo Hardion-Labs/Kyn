@@ -51,8 +51,11 @@ testable and useful to more than one area. One item per cycle.
       fences — TD-5, with generated-code tests (IR-shape test, `objdump`
       machine-code check, negative order tests; `atomic_rmw` case exits 130).
       Full CI suite green on PR #118, 2m25s; merged as `a6ea810`.
-- [ ] Inline assembly, compiler intrinsics, `noreturn`, calling-convention
+- [ ] Inline assembly, compiler intrinsics, calling-convention
       and section/export attributes — each with semantic and IR tests.
+      (`noreturn` landed as its own slice on 2026-12-17 — grammar, `E0541`,
+      divergence-aware end-reachability, LLVM `define`/`declare` attribute,
+      PR #119; see IMPLEMENTATION_LOG.md. The rest of the bundle remains.)
 - [ ] Control-flow completeness decision (`switch` vs `match`; `do`,
       labels, `goto`) recorded as a language decision before any syntax
       work.
