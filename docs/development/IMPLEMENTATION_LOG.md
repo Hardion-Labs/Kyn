@@ -62,7 +62,9 @@ not run.
   the first new code since the audit baseline); integration **424/0 in
   Debug and 424/0 in ReleaseSafe** (shim toolchain, reported as local;
   CI remains the authority for the gate claim). The integration run
-  itself executes both doc checks and the new IR greps.
+  itself executes both doc checks and the new IR greps. All gates ran in
+  CI on PR #119: **Build and test passed, 1m49s**; merged to `review` as
+  `3d75ad0`.
 - **Not done:** the remaining attributes in the audit table (each needs
   its own decision + increment); intrinsic recognition (queue: increment
   6 is the assembly design doc); no `noreturn` *type* (AD-15); a
