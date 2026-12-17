@@ -203,6 +203,7 @@ pub const Analyzer = struct {
             // there is nothing for dataflow to say about it.
             .va_arg => {},
             .layout_query => {},
+            .offset_query => {},
             .atomic_load => |atomic| try self.checkExpr(atomic.ptr),
             .atomic_store => |atomic| {
                 try self.checkExpr(atomic.ptr);

@@ -33,6 +33,15 @@ pub const Decl = struct {
         fn_decl: *FnDecl,
         struct_decl: *StructDecl,
         enum_decl: *EnumDecl,
+        /// `_Static_assert(condition, "message");` -- a declaration that emits
+        /// nothing. The condition is evaluated at compile time.
+        static_assert: *StaticAssert,
+    };
+
+    pub const StaticAssert = struct {
+        span: Span,
+        condition: *Expr,
+        message: []const u8,
     };
 };
 
@@ -383,6 +392,10 @@ pub const Expr = struct {
         /// an expression, so it is parsed by the postfix rule that names the
         /// builtin and never reaches expression checking.
         layout_query: LayoutQuery,
+        /// `offsetof(T, member)` -- the byte offset of a direct member of the
+        /// struct or union `T`, as a `usize` constant. Like `sizeof`, the operands
+        /// name a type and a member, not an expression.
+        offset_query: OffsetQuery,
         /// `try expr` -- evaluates a fallible call exactly once; on failure it
         /// returns that same error from the current function. Binds tighter than
         /// every binary operator.
@@ -461,6 +474,17 @@ pub const Expr = struct {
         /// variadic `export fn`. It carries no type of its own: the type comes
         /// from the expected type at the position where it is written, the same
         /// way an integer literal or a `null` takes its type from context.
+        pub const OffsetQuery = struct {
+            type_expr: *TypeExpr,
+            member: []const u8,
+            member_span: Span,
+            /// Filled by the checker: the aggregate, the index of the member in
+            /// its field list, and the member's byte offset in the layout.
+            ty: ?*Type = null,
+            field_index: u32 = 0,
+            offset: ?u64 = null,
+        };
+
         pub const LayoutQuery = struct {
             type_expr: *TypeExpr,
             is_align: bool,

@@ -12,6 +12,7 @@
 const std = @import("std");
 const ast = @import("ast.zig");
 const types = @import("types.zig");
+const consteval = @import("consteval.zig");
 const builtin = @import("builtin");
 const symbol = @import("symbol.zig");
 const diagnostics = @import("diagnostics.zig");
@@ -318,6 +319,7 @@ pub const Sema = struct {
     fn declareTopLevel(self: *Sema, program: *ast.Program) Error!void {
         for (program.decls) |decl| {
             switch (decl.kind) {
+                .static_assert => {},
                 .struct_decl => |sd| {
                     const info = try self.allocator.create(types.StructInfo);
                     info.* = .{
@@ -440,6 +442,7 @@ pub const Sema = struct {
             switch (decl.kind) {
                 .fn_decl => |fd| try self.resolveSignature(fd),
                 .var_decl => |vd| try self.resolveGlobal(vd),
+                .static_assert => |sa| try self.checkStaticAssert(sa),
                 else => {},
             }
         }
@@ -1646,6 +1649,7 @@ pub const Sema = struct {
             .va_arg => |*va_arg| try self.checkVaArg(expr, va_arg, expected),
             .atomic_load => |*atomic| try self.checkAtomicLoad(expr, atomic),
             .layout_query => |*query| try self.checkLayoutQuery(expr, query),
+            .offset_query => |*query| try self.checkOffsetQuery(expr, query),
             .atomic_store => |*atomic| try self.checkAtomicStore(expr, atomic),
             .try_expr => |*try_expr| try self.checkTry(expr, try_expr),
             .catch_expr => |*catch_expr| try self.checkCatch(expr, catch_expr),
@@ -2019,6 +2023,74 @@ pub const Sema = struct {
             }
         }
         return target_ty;
+    }
+
+    /// `offsetof(T, member)`: a direct member of a struct or union. The member's
+    /// byte offset is the one the layout walk recorded, so it is the offset the
+    /// emitted type has. Promoted members of anonymous aggregates are not found by
+    /// name here (`E0536`); they need a member path, which is not in the language.
+    fn checkOffsetQuery(self: *Sema, expr: *ast.Expr, query: *ast.Expr.Kind.OffsetQuery) Error!*Type {
+        const ty = try self.resolveType(query.type_expr);
+        if (ty.* == .invalid) {
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        if (ty.* != .struct_type) {
+            try self.reporter.err("E0535", expr.span, "'offsetof' needs a struct or union type, found '{s}'", .{self.typeName(ty)});
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        const info = ty.struct_type;
+        if (info.placed.len != info.fields.len) {
+            try self.reporter.err("E0535", expr.span, "'offsetof' needs a complete type, and '{s}' is not laid out yet", .{info.name});
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        var found: ?usize = null;
+        for (info.fields, 0..) |field, i| {
+            if (field.name.len != 0 and std.mem.eql(u8, field.name, query.member)) found = i;
+        }
+        const index = found orelse {
+            try self.reporter.err("E0536", query.member_span, "{s} '{s}' has no member '{s}'", .{ self.aggregateLabel(info), info.name, query.member });
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        };
+        if (isBitfield(info.fields[index].ty)) {
+            try self.reporter.err("E0537", query.member_span, "'offsetof' cannot name the bitfield '{s}': a bitfield has no byte offset", .{query.member});
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        query.ty = ty;
+        query.field_index = @intCast(index);
+        query.offset = info.placed[index].byte_offset;
+        expr.ty = self.prims.usize;
+        return self.prims.usize;
+    }
+
+    /// `_Static_assert(condition, "message")`: the condition must be a `bool`
+    /// that is a constant expression, and it must be true. Nothing is emitted.
+    fn checkStaticAssert(self: *Sema, sa: *ast.Decl.StaticAssert) Error!void {
+        const cond_ty = try self.checkExpr(sa.condition, self.prims.bool);
+        if (cond_ty.* == .invalid) return;
+        if (cond_ty.* != .bool) {
+            try self.reporter.err("E0533", sa.condition.span, "a static assertion needs a 'bool' condition, found '{s}'; compare it explicitly", .{self.typeName(cond_ty)});
+            return;
+        }
+        switch (consteval.eval(sa.condition, layoutOfType)) {
+            .value => |value| switch (value) {
+                .boolean => |holds| if (!holds) {
+                    try self.reporter.err("E0531", sa.span, "static assertion failed: {s}", .{sa.message});
+                },
+                .int => try self.reporter.err("E0533", sa.condition.span, "a static assertion needs a 'bool' condition", .{}),
+            },
+            .failed => |failure| switch (failure) {
+                .not_constant, .incompatible => try self.reporter.err("E0532", sa.condition.span, "the condition of a static assertion must be a constant expression", .{}),
+                .overflow => try self.reporter.err("E0505", sa.condition.span, "constant expression overflows its type", .{}),
+                .division_by_zero => try self.reporter.err("E0503", sa.condition.span, "division by zero in a constant expression", .{}),
+                .remainder_by_zero => try self.reporter.err("E0503", sa.condition.span, "remainder by zero in a constant expression", .{}),
+                .shift_out_of_range => try self.reporter.err("E0504", sa.condition.span, "shift amount is out of range in a constant expression", .{}),
+            },
+        }
     }
 
     /// `sizeof(T)` and `alignof(T)`: the operand must have a size the target
@@ -3732,7 +3804,7 @@ pub fn placeFields(allocator: std.mem.Allocator, info: *types.StructInfo) PlaceE
             run_index = null;
             run_unit_bits = 0;
             run_bit_start = null;
-            placed[i] = .{ .emitted_index = @intCast(emitted.items.len), .storage_ty = field.ty };
+            placed[i] = .{ .emitted_index = @intCast(emitted.items.len), .storage_ty = field.ty, .byte_offset = start };
             emitted.append(allocator, field.ty) catch return error.OutOfMemory;
             emitted_bytes = start + field_layout.size;
             bits = emitted_bytes * 8;
@@ -3778,6 +3850,7 @@ pub fn placeFields(allocator: std.mem.Allocator, info: *types.StructInfo) PlaceE
                 .emitted_index = run_index.?,
                 .storage_ty = try storageUnitType(allocator, run_unit_bits / 8),
                 .bit_offset = @intCast(bits - run_bit_start.?),
+                .byte_offset = run_bit_start.? / 8,
             };
             bits += width;
             continue;
@@ -3818,6 +3891,7 @@ pub fn placeFields(allocator: std.mem.Allocator, info: *types.StructInfo) PlaceE
             .emitted_index = run_index.?,
             .storage_ty = try storageUnitType(allocator, unit),
             .bit_offset = @intCast(bits - unit_start * 8),
+            .byte_offset = unit_start,
         };
         bits += width;
     }
@@ -4363,6 +4437,14 @@ fn resolveFieldPathStatic(
 /// Byte offset of the member a resolved path lands on. Walks the same offsets
 /// `placeFields` computed, so a test asserting an offset asserts the layout rather
 /// than a second copy of the rule.
+/// The layout the constant evaluator sees for a type: the same answer
+/// `aggregateLayoutGuess` gives the emitter, which is what `sizeof` is checked
+/// against in the tests.
+fn layoutOfType(ty: *types.Type) ?types.AggregateLayoutValue {
+    const layout = aggregateLayoutGuess(ty) orelse return null;
+    return .{ .size = layout.size, .align_ = layout.align_ };
+}
+
 fn pathByteOffset(ty: *Type, path: []const u32) ?u64 {
     var current_ty = ty;
     var offset: u64 = 0;

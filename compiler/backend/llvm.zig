@@ -104,7 +104,7 @@ pub const Lowering = struct {
             switch (decl.kind) {
                 .var_decl => |vd| try self.lowerGlobal(vd, decl.span),
                 .fn_decl => |fd| try self.createFunction(fd),
-                .struct_decl, .enum_decl => {},
+                .struct_decl, .enum_decl, .static_assert => {},
             }
         }
 
@@ -641,6 +641,10 @@ pub const Lowering = struct {
         }
         const from_bits: u16 = if (from_ty.* == .comptime_int) 64 else from_ty.intInfo().bits;
         const to_bits: u16 = if (to_ty.* == .comptime_int) 64 else to_ty.intInfo().bits;
+        // Same width: LLVM integers carry no signedness, so the value already has
+        // the destination's type. Emitting a `trunc` here is invalid IR, and it is
+        // what a `comptime_int` (lowered as i64) met by a `usize` used to produce.
+        if (from_bits == to_bits) return value;
         const signed = from_ty.isInteger() and from_ty.intInfo().signed;
         const kind: ir.CastKind = if (from_bits < to_bits) (if (signed) .sext else .zext) else .trunc;
         const dst = try self.reg(to_ty);
@@ -1588,6 +1592,7 @@ pub const Lowering = struct {
             .atomic_load => |atomic| try self.lowerAtomicLoad(expr, atomic),
             .atomic_store => |atomic| try self.lowerAtomicStore(atomic),
             .layout_query => |query| try self.lowerLayoutQuery(expr, query),
+            .offset_query => |query| try self.lowerOffsetQuery(expr, query),
             .try_expr => |try_expr| try self.lowerTry(expr, try_expr),
             .catch_expr => |catch_expr| try self.lowerCatch(expr, catch_expr),
             .cast => |cast| try self.lowerCast(expr, cast),
@@ -2008,6 +2013,17 @@ pub const Lowering = struct {
         const ty = query.ty orelse return .none;
         const dst = try self.reg(expr.ty orelse return .none);
         try self.emit(.{ .layout_query = .{ .dst = dst, .ty = ty, .is_align = query.is_align } });
+        return .{ .reg = dst };
+    }
+
+    /// `offsetof(T, m)` is the offset of the member's slot in the emitted type,
+    /// which LLVM computes for the target. A union member is at offset 0 by
+    /// definition, so no slot is consulted for it.
+    fn lowerOffsetQuery(self: *Lowering, expr: *ast.Expr, query: ast.Expr.Kind.OffsetQuery) Error!ir.Value {
+        const ty = query.ty orelse return .none;
+        const dst = try self.reg(expr.ty orelse return .none);
+        const slot = ty.struct_type.placed[query.field_index].emitted_index;
+        try self.emit(.{ .field_offset = .{ .dst = dst, .ty = ty, .slot = slot } });
         return .{ .reg = dst };
     }
 
@@ -3858,6 +3874,17 @@ pub const Emitter = struct {
             },
             .va_start => {
                 try writer.print("  call void @llvm.va_start(ptr %v{d})\n", .{self.current_va_list});
+            },
+            .field_offset => |offset| {
+                if (offset.ty.struct_type.is_union) {
+                    try writer.print("  %t{d} = add i64 0, 0\n", .{offset.dst});
+                } else {
+                    try writer.print("  %t{d} = add i64 ptrtoint (ptr getelementptr ({s}, ptr null, i32 0, i32 {d}) to i64), 0\n", .{
+                        offset.dst,
+                        try self.typeString(offset.ty),
+                        offset.slot,
+                    });
+                }
             },
             .layout_query => |query| {
                 const elem = try self.typeString(query.ty);

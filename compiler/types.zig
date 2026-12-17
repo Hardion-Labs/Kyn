@@ -139,6 +139,10 @@ pub const AggregateLayoutValue = struct {
 pub const Placed = struct {
     /// Index of the field in the emitted LLVM struct.
     emitted_index: u32 = 0,
+    /// Byte offset of the member inside its aggregate, from the same walk that
+    /// produces the emitted members. A union member is at 0. For a bitfield it is
+    /// the byte its storage unit starts at: `offsetof` rejects bitfields.
+    byte_offset: u64 = 0,
     /// The type of the emitted field: the storage unit for a bitfield, the
     /// field's own type otherwise.
     storage_ty: ?*Type = null,

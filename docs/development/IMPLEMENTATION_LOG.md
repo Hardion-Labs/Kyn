@@ -690,3 +690,34 @@ not run.
   cases: `layout_sizeof_alignof` exit 0, `layout_sizeof_void` and
   `layout_alignof_slice` E0528); docs check covers 172 codes. ReleaseSafe not run
   in this cycle.
+
+
+## Constant evaluation, `offsetof` and `_Static_assert` (Fase 1, second slice)
+
+- **Audit (review at 5aa0413):** there were two constant evaluators with different
+  overflow rules (`Sema.evalConstInt` wraps, `analyzer.constInt` returns null).
+  The layout walk (`placeFields`) already produced the member offsets that
+  `offsetof` needs. `sizeof`/`alignof` were LLVM constants, which a compile-time
+  check cannot read. Details: `docs/development/CONSTANT_EVALUATION_ROADMAP.md` §1.
+- **Decision:** the offsets for compile-time checks come from the layout walk, which
+  is the one that produces the emitted LLVM type; the run-time value is an LLVM
+  constant over the member's slot. The two are compared by tests. Decision
+  recorded because the brief asked for LLVM as the only source: a compile-time
+  check cannot ask LLVM, so one source is the walk and the other is LLVM.
+- **Mechanism:** `compiler/consteval.zig` (typed `Value`, `Outcome`, `Failure`;
+  no allocation, no LLVM). `Placed.byte_offset` records the offset; `offset_query`
+  in the AST, `field_offset` in the IR; `static_assert` declaration.
+- **Found and fixed:** `castIntegerValue` emitted `trunc i64 to i64` when a
+  `comptime_int` (lowered as i64) met a `usize`, so `t != 5 + 12` failed to
+  compile on `review`. A same-width conversion is now no conversion.
+  Regression: `cases/comptime_width_same`.
+- **Found and fixed while testing:** a shift of an untyped literal was rejected as
+  out of range; untyped integers are evaluated in 128 bits.
+- **Diagnostics:** `E0531`–`E0538` (documented; `check_diagnostic_docs.py`: 180 codes).
+- **Clang comparison:** the offsets of seven shapes (padding, packed, `align(16)`,
+  nested, union, end member) match `clang -target x86_64-linux-gnu`.
+- **Gates:** fmt clean; `zig build test` ok; integration 408/0 in Debug and 408/0 in
+  ReleaseSafe (13 new: 1 static-assert/offsetof case, 1 width case, 11 negative).
+- **Not done:** identifiers in constant expressions, block-level `_Static_assert`,
+  folding the two older evaluators, `sizeof` of an expression, `usize` from the
+  target (fixed at 64 bits), validation on any target but x86_64 Linux.

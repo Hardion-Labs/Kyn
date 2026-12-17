@@ -183,6 +183,9 @@ pub const Parser = struct {
                 // from the modifier: only `align(` is a modifier, and a bare name
                 // keeps the generic error below.
                 const next_kind = self.peekAt(1).kind;
+                if (std.mem.eql(u8, tok.lexeme, "_Static_assert") and next_kind == .l_paren) {
+                    return try self.parseStaticAssert();
+                }
                 const is_align = std.mem.eql(u8, tok.lexeme, "align") and next_kind == .l_paren;
                 if (is_align) {
                     const align_start = self.peek().span;
@@ -1208,6 +1211,58 @@ pub const Parser = struct {
         return self.parsePostfix();
     }
 
+    /// `offsetof(T, member)`, after its `(` has been consumed. The member is a
+    /// bare identifier: it names a field, it is not an expression.
+    fn parseOffsetOf(self: *Parser, name_span: Span) Error!?*ast.Expr {
+        const type_expr = (try self.parseType()) orelse {
+            try self.reporter.err("E0538", name_span, "'offsetof' takes a type and a member: offsetof(T, member)", .{});
+            self.synchronize(.r_paren);
+            return null;
+        };
+        if (!try self.expect(.comma, "between the type and the member of 'offsetof'")) return null;
+        const member_tok = self.peek();
+        if (member_tok.kind != .identifier) {
+            try self.reporter.err("E0538", member_tok.span, "'offsetof' needs a member name, found {s}", .{token.describe(member_tok.kind)});
+            self.synchronize(.r_paren);
+            return null;
+        }
+        _ = self.advance();
+        if (!try self.expect(.r_paren, "after the member of 'offsetof'")) return null;
+        const node = try self.allocator.create(ast.Expr);
+        node.* = .{
+            .span = Span.join(name_span, self.peek().span),
+            .kind = .{ .offset_query = .{ .type_expr = type_expr, .member = member_tok.lexeme, .member_span = member_tok.span } },
+        };
+        return node;
+    }
+
+    /// `_Static_assert(condition, "message");`. The message must be a string
+    /// literal so the diagnostic can show it.
+    fn parseStaticAssert(self: *Parser) Error!?*ast.Decl {
+        const start = self.advance().span;
+        if (!try self.expect(.l_paren, "after '_Static_assert'")) return null;
+        const condition = (try self.parseExpr()) orelse {
+            try self.reporter.err("E0538", start, "'_Static_assert' needs a condition", .{});
+            self.synchronize(.semicolon);
+            return null;
+        };
+        if (!try self.expect(.comma, "between the condition and the message of '_Static_assert'")) return null;
+        const message_expr = (try self.parseExpr()) orelse return null;
+        if (message_expr.kind != .string_lit) {
+            try self.reporter.err("E0534", message_expr.span, "the message of '_Static_assert' must be a string literal", .{});
+            self.synchronize(.semicolon);
+            return null;
+        }
+        if (!try self.expect(.r_paren, "after the message of '_Static_assert'")) return null;
+        const end = self.peek().span;
+        if (!try self.expect(.semicolon, "after '_Static_assert(...)'")) return null;
+        const assert_node = try self.allocator.create(ast.Decl.StaticAssert);
+        assert_node.* = .{ .span = Span.join(start, end), .condition = condition, .message = message_expr.kind.string_lit.bytes };
+        const decl = try self.allocator.create(ast.Decl);
+        decl.* = .{ .span = assert_node.span, .kind = .{ .static_assert = assert_node } };
+        return decl;
+    }
+
     fn parsePostfix(self: *Parser) Error!?*ast.Expr {
         var expr = (try self.parsePrimary()) orelse return null;
         while (true) {
@@ -1230,6 +1285,13 @@ pub const Parser = struct {
                         };
                         expr = node;
                         continue;
+                    }
+                    if (expr.kind == .ident and std.mem.eql(u8, expr.kind.ident.name, "offsetof")) {
+                        if (try self.parseOffsetOf(expr.span)) |node| {
+                            expr = node;
+                            continue;
+                        }
+                        return null;
                     }
                     var args: std.ArrayList(*ast.Expr) = .empty;
                     if (!self.check(.r_paren)) {

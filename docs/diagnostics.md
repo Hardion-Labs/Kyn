@@ -174,6 +174,14 @@ unsupported construct or an internal compiler invariant violation.
 | `E0526` | an atomic access names a type it does not support: a pointer to an integer wider than 64 bits, an aggregate, or a non-pointer operand |
 | `E0527` | a memory order is invalid for the operation: a load cannot be release or acq_rel, a store cannot be acquire or acq_rel |
 | `E0528` | `sizeof(T)` or `alignof(T)` names a type with no size (`void`, a slice), or has no type between its parentheses |
+| `E0531` | a `_Static_assert` condition is `false`; the message is shown in the diagnostic |
+| `E0532` | a `_Static_assert` condition needs a runtime value (an identifier, a call, a load), so it is not a constant expression |
+| `E0533` | a `_Static_assert` condition is not `bool` (an integer is not a condition; compare it explicitly) |
+| `E0534` | the message of `_Static_assert` is not a string literal |
+| `E0535` | `offsetof` names a type that is not a struct or union, or one whose layout is not yet computed |
+| `E0536` | `offsetof` names a member the struct or union does not have as a direct member (promoted members are not found by name) |
+| `E0537` | `offsetof` names a bitfield, which has no byte offset |
+| `E0538` | `offsetof(T, member)` or `_Static_assert(cond, "msg");` is malformed: a missing part, or a member that is not a name |
 | `E0507` | a tagged union's variant declares an explicit discriminant, which is assigned automatically |
 | `E0508` | a tagged union's payload has no known size or a layout the emitted type cannot mirror |
 | `E0509` | a variant construction passes the wrong number of arguments, or a payload of the wrong type |

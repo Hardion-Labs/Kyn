@@ -1289,3 +1289,15 @@ These are future work, not silently accepted extensions.
 See `tests/integration/cases/` for executable examples and
 `tests/integration/errors/` for programs that must fail with a specific
 diagnostic.
+
+
+## 6. Compile-time constants
+
+- `sizeof(T)`, `alignof(T)` and `offsetof(T, member)` are `usize` constants that
+  name a type, not an expression. `offsetof` names a direct member of a struct or
+  union. The values follow the target's layout.
+- `_Static_assert(condition, "message");` is a top-level declaration. The
+  condition must be a constant `bool` that holds. It emits nothing.
+- Integer overflow, division by zero, out-of-range shifts and non-constant
+  conditions are compile errors. The full rules, the diagnostics and the limits
+  are in [constant-expressions.md](constant-expressions.md).

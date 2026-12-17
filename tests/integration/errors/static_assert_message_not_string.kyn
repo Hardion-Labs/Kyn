@@ -1,0 +1,2 @@
+_Static_assert(true, 3);
+fn main() i32 { return 0; }
