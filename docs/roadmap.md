@@ -50,6 +50,7 @@ testable and useful to more than one area. One item per cycle.
 - [x] Complete atomics: exchange, compare-exchange, fetch operations,
       fences — TD-5, with generated-code tests (IR-shape test, `objdump`
       machine-code check, negative order tests; `atomic_rmw` case exits 130).
+      Full CI suite green on PR #118, 2m25s; merged as `a6ea810`.
 - [ ] Inline assembly, compiler intrinsics, `noreturn`, calling-convention
       and section/export attributes — each with semantic and IR tests.
 - [ ] Control-flow completeness decision (`switch` vs `match`; `do`,

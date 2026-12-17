@@ -58,6 +58,8 @@ not run.
   `check_docs_links.py` 36 files ok; `check_diagnostic_docs.py` 181 codes ok
   (no new codes: the existing five cover the new surface); integration
   422/0 Debug and 422/0 ReleaseSafe (shim toolchain, informational).
+  Both ran in CI on PR #118: **Build and test passed, 2m25s**. Merged to
+  `review` as `a6ea810`.
 - **Also this turn:** PR #117 promoted the then-current `review` state
   (increments 1–3) to `main` — CI pass 2m57s, merged as `d01d03c`. The
   GitHub merge API returned 500s for about 25 minutes (all methods,
