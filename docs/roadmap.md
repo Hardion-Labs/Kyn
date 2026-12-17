@@ -7,6 +7,82 @@ https://github.com/Hardion-Labs/Kyn/releases/tag/v0.1.0-alpha.6
 the `alpha.5` toolchain. No `beta.1` artifact exists and no next version number
 is selected. Milestones below are directions, not release promises.
 
+The identity every phase serves is
+[language/design-principles.md](language/design-principles.md); the evidence
+behind the current state is
+[development/PROJECT_ARCHITECTURE_AUDIT.md](development/PROJECT_ARCHITECTURE_AUDIT.md).
+
+## Priority phases
+
+Dependency-ordered plan derived from the 2026-12-17 architecture audit.
+Selection rule: take the smallest item that is unblocked, independently
+testable and useful to more than one area. One item per cycle.
+
+### P0 — Architectural integrity
+
+- [x] Full project audit with evidence
+      ([PROJECT_ARCHITECTURE_AUDIT.md](development/PROJECT_ARCHITECTURE_AUDIT.md)).
+- [x] Documentation consolidation: specification index
+      ([language/README.md](language/README.md)), binding identity
+      ([language/design-principles.md](language/design-principles.md)),
+      agent instructions ([../AGENTE.md](../AGENTE.md)),
+      [TECHNICAL_DEBT.md](development/TECHNICAL_DEBT.md).
+- [ ] Unify the member-offset rule in `sema` (audit F-1 / TD-1) with a
+      differential test.
+- [ ] Make the sema layout model the single evaluator for
+      `sizeof`/`alignof`/`offsetof` in lowered code (audit F-2 / TD-2).
+- [ ] Re-run `zig build test` + `zig build integration` and record results
+      in [IMPLEMENTATION_LOG.md](development/IMPLEMENTATION_LOG.md).
+
+### P1 — Core systems capabilities
+
+- [ ] Complete volatile lowering (aggregate assignment, slicing) — TD-4.
+- [ ] Complete atomics: exchange, compare-exchange, fetch operations,
+      fences — TD-5, with generated-code tests.
+- [ ] Inline assembly, compiler intrinsics, `noreturn`, calling-convention
+      and section/export attributes — each with semantic and IR tests.
+- [ ] Control-flow completeness decision (`switch` vs `match`; `do`,
+      labels, `goto`) recorded as a language decision before any syntax
+      work.
+
+### P2 — Safety and compile time
+
+- [ ] Checked casts and extended uninitialized-value diagnostics (any
+      profile-dependent check removal needs a language decision per AD-5).
+- [ ] Block-level `_Static_assert`, `sizeof(expression)`, target-derived
+      `usize` (TD-3, once a 32-bit target can be validated).
+- [ ] Compile-time specialization groundwork for generics (no traits,
+      no inheritance).
+- [ ] Close or reclassify `E0603`/`E0604` (TD-7); resolve `llvm_name`
+      placement (TD-6).
+
+### P3 — Standard library
+
+- [ ] Explicit allocator interface (caller-supplied `*Allocator`,
+      fixed-capacity variants) — the contract first, code second.
+- [ ] Collections: dynamic array, hash map/set, ring buffer, bit set —
+      every one allocator-explicit or fixed-capacity.
+- [ ] Reader/writer abstractions and formatting beyond decimal `u64`.
+- [ ] Hosted OS interfaces (files, threads) kept out of `core/`.
+
+### P4 — Platform support
+
+- [ ] Cross-compilation linking (sysroot + linker story) beyond object
+      generation.
+- [ ] Execution validation for AArch64 and RISC-V (emulator in CI) —
+      TD-8; hardware claims only from executed code.
+- [ ] Freestanding startup hardening, linker-script generation, MMIO,
+      interrupt/naked calling conventions, HAL/driver skeleton.
+- [ ] QEMU run of the freestanding fixtures (environment-blocked today).
+
+### P5 — Compiler self-hosting
+
+- [ ] Bootstrap design document (does not exist; must not be claimed).
+- [ ] Stage 1: compile a Kyn subset of the compiler with the Zig compiler.
+- [ ] Stage 2: recompile with the stage-1 compiler; byte-comparable or
+      behaviorally verified output.
+- [ ] Independent verification before any "self-hosted" claim.
+
 ## After `v0.1.0-alpha.6` — on `main`, unreleased
 
 - `kyn-build` hashes transitive quoted C headers, so editing a header rebuilds

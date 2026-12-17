@@ -1,7 +1,13 @@
 # Implementation status
 
 Reconciled against the source tree, the test suites and `git log` on
-2026-12-11 (branch `arena/0376a18d-kyn`, base `e6a5787`).
+2026-12-11 (branch `arena/0376a18d-kyn`, base `e6a5787`). Audited again on
+2026-12-17 (branch `arena/332f8dda-kyn`, base `c900d2c`) — see
+[PROJECT_ARCHITECTURE_AUDIT.md](PROJECT_ARCHITECTURE_AUDIT.md); no status
+below changed, and the doc gates were re-run (36 files link-checked, 181
+diagnostic codes covered). The unit/integration counts in §5 are the last
+recorded execution (2026-12-11); they were not re-run in the audit
+environment, which has no Zig toolchain.
 
 Legend: `[DONE]` implemented and validated · `[PARTIAL]` incomplete ·
 `[MISSING]` absent · `[BLOCKED]` depends on something absent ·
@@ -95,7 +101,7 @@ silently claim one. The only machine-code target exercised today is
 | `zig build test` | 224/224 (174 compiler + 50 tool tests) |
 | `bash tests/integration/run.sh --no-build` | 371/0 (Debug and ReleaseSafe) |
 | Diagnostic-documentation check | 163 codes |
-| Documentation-link check | 30 Markdown files |
+| Documentation-link check | 36 Markdown files |
 | Version metadata | `0.1.0-alpha.6` consistent |
 | Robustness corpus | 902 inputs, deterministic |
 | Cross-compilation | object generation verified for supported targets by `e_machine`/class; ILP32, big-endian, wasm and unlisted triples are refused; no emulator, so cross objects are inspected, not executed |
