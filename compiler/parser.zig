@@ -1214,6 +1214,23 @@ pub const Parser = struct {
             switch (self.peek().kind) {
                 .l_paren => {
                     _ = self.advance();
+                    // `sizeof(T)` and `alignof(T)` name a type, which is not an
+                    // expression, so the operand is parsed as a type here.
+                    if (expr.kind == .ident and (std.mem.eql(u8, expr.kind.ident.name, "sizeof") or std.mem.eql(u8, expr.kind.ident.name, "alignof"))) {
+                        const is_align = std.mem.eql(u8, expr.kind.ident.name, "alignof");
+                        const type_expr = (try self.parseType()) orelse {
+                            try self.reporter.err("E0528", expr.span, "'{s}' needs a type between the parentheses", .{expr.kind.ident.name});
+                            return null;
+                        };
+                        _ = try self.expect(.r_paren, "after the type of 'sizeof' or 'alignof'");
+                        const node = try self.allocator.create(ast.Expr);
+                        node.* = .{
+                            .span = Span.join(expr.span, self.peek().span),
+                            .kind = .{ .layout_query = .{ .type_expr = type_expr, .is_align = is_align } },
+                        };
+                        expr = node;
+                        continue;
+                    }
                     var args: std.ArrayList(*ast.Expr) = .empty;
                     if (!self.check(.r_paren)) {
                         while (true) {

@@ -1587,6 +1587,7 @@ pub const Lowering = struct {
             .va_arg => |va_arg| try self.lowerVaArg(expr, va_arg),
             .atomic_load => |atomic| try self.lowerAtomicLoad(expr, atomic),
             .atomic_store => |atomic| try self.lowerAtomicStore(atomic),
+            .layout_query => |query| try self.lowerLayoutQuery(expr, query),
             .try_expr => |try_expr| try self.lowerTry(expr, try_expr),
             .catch_expr => |catch_expr| try self.lowerCatch(expr, catch_expr),
             .cast => |cast| try self.lowerCast(expr, cast),
@@ -1998,6 +1999,16 @@ pub const Lowering = struct {
         const value = try self.lowerExpr(atomic.value);
         try self.emit(.{ .store = .{ .ptr = ptr, .value = value, .ty = pointer_ty.pointer.elem, .is_volatile = isVolatilePointer(atomic.ptr.ty), .ordering = atomic.order } });
         return .none;
+    }
+
+    /// `sizeof(T)` is the offset of the element after the first `T` in an array
+    /// of `T`; `alignof(T)` is the offset of `T` after one byte of padding. Both
+    /// are LLVM constant expressions, so the target's layout decides the value.
+    fn lowerLayoutQuery(self: *Lowering, expr: *ast.Expr, query: ast.Expr.Kind.LayoutQuery) Error!ir.Value {
+        const ty = query.ty orelse return .none;
+        const dst = try self.reg(expr.ty orelse return .none);
+        try self.emit(.{ .layout_query = .{ .dst = dst, .ty = ty, .is_align = query.is_align } });
+        return .{ .reg = dst };
     }
 
     fn lowerVaArg(self: *Lowering, expr: *ast.Expr, va_arg: ast.Expr.Kind.VaArg) Error!ir.Value {
@@ -3847,6 +3858,15 @@ pub const Emitter = struct {
             },
             .va_start => {
                 try writer.print("  call void @llvm.va_start(ptr %v{d})\n", .{self.current_va_list});
+            },
+            .layout_query => |query| {
+                const elem = try self.typeString(query.ty);
+                if (query.is_align) {
+                    // The offset of the second member is the alignment of `T`.
+                    try writer.print("  %t{d} = add i64 ptrtoint (ptr getelementptr ({{ i8, {s} }}, ptr null, i64 0, i32 1) to i64), 0\n", .{ query.dst, elem });
+                } else {
+                    try writer.print("  %t{d} = add i64 ptrtoint (ptr getelementptr ({s}, ptr null, i64 1) to i64), 0\n", .{ query.dst, elem });
+                }
             },
             .va_arg => |va_arg| {
                 try writer.print("  %t{d} = va_arg ptr %v{d}, {s}\n", .{

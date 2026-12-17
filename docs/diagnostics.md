@@ -173,6 +173,7 @@ unsupported construct or an internal compiler invariant violation.
 | `E0525` | a function is declared with the name of an atomic builtin, which would shadow the builtin's calls |
 | `E0526` | an atomic access names a type it does not support: a pointer to an integer wider than 64 bits, an aggregate, or a non-pointer operand |
 | `E0527` | a memory order is invalid for the operation: a load cannot be release or acq_rel, a store cannot be acquire or acq_rel |
+| `E0528` | `sizeof(T)` or `alignof(T)` names a type with no size (`void`, a slice), or has no type between its parentheses |
 | `E0507` | a tagged union's variant declares an explicit discriminant, which is assigned automatically |
 | `E0508` | a tagged union's payload has no known size or a layout the emitted type cannot mirror |
 | `E0509` | a variant construction passes the wrong number of arguments, or a payload of the wrong type |

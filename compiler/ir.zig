@@ -222,6 +222,12 @@ pub const Inst = union(enum) {
     /// caller filled. Emitted once, at function entry.
     va_start: void,
     /// Retrieves one argument the C caller appended after the fixed parameters.
+    /// `sizeof(ty)` or `alignof(ty)` as an `i64` constant computed by the target.
+    layout_query: struct {
+        dst: u32,
+        ty: *types.Type,
+        is_align: bool,
+    },
     va_arg: struct {
         dst: u32,
         ty: *Type,
