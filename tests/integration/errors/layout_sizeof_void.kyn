@@ -1,0 +1,4 @@
+fn main() i32 {
+    let n: usize = sizeof(void);
+    return 0;
+}

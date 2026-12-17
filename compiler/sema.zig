@@ -1645,6 +1645,7 @@ pub const Sema = struct {
             .call => |*call| try self.checkCall(expr, call),
             .va_arg => |*va_arg| try self.checkVaArg(expr, va_arg, expected),
             .atomic_load => |*atomic| try self.checkAtomicLoad(expr, atomic),
+            .layout_query => |*query| try self.checkLayoutQuery(expr, query),
             .atomic_store => |*atomic| try self.checkAtomicStore(expr, atomic),
             .try_expr => |*try_expr| try self.checkTry(expr, try_expr),
             .catch_expr => |*catch_expr| try self.checkCatch(expr, catch_expr),
@@ -2018,6 +2019,26 @@ pub const Sema = struct {
             }
         }
         return target_ty;
+    }
+
+    /// `sizeof(T)` and `alignof(T)`: the operand must have a size the target
+    /// lays out. Functions, `void` and unsized slices have none (`E0528`); the
+    /// result is `usize`, the same type `usize` names everywhere else.
+    fn checkLayoutQuery(self: *Sema, expr: *ast.Expr, query: *ast.Expr.Kind.LayoutQuery) Error!*Type {
+        const ty = try self.resolveType(query.type_expr);
+        const name = if (query.is_align) "alignof" else "sizeof";
+        const sized = switch (ty.*) {
+            .slice, .void, .invalid => false,
+            else => true,
+        };
+        if (!sized) {
+            try self.reporter.err("E0528", expr.span, "'{s}' needs a type with a size; '{s}' has none", .{ name, self.typeName(ty) });
+            expr.ty = self.prims.invalid;
+            return self.prims.invalid;
+        }
+        query.ty = ty;
+        expr.ty = self.prims.usize;
+        return self.prims.usize;
     }
 
     /// `va_arg()` retrieves one argument a C caller appended after the fixed

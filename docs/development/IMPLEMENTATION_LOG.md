@@ -665,3 +665,28 @@ not run.
   in Debug and ReleaseSafe (ten `atomic_*` error cases, two positive cases, IR
   checks, and the x86_64 `xchg` check); docs checks pass (171 codes). A mutation of
   an expected code in a parser test was caught and restored.
+
+## sizeof and alignof from the target layout (Fase 1, first slice)
+
+- **Surface:** `sizeof(T)` and `alignof(T)` take a type in parentheses, not an
+  expression: `sizeof(P)`, `sizeof(*u8)`, `sizeof([4]u16)`. The result is `usize`.
+  The names are builtins recognised after an identifier followed by a type, so no
+  word is reserved; a variable or function named `sizeof` followed by `(` is
+  parsed as this builtin.
+- **Decision:** the layout is the one LLVM computes for the target (user choice
+  in this cycle). `sizeof(T)` is `ptrtoint (getelementptr T, ptr null, 1)` and
+  `alignof(T)` is the offset of `T` after one byte in `{ i8, T }`. No layout rule
+  is reimplemented in Kyn.
+- **Diagnostic:** `E0528` for `void`, slices, or a missing type.
+- **Mechanism:** AST `layout_query`, sema `checkLayoutQuery`, IR `layout_query`,
+  emitted as a `add i64 <constant expr>, 0` so it stays an ordinary register.
+- **Checked against Clang:** the same five shapes (`struct {u8; u32}`, `struct
+  {u8; u8; u64}`, `unsigned short[4]`, `unsigned long long`, `_Bool`) give
+  `8 4 16 8 8 8 1 2` in C and in Kyn on x86_64.
+- **Not done:** `offsetof`, `_Static_assert` (needs compile-time evaluation of
+  these constants, so it is the next slice), `noreturn`, `sizeof` of an
+  expression, and 32-bit targets (`usize` is 64 bits in the type table).
+- **Gates:** fmt clean; `zig build test` ok; integration 395/0 in Debug (three new
+  cases: `layout_sizeof_alignof` exit 0, `layout_sizeof_void` and
+  `layout_alignof_slice` E0528); docs check covers 172 codes. ReleaseSafe not run
+  in this cycle.

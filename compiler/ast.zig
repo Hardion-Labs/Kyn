@@ -378,6 +378,11 @@ pub const Expr = struct {
         atomic_load: AtomicLoad,
         /// `atomic_store(p, v, order)` -- a builtin atomic write of `v` to `*p`.
         atomic_store: AtomicStore,
+        /// `sizeof(T)` and `alignof(T)` -- a builtin constant of type `usize`
+        /// whose value the target's layout decides. The operand is a type, not
+        /// an expression, so it is parsed by the postfix rule that names the
+        /// builtin and never reaches expression checking.
+        layout_query: LayoutQuery,
         /// `try expr` -- evaluates a fallible call exactly once; on failure it
         /// returns that same error from the current function. Binds tighter than
         /// every binary operator.
@@ -456,6 +461,13 @@ pub const Expr = struct {
         /// variadic `export fn`. It carries no type of its own: the type comes
         /// from the expected type at the position where it is written, the same
         /// way an integer literal or a `null` takes its type from context.
+        pub const LayoutQuery = struct {
+            type_expr: *TypeExpr,
+            is_align: bool,
+            /// Filled by the checker: the type whose layout is queried.
+            ty: ?*Type = null,
+        };
+
         pub const AtomicLoad = struct {
             ptr: *Expr,
             order: types.MemoryOrder,
