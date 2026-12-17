@@ -1189,14 +1189,14 @@ while slices do not carry qualifiers:
   silently become an ordinary one. Access the elements through the pointer
   instead.
 
-### 5.12 Atomic loads and stores
+### 5.12 Atomic operations
 
-`atomic_load(p, order)` and `atomic_store(p, value, order)` are builtins, like
-`va_arg()`: they are not calls, and no word is reserved for them. The order is a
-bare name in the last argument, one of `relaxed`, `acquire`, `release`,
-`acq_rel` and `seq_cst`. The names follow C11; the brief's `Relaxed`, `Acquire`,
-`Release`, `AcquireRelease` and `SequentiallyConsistent` correspond to them in
-that order.
+`atomic_load(p, order)`, `atomic_store(p, value, order)` and the other atomic
+builtins are builtins, like `va_arg()`: they are not calls, and no word is
+reserved for them. The order is a bare name in one of the arguments, one of
+`relaxed`, `acquire`, `release`, `acq_rel` and `seq_cst`. The names follow C11;
+the brief's `Relaxed`, `Acquire`, `Release`, `AcquireRelease` and
+`SequentiallyConsistent` correspond to them in that order.
 
 ```kyn
 var shared: u32 = 0;
@@ -1208,30 +1208,72 @@ fn publish(value: u32) {
 fn read() u32 {
     return atomic_load(&shared, acquire);
 }
+
+fn bump() u32 {
+    return atomic_fetch_add(&shared, 1, relaxed);
+}
+
+fn replace(want: u32, with: u32) bool {
+    var expected: u32 = want;
+    return atomic_compare_exchange(&shared, &expected, with, acq_rel, acquire);
+}
 ```
 
-- `atomic_load` returns the pointee's type. `atomic_store` has no value.
-- The operand is a pointer to an integer of at most 64 bits, or to a pointer
-  (`E0526` otherwise). These are the widths that are lock-free on the 64-bit
-  targets the matrix supports. A 128-bit or aggregate access is rejected, not
-  lowered to a library call.
-- An order must fit the operation: a load is `relaxed`, `acquire` or `seq_cst`;
-  a store is `relaxed`, `release` or `seq_cst` (`E0527` otherwise).
-- A store through a `*const T` is `E0442`. A `*volatile T` may be accessed
-  atomically; the access keeps both properties.
+The operations:
+
+| Operation | Arguments | Returns |
+| --------- | --------- | ------- |
+| `atomic_load` | `(p, order)` | the value of `*p` |
+| `atomic_store` | `(p, value, order)` | nothing |
+| `atomic_exchange` | `(p, value, order)` | the previous value of `*p` |
+| `atomic_compare_exchange` | `(p, &expected, desired, success, failure)` | `bool`: whether `*p` equalled `*expected` |
+| `atomic_fetch_add`, `atomic_fetch_sub`, `atomic_fetch_and`, `atomic_fetch_or`, `atomic_fetch_xor` | `(p, value, order)` | the previous value of `*p` |
+| `atomic_fence` | `(order)` | nothing |
+
+- The operand `p` is a pointer to an integer of at most 64 bits, or to a
+  pointer (`E0526` otherwise). These are the widths that are lock-free on the
+  64-bit targets the matrix supports. A 128-bit or aggregate access is
+  rejected, not lowered to a library call. The fetch operations are
+  arithmetic, so their operand must be an integer (`E0526` for a pointer
+  element).
+- An order must fit the operation: a load is `relaxed`, `acquire` or
+  `seq_cst`; a store is `relaxed`, `release` or `seq_cst`; a compare-exchange
+  failure half is a load order and may never be stronger than its success
+  half — `acquire` may not follow a `relaxed` success, and `seq_cst` may not
+  follow either one-sided half (`E0527` otherwise). An exchange, a fetch
+  operation and a fence accept every order: each of them reads and writes, or
+  orders both sides.
+- A store through a `*const T` is `E0442`; the compare-exchange writes
+  through `p` and, on failure, through `&expected`, so both pointers must be
+  to non-const (`E0442`), and `expected` must point to the same type as `p`
+  (`E0526`).
+- A `*volatile T` may be accessed atomically; the access keeps both
+  properties.
 - The access is aligned to its size, which LLVM requires. The pointer must be
   aligned to that size; a misaligned pointer is undefined behaviour, as in C.
 - The operand expressions are ordinary reads. The atomic access is the only
-  access the builtin makes.
+  access a builtin makes to `*p`. The compare-exchange additionally reads and
+  writes `*expected` with ordinary accesses: the C11 API makes that object
+  the calling thread's own comparison value.
 
-Lowering: each access becomes an LLVM `load atomic` or `store atomic` with the
-matching ordering (`relaxed` is LLVM's `monotonic`). On x86_64 a `seq_cst` store
-is emitted as `xchg`, a full barrier; `release` and `relaxed` stores are plain
-`mov`. `tests/integration/run.sh` checks both the emitted orderings and the
-instruction.
+Test-and-set and clear follow from these operations, as C11's `atomic_flag`
+does: test-and-set is `atomic_exchange(&flag, true, ...)` and clear is
+`atomic_store(&flag, false, ...)` on a one-byte object.
 
-Not implemented: read-modify-write operations (exchange, compare-exchange,
-fetch-add and the other fetch operations), test-and-set and clear, and fences.
+Lowering: each operation becomes the LLVM instruction that carries the
+requested ordering — `load atomic`, `store atomic`, `atomicrmw`, `cmpxchg` or
+`fence` (`relaxed` is LLVM's `monotonic`). Nothing is strengthened or
+weakened: a `relaxed` fence emits no instruction at all, because C11 defines
+it as ordering no access, and a stronger fence would invent an ordering the
+source did not ask for. On x86_64 a `seq_cst` store is emitted as `xchg`, a
+full barrier, and the read-modify-write operations compile to `xchg` and
+locked instructions — measured with `objdump` in `tests/integration/run.sh`,
+which also checks the emitted orderings. Beyond that measurement the compiler
+does not claim an operation is lock-free.
+
+Not in v0.1: a separate `atomic_flag` type (the operations above express it),
+128-bit atomics (rejected above), and threads — see
+[the memory model](memory-model.md) §5.
 Those are the next atomics slice. The orderings are verified at the IR and
 instruction level; no test in this slice runs the accesses from two threads.
 

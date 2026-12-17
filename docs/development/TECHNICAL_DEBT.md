@@ -105,7 +105,7 @@ resolution and validation.
   loads); `tests/integration/errors/volatile_slice.kyn` covers all three
   refused slice forms.
 
-### TD-5 — Atomics are partial — `OPEN` (P1, Increment 4)
+### TD-5 — Atomics are partial — `FIXED` (2026-12-17, P1 Increment 4)
 
 - **Root cause:** only `atomic_load`/`atomic_store` with memory orders were
   built (first slice); RMW operations and fences were never added.
@@ -113,14 +113,29 @@ resolution and validation.
   memory-order checker (`E0523`–`E0527`) exists and must be extended, not
   replaced.
 - **Dependencies:** none for the operations themselves; concurrency
-  execution tests need a harness that can validate them reliably.
-- **Resolution:** `atomic_exchange`, `atomic_compare_exchange` (with
-  success/failure ordering rules), `atomic_fetch_{add,sub,and,or,xor}`,
-  test-and-set/clear and fences, mapped to LLVM atomic instructions without
-  strengthening or weakening the requested order.
-- **Validation:** per-operation unit tests, IR-shape tests, negative tests
-  for invalid order combinations, and machine-code inspection where
-  meaningful. Lock-free claims only where measured.
+  execution tests need a harness that can validate them reliably (still not
+  built — v0.1 has no threads, so the validation is single-threaded).
+- **Resolution:** `atomic_exchange`, `atomic_compare_exchange` (with the C11
+  success/failure rules: the failure half must be a load ordering and no
+  stronger than the success half — checked, not left to LLVM),
+  `atomic_fetch_{add,sub,and,or,xor}` and `atomic_fence` are implemented and
+  lower to `atomicrmw`, `cmpxchg` and `fence` with the requested orderings —
+  never strengthened, never weakened (a relaxed fence emits no instruction,
+  which is exactly what C11 defines it to order). Test-and-set and clear
+  follow from exchange and store on a one-byte object, as C11's
+  `atomic_flag` does, and are documented rather than duplicated as builtins.
+  The order checker was extended in place (`E0527`), not replaced.
+- **Validation:** parser tests (all builtins, `E0523`/`E0524`/`E0525` on the
+  new names), sema tests (`expectClean` for the valid forms; `E0527` for a
+  release failure and for a failure stronger than its success; `E0526` for a
+  fetch on a pointer and for a mismatched expected pointer), the
+  `zig build test` IR test asserting `atomicrmw`/`cmpxchg` orderings and
+  exactly one `fence` (seq_cst emitted, relaxed not), the
+  `cases/atomic_rmw` positive case executed at exit 130, `run.sh` IR greps,
+  and an `objdump` machine-code check that the exchange compiles to `xchg`
+  and the fetch operations to locked instructions on x86_64 — the only place
+  a lock-free statement is made. The emitted IR is parsed by LLVM locally
+  (`zig cc -c`) before it is claimed.
 
 ### TD-6 — Backend naming lives in the semantic type model — `OPEN` (P2)
 
