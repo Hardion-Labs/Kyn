@@ -6,6 +6,67 @@ not run.
 
 ---
 
+## 2026-12-17 — Inline assembly: parse, sema, IR and emission (increment 7 — design §10, steps 1–3)
+
+- **Area:** frontend + IR + LLVM backend — the first three steps of the
+  design's §10 plan, one change as that plan allows ("steps 1–3 are one
+  increment if they stay small").
+- **What changed:**
+  - `token.zig`: `asm` is a keyword.
+  - `ast.zig`: `Stmt.Kind.asm_stmt` — `AsmStmt` (template, outputs,
+    inputs, clobbers) and `AsmOperand` (constraint + value + spans).
+  - `parser.zig`: the §3 grammar in GNU section order with the
+    empty-section rule (a section may be empty only when a later one
+    exists); every token mismatch uses the existing `E0201`.
+  - `sema.zig`: `Sema.target` (the driver sets it from `--target`) and
+    the §6 checks — out-of-range `%N` (`E0543`), operand type and place
+    rules (`E0544`: mutable non-bitfield lvalue of integer/pointer/
+    boolean type; `m` requires a pointer), vocabulary (`E0545`: outputs
+    `r a b c d` with `=`/`&`/`+`, inputs `r a b c d m i`, `i`
+    literal-only), clobbers (`E0546`: `memory`/`cc`/`flags`, the GPRs at
+    any width minus the stack pointer, `xmm0`–`xmm15`), unsupported
+    target (`E0547` — only x86_64 has a table).
+  - new `compiler/asm.zig`: vocabulary tables, template scan
+    (`%N`/`%%`), constraint-string writers and the LLVM template
+    conversion, shared by sema and the emitter so the two cannot
+    disagree.
+  - `ir.zig`: the `asm_call` instruction — 0/1/N results, raw
+    constraints, arguments = inputs in source order then the tied
+    read-write outputs' current values.
+  - `backend/llvm.zig`: `lowerAsm` (locations → inputs left to right →
+    read `+` outputs → call → stores) and emission of the single
+    `call ... asm sideeffect` plus one `extractvalue` per result. LLVM
+    has no `+` (measured), so a read-write output arrives as `=class`
+    plus a tied input naming the output's operand index; register
+    classes spell `{ax}`…; clang's implicit clobbers are not emitted.
+  - `driver.zig` passes the target to sema; `analyzer.zig` walks the
+    operands.
+- **Two corrections to the design doc in the same change (AD-4):** a
+  template that references no operand is **legal** — the measured
+  `cpuid` binds its operand through the constraints alone, so the
+  earlier "must reference one" rule was wrong — and the §6 vocabulary
+  dropped `g` (LLVM: "unknown asm constraint") and gained the
+  `m`/`i` input-only and `i`-literal rules from the follow-up
+  measurements. `E0543`–`E0547` documented in `diagnostics.md`
+  (182 → 187).
+- **Verified end to end (local, clangshim):** `asm("movl $7, %0" :
+  "=r"(a))` compiles and runs (exit 7); `asm("addl $1, %0" :
+  "+r"(a) :: "cc")` runs 41+1 = exit 42; the cpuid shape emits
+  `%t5 = call { i32, i32, i32, i32 } asm sideeffect "cpuid", "={ax},={bx},={cx},={dx},{ax},~{memory}"(i32 0)`
+  with four `extractvalue`s and runs.
+- **Tests:** parser (every valid section shape; eight malformed shapes
+  each with `E0201`), sema (one clean case per shape, one negative per
+  §6 row including `E0547` on an aarch64 target), `asm.zig` unit tests
+  (vocabulary, scan, conversion, writers), and an IR-text test for the
+  0/1/N result shapes, the tie, and the template conversion —
+  `zig build test` **214/214**.
+- **Gates (local):** `zig fmt --check` ok; `zig build` ok;
+  `zig build test` 214/214; `check_docs_links.py` 37 files;
+  `check_diagnostic_docs.py` **187 codes**; integration
+  **424/0 Debug + 424/0 ReleaseSafe** (clangshim + the wheel's `zig`
+  on PATH for the `kyn new --c --zig` cases). CI is the gate authority
+  on the PR.
+
 ## 2026-12-17 — Inline-assembly design doc (increment 6)
 
 - **Area:** documentation only — the roadmap requires a written design

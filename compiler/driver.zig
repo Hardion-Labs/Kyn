@@ -82,6 +82,7 @@ pub fn compile(
     var prims = try types.Primitives.init(arena);
     var sema = sema_mod.Sema.init(arena, reporter, &prims);
     sema.target_supports_c_abi = target.supportsSystemVAbi();
+    sema.target = target;
     try sema.analyze(program);
     if (reporter.hasErrors()) {
         renderDiagnostics(reporter);

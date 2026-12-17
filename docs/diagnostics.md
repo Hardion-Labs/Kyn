@@ -231,6 +231,11 @@ Warnings:
 | `E0606` | internal: expected an aggregate initializer |
 | `E0607` | internal: a synthesized outcome transport could not be laid out or is missing |
 | `E0541` | a `noreturn` function returns, raises, or may reach its end: it must never give control back to its caller |
+| `E0543` | the `asm` template references operand `%N` with N at or past the statement's operand count |
+| `E0544` | an `asm` operand's type or place is not allowed: outputs must be mutable non-bitfield lvalues of integer, pointer or boolean type, and an input with constraint `m` must be a pointer |
+| `E0545` | an `asm` constraint is not valid: outside the target's vocabulary, an `i` operand that is not an integer literal, or an input-only class (`i`, `m`) in the output section |
+| `E0546` | an `asm` clobber is not in the target's vocabulary — on x86_64: `memory`, `cc`, `flags`, the general-purpose registers at any width except the stack pointer, and `xmm0`–`xmm15` |
+| `E0547` | `asm` on a target whose constraint table is not implemented — only x86_64 has one at first |
 | `E0608` | internal: a layout query reached the backend for a type the frontend does not size |
 
 `E0604` and `E0607` are user-facing only in the sense that they are reported as

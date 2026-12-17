@@ -18,6 +18,8 @@ const symbol = @import("symbol.zig");
 const diagnostics = @import("diagnostics.zig");
 const source = @import("source.zig");
 const analyzer_mod = @import("analyzer.zig");
+const asm_mod = @import("asm.zig");
+const target_mod = @import("target.zig");
 
 pub const Span = source.Span;
 pub const Type = types.Type;
@@ -146,6 +148,12 @@ pub const Sema = struct {
     /// driver sets it from `--target` so a cross-compilation rejects C
     /// boundaries it cannot lower instead of emitting the wrong convention.
     target_supports_c_abi: bool = builtin.target.os.tag == .linux and builtin.target.cpu.arch == .x86_64,
+    /// The target the program is checked against. The driver sets it from
+    /// `--target`; the default is an x86_64 Linux query (null parts fall
+    /// back to exactly that in `Target.cpuArch`/`osTag`), which is what the
+    /// tests run on. Inline assembly consults it for the constraint table:
+    /// a target with no table rejects `asm` with `E0547`.
+    target: target_mod.Target = .{ .query = .{}, .triple = "" },
 
     pub fn init(
         allocator: std.mem.Allocator,
@@ -1424,7 +1432,117 @@ pub const Sema = struct {
             .raise_stmt => |raise_stmt| {
                 try self.checkRaise(raise_stmt);
             },
+            .asm_stmt => |asm_stmt| try self.checkAsm(asm_stmt),
             .empty => {},
+        }
+    }
+
+    /// `asm` — the checks of design §6 (`INLINE_ASSEMBLY_DESIGN.md`): the
+    /// target has a constraint table, the template matches its operands,
+    /// outputs are mutable non-bitfield lvalues of integer/pointer/boolean
+    /// type, inputs are those types with `i` restricted to literals and `m`
+    /// to pointers, and every constraint and clobber is in the target's
+    /// vocabulary. The vocabulary itself lives in `asm.zig` beside the
+    /// emitter's conversion, so the two cannot disagree.
+    fn checkAsm(self: *Sema, asm_stmt: *ast.Stmt.AsmStmt) Error!void {
+        if (!asm_mod.supported(self.target.cpuArch())) {
+            try self.reporter.err("E0547", asm_stmt.span, "inline assembly is not supported for target '{s}'", .{
+                if (self.target.triple.len > 0) self.target.triple else "this target",
+            });
+            return;
+        }
+
+        // An out-of-range `%N` would hand LLVM an operand index that is
+        // not there. A template that references no operand is legal — the
+        // measured `cpuid` binds its operand through the constraints alone
+        // — so only the range is checked (design §6, corrected against
+        // measurement 4).
+        const total = asm_stmt.outputs.len + asm_stmt.inputs.len;
+        const scan = asm_mod.scanTemplate(asm_stmt.template);
+        if (scan.max_ref >= total) {
+            try self.reporter.err("E0543", asm_stmt.span, "asm template references operand %{} but the statement has {d} operand(s)", .{ scan.max_ref, total });
+        }
+
+        for (asm_stmt.outputs) |operand| {
+            const ty = try self.checkExpr(operand.value, null);
+            if (!self.isLvalue(operand.value)) {
+                try self.reporter.err("E0441", operand.value.span, "assignment target is not an lvalue", .{});
+            } else if (!self.lvalueMutable(operand.value)) {
+                try self.reporter.err("E0442", operand.value.span, "cannot assign to immutable location", .{});
+            } else if (isBitfieldPath(operand.value)) {
+                // The output would need the field read back (`+`) or a
+                // bit-insert after the call; neither is in v1, and a
+                // temporary is the portable spelling anyway.
+                try self.reporter.err("E0544", operand.value.span, "asm output cannot be a bitfield; assign to a temporary instead", .{});
+            } else if (!self.isIntegerType(ty) and ty.* != .pointer and ty.* != .bool) {
+                try self.reporter.err("E0544", operand.value.span, "asm output must be an integer, pointer or boolean, found '{s}'", .{self.typeName(ty)});
+            }
+            if (!asm_mod.validOutputConstraint(operand.constraint)) {
+                try self.reporter.err("E0545", operand.constraint_span, "invalid asm output constraint '{s}'", .{operand.constraint});
+            }
+        }
+
+        for (asm_stmt.inputs) |operand| {
+            var ty = try self.checkExpr(operand.value, null);
+            // An untyped literal takes the default integer type, the same
+            // default `checkLocal` gives `var x = 5`.
+            if (ty.* == .comptime_int) {
+                ty = self.prims.i32;
+                operand.value.ty = ty;
+            }
+            if (!self.isIntegerType(ty) and ty.* != .pointer and ty.* != .bool) {
+                try self.reporter.err("E0544", operand.value.span, "asm input must be an integer, pointer or boolean, found '{s}'", .{self.typeName(ty)});
+            }
+            if (!asm_mod.validInputConstraint(operand.constraint)) {
+                try self.reporter.err("E0545", operand.constraint_span, "invalid asm input constraint '{s}'", .{operand.constraint});
+            } else if (std.mem.eql(u8, operand.constraint, "i")) {
+                // An immediate must be there before compilation starts: a
+                // runtime value in an `i` slot is rejected by LLVM with an
+                // error the source never sees.
+                if (operand.value.kind != .int_lit) {
+                    try self.reporter.err("E0545", operand.constraint_span, "asm input constraint 'i' requires an integer literal", .{});
+                }
+            } else if (std.mem.eql(u8, operand.constraint, "m")) {
+                // `m` takes an address; Kyn spells it explicitly — the
+                // argument is a pointer value, not an implicit address-of.
+                if (ty.* != .pointer) {
+                    try self.reporter.err("E0544", operand.value.span, "asm input with constraint 'm' requires a pointer, found '{s}'", .{self.typeName(ty)});
+                }
+            }
+        }
+
+        for (asm_stmt.clobbers) |clobber| {
+            if (!asm_mod.validClobber(clobber)) {
+                try self.reporter.err("E0546", asm_stmt.span, "invalid asm clobber '{s}'", .{clobber});
+            }
+        }
+    }
+
+    /// True when `expr` names a bitfield member — the path `checkAsm`
+    /// rejects for an output (design §6). The test is the one `offsetof`
+    /// uses (`isBitfield` on the resolved leaf): a field access is a
+    /// bitfield exactly when the member it names is one.
+    fn isBitfieldPath(expr: *ast.Expr) bool {
+        switch (expr.kind) {
+            .field => |field| {
+                if (field.is_enum_variant) return false;
+                const base_ty = field.base.ty orelse return false;
+                const target_ty = if (field.through_pointer and base_ty.* == .pointer)
+                    base_ty.pointer.elem
+                else
+                    base_ty;
+                if (target_ty.* != .struct_type) return false;
+                const info = target_ty.struct_type;
+                if (info.placed.len != info.fields.len) return false;
+                const index = if (field.field_path.len > 0)
+                    field.field_path[field.field_path.len - 1]
+                else
+                    field.field_index;
+                if (index >= info.fields.len) return false;
+                return isBitfield(info.fields[index].ty);
+            },
+            // A bitfield is only ever reached through a field name.
+            else => return false,
         }
     }
 
@@ -4325,6 +4443,9 @@ const SemTest = struct {
     reporter: diagnostics.Reporter,
     prims: types.Primitives,
     program: ?*ast.Program = null,
+    /// Override for the checked target; null keeps the default x86_64
+    /// Linux query — the target the host tests run on.
+    target: ?target_mod.Target = null,
 
     fn init(self: *SemTest, text: []const u8) !void {
         const lexer = @import("lexer.zig");
@@ -4339,10 +4460,14 @@ const SemTest = struct {
         const tokens = try lx.tokenize();
         var p = parser.Parser.init(a, tokens, &self.reporter);
         self.program = try p.parse();
+        // `ctx` arrives as `undefined`; every field the helpers do not
+        // assign must still be given its value here.
+        self.target = null;
     }
 
     fn run(self: *SemTest) !void {
         var sema = Sema.init(self.arena.allocator(), &self.reporter, &self.prims);
+        if (self.target) |target| sema.target = target;
         try sema.analyze(self.program.?);
     }
 
@@ -6554,4 +6679,93 @@ test "E0541: a noreturn function must not return, raise, or reach its end" {
     try expectOnlyError("enum E {\n A,\n}\nnoreturn fn bad() void throws E {\n raise E.A;\n}\n", "E0541");
     // A return nested in an `if` is still a return.
     try expectOnlyError("noreturn fn bad() i32 {\n if (true) {\n return 1;\n }\n while (true) {\n}\n}\n", "E0541");
+}
+
+test "asm checks: clean cases for every operand shape" {
+    try expectClean(
+        \\fn main() i32 {
+        \\    var a: i32 = 0;
+        \\    var b: i32 = 0;
+        \\    var p: *i32 = &a;
+        \\    asm("nop");
+        \\    asm("movl %1, %0" : "=r"(a) : "r"(b) : "memory");
+        \\    asm("addl $1, %0" : "+r"(a) :: "cc");
+        \\    asm("movl $7, %0" : "=r"(a) : "i"(7));
+        \\    asm("movl (%1), %0" : "=r"(a) : "m"(p));
+        \\    asm("cpuid" : "=a"(a), "=b"(b) : "a"(0) : "ebx", "ecx", "memory");
+        \\    return a;
+        \\}
+    );
+}
+
+test "asm checks: one negative per row of the design's table" {
+    // A template reference past the operand list (E0543).
+    try expectOnlyError(
+        "fn main() i32 {\n    var a: i32 = 0;\n    asm(\"movl %3, %0\" : \"=r\"(a));\n    return a;\n}\n",
+        "E0543",
+    );
+    // An output that is not an lvalue: the existing assignability code.
+    try expectOnlyError(
+        "fn main() i32 {\n    asm(\"nop\" : \"=r\"(1));\n    return 0;\n}\n",
+        "E0441",
+    );
+    // An immutable output: the existing code too.
+    try expectOnlyError(
+        "fn main() i32 {\n    let c: i32 = 0;\n    asm(\"nop\" : \"=r\"(c));\n    return 0;\n}\n",
+        "E0442",
+    );
+    // An output type outside integers/pointers/booleans (E0544).
+    try expectOnlyError(
+        "fn main() i32 {\n    var f: f32 = 1.0;\n    asm(\"nop\" : \"=r\"(f));\n    return 0;\n}\n",
+        "E0544",
+    );
+    // A bitfield output (E0544).
+    try expectOnlyError(
+        "struct M { a: u3 }\nfn main() i32 {\n    var m: M;\n    asm(\"nop\" : \"=r\"(m.a));\n    return 0;\n}\n",
+        "E0544",
+    );
+    // An `m` input that is not a pointer (E0544).
+    try expectOnlyError(
+        "fn main() i32 {\n    var b: i32 = 0;\n    asm(\"nop\" :: \"m\"(b));\n    return 0;\n}\n",
+        "E0544",
+    );
+    // A constraint outside the output vocabulary (E0545).
+    try expectOnlyError(
+        "fn main() i32 {\n    var a: i32 = 0;\n    asm(\"nop\" : \"=q\"(a));\n    return a;\n}\n",
+        "E0545",
+    );
+    // An input-only constraint in the output section (E0545).
+    try expectOnlyError(
+        "fn main() i32 {\n    var a: i32 = 0;\n    asm(\"nop\" : \"i\"(a));\n    return a;\n}\n",
+        "E0545",
+    );
+    // An `i` operand that is not a literal (E0545).
+    try expectOnlyError(
+        "fn main() i32 {\n    var b: i32 = 0;\n    asm(\"nop\" :: \"i\"(b));\n    return b;\n}\n",
+        "E0545",
+    );
+    // A clobber outside the vocabulary — the stack pointer, which the
+    // table excludes deliberately (E0546).
+    try expectOnlyError(
+        "fn main() i32 {\n    asm(\"nop\" ::: \"rsp\");\n    return 0;\n}\n",
+        "E0546",
+    );
+}
+
+test "E0547: asm is rejected where the constraint table is not implemented" {
+    var ctx: SemTest = undefined;
+    try ctx.init("fn main() i32 {\n    asm(\"nop\");\n    return 0;\n}\n");
+    defer ctx.deinit();
+    ctx.target = .{ .query = .{ .cpu_arch = .aarch64 }, .triple = "aarch64-linux-gnu" };
+    try ctx.run();
+    try testing.expect(ctx.reporter.hasErrors());
+    var seen: usize = 0;
+    for (ctx.reporter.list.items) |diag| {
+        if (!std.mem.eql(u8, diag.code, "E0547")) {
+            std.debug.print("unexpected {s}: {s}\n", .{ diag.code, diag.message });
+            return error.UnexpectedDiagnostic;
+        }
+        seen += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), seen);
 }

@@ -2,10 +2,11 @@
 
 Status: **proposed**. This document is the design for statement-level inline
 assembly — the roadmap requires a written design *before* any assembly work
-lands, and this is it. Nothing described here is implemented; the status stays
-`proposed` until the increments in §10 have passed their gates. The user-facing
-description will live in [`language-reference.md`](../language-reference.md)
-when (and only when) the feature exists.
+lands, and this is it. Steps 1–3 of §10 (parse, sema, IR and emission) are
+implemented; the status stays `proposed` until every increment in §10 has
+passed its gates. The user-facing description will live in
+[`language-reference.md`](../language-reference.md) when (and only when) the
+feature exists.
 
 ## 1. Why this needs a design
 
@@ -78,7 +79,7 @@ asm("nop");
 var out: i32 = 0;
 asm("movl %1, %0" : "=r"(out) : "r"(some_i32) : "memory");
 
-let vendor: u32 = 0;
+var vendor: u32 = 0;
 asm("cpuid" : "=a"(vendor) : "a"(0u32) : "ebx", "ecx", "edx");
 ```
 
@@ -120,10 +121,17 @@ asm("cpuid" : "=a"(vendor) : "a"(0u32) : "ebx", "ecx", "edx");
 - **Output operands require an assignable lvalue** — a `var` (or an
   assignable path), never a `let`, `const`, or a temporary. The type must be
   an integer or a pointer (booleans count as integers for this purpose;
-  floating-point operands are deferred, §8). Inputs accept any integer,
-  pointer, or boolean value. These checks are the ordinary sema
-  assignability and type checks; `asm` adds constraint *class* checking on
-  top (§6).
+  floating-point operands are deferred, §8), and the lvalue must not name a
+  bitfield member — the read-back a `+` output needs is not in the first
+  implementation, and a temporary is the portable spelling. Inputs accept
+  any integer, pointer, or boolean value, with two operand rules measured
+  into the implementation: a `comptime_int` input (an untyped literal)
+  takes the default integer type `i32`, exactly as `var x = 5` does; the
+  `i` constraint accepts only an integer *literal*, because LLVM refuses a
+  runtime value in an immediate slot; and `m` accepts only a pointer — Kyn
+  spells the address explicitly rather than taking one implicitly. These
+  checks are the ordinary sema assignability and type checks; `asm` adds
+  constraint *class* checking on top (§6).
 - **Memory.** An `asm` statement does not read or write Kyn-level memory
   unless its clobbers say so. The `"memory"` clobber is a **compiler**
   barrier: LLVM may not move memory operations across the statement. It is
@@ -175,9 +183,17 @@ asm("cpuid" : "=a"(vendor) : "a"(0u32) : "ebx", "ecx", "edx");
 - **Constraint string construction:** outputs (in source order) then inputs
   (in source order) then clobbers, comma-separated, each clobber spelled
   `~{name}`. Operand constraints pass through as written after per-target
-  validation (§6); clang's implicit `~{dirflag},~{fpsr},~{flags}` are
-  **not** required (§2.3) and are not emitted — what the source declares is
-  what the IR says.
+  validation (§6), with two spelling changes the measurements forced: the
+  register-class letters `a`/`b`/`c`/`d` are written `{ax}`/`{bx}`/`{cx}`/
+  `{dx}` (LLVM rejects the bare letters), and a `+` output — LLVM has no
+  `+`, measured — arrives as an output spelled `=` plus one **tied input**
+  whose constraint is the decimal index of that output (the encoding clang
+  itself emits, §2.5). The tie sits after the real inputs in the argument
+  list: the call's arguments are the inputs in source order, then each
+  read-write output's current value, read after the inputs are evaluated
+  and before the assembly runs. Clang's implicit
+  `~{dirflag},~{fpsr},~{flags}` are **not** required (§2.3) and are not
+  emitted — what the source declares is what the IR says.
 - **Template conversion** (source spelling → LLVM string), the measured
   rules of §2.4: `%N` → `$N` for each referenced operand, `%%` → `%`,
   every other `$` → `$$`, `\n` → `\0A`, `\t` → `\09` (the string-literal
@@ -194,14 +210,18 @@ bidirectional diagnostic-doc check.
 
 | Check | Phase |
 | --- | --- |
-| `asm` not followed by `(`, or a missing/extra colon section, unclosed paren | parse |
-| A template that references `%N` with N ≥ total operand count, or references no operand while operands exist | sema |
-| Output operand that is not an assignable lvalue (`let`, `const`, literal) | sema (existing assignability codes where they already apply) |
-| Operand type outside integers/pointers/booleans | sema |
-| Constraint not in the **target's** vocabulary (x86_64 first: `r`, `a`, `b`, `c`, `d`, `m`, `i`, `g`, plus the `=`/`&`/`+` output modifiers) | sema, per target |
-| Clobber not in the target's vocabulary (register names, `memory`, `cc`) | sema, per target |
-| Output section present but an input-only constraint (`i`) used as an output | sema |
-| `asm` on a target whose constraint table is not implemented (any non-x86_64 target at first) | sema — **unsupported** for that target, per AGENTE §7 validation levels |
+| `asm` not followed by `(`, or a missing/extra colon section, unclosed paren — the token codes, `E0201` | parse |
+| A template that references `%N` with N ≥ total operand count — `E0543`. A template that references no operand is **legal**: the measured `cpuid` binds its operand through the constraints alone | sema |
+| Output operand that is not an assignable lvalue (`let`, `const`, literal) — the existing assignability codes, `E0441`/`E0442` | sema |
+| Operand type outside integers/pointers/booleans, an `m` input that is not a pointer, or a bitfield output — `E0544` | sema |
+| Constraint not in the **target's** vocabulary — `E0545`. x86_64 first: outputs `r`, `a`, `b`, `c`, `d` with the `=`/`&`/`+` modifiers; inputs `r`, `a`, `b`, `c`, `d`, `m`, `i`. The `g` class of earlier drafts is **dropped**: LLVM rejects it ("unknown asm constraint"), and `m`/`i` are input-only (`=i` is unallocatable, measured) | sema, per target |
+| An `i` input that is not an integer literal, or an `m` input that is not a pointer expression — `E0545`/`E0544` | sema |
+| Clobber not in the target's vocabulary — `E0546`. x86_64: `memory`, `cc`, `flags`, the GPRs at any width (`spl`/`bpl`/`sil`/`dil` included, the stack pointer excluded), `xmm0`–`xmm15` | sema, per target |
+| `asm` on a target whose constraint table is not implemented (any non-x86_64 target at first) — `E0547`, **unsupported** for that target, per AGENTE §7 validation levels | sema |
+
+The codes in the table are the ones allocated for this feature (`E0543`–
+`E0547`) and documented in [`diagnostics.md`](../diagnostics.md) in the same
+change as the checks that raise them.
 
 ## 7. What this does not check
 
