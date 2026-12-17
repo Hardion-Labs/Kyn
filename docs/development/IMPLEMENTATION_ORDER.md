@@ -31,9 +31,17 @@ to more than one area. Correctness and diagnostics outrank features.
    end-reachability that counts a `noreturn` call as diverging, and the
    LLVM `noreturn` attribute on `define` and `declare`. The remaining
    attributes (section, callconv, inline, intrinsics) are recorded as
-   audit rows, not implemented. See `IMPLEMENTATION_LOG.md`. Next in
-   queue: **Increment 6 — `docs/development/INLINE_ASSEMBLY_DESIGN.md`
-   (design doc before any assembly)**.
+   audit rows, not implemented. See `IMPLEMENTATION_LOG.md`.
+   **Increment 6 — the inline-assembly design doc** is done (2026-12-17):
+   `docs/development/INLINE_ASSEMBLY_DESIGN.md`, status **proposed**,
+   resting on five executed measurements of this toolchain (clang's exact
+   `call ... asm sideeffect` spellings for 0/1/N outputs, the GNU→LLVM
+   template escaping rules, a hand-written `.ll` re-parsed and assembled,
+   `objdump` confirmation of `nop`/`mov`/`cpuid`). Implementation follows
+   §10 of that document as later increments — the doc lands **before any
+   assembly code**, as required. Next in queue: **the review→main
+   promotion (PR) and the §17 final report**; the inline-assembly
+   implementation itself follows the design document's §10 afterwards.
 1. **Validated error handling — landed and merged** (PRs #77, #78 → `review`).
    `throws`/`raise`/`try`/`catch`/`errdefer`, with the transport-identity and
    handler-typing fixes from §66.

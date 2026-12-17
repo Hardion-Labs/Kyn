@@ -6,6 +6,37 @@ not run.
 
 ---
 
+## 2026-12-17 — Inline-assembly design doc (increment 6)
+
+- **Area:** documentation only — the roadmap requires a written design
+  *before* any inline-assembly code; this is that document.
+- **What changed:** new
+  [`docs/development/INLINE_ASSEMBLY_DESIGN.md`](INLINE_ASSEMBLY_DESIGN.md),
+  status **proposed**: language surface (`asm` statement, GNU-ordered
+  colon sections, positional `%N` operands, no `volatile` marker because
+  every statement is `sideeffect`), specified evaluation order, memory
+  semantics (`"memory"` is a compiler barrier, not a fence), control-flow
+  rules (`asm` does not diverge; the `E0541`/`while (true)` interplay
+  spelled out), unchecked-by-decision safety posture (no `unsafe` block —
+  design-principles §6), the IR/LLVM mapping, a diagnostics table whose
+  codes are allocated only at implementation, an explicit out-of-scope
+  list, and a five-step implementation plan (§10) with gates.
+- **Measurements it rests on (executed this increment, clang 22.1.8 via
+  the `zig cc` shim):** the exact `call ... asm sideeffect` spellings for
+  0, 1 and 2 outputs (`void`, scalar, `{ i32, i32 }` struct with
+  `extractvalue`); the GNU→LLVM template escaping rules (`%N`→`$N`,
+  `%%`→`%`, `$`→`$$`, `\n`→`\0A`, `\t`→`\09`); a hand-written minimal
+  `.ll` re-parsed with `zig cc -c` **without** clang's implicit clobbers;
+  `objdump` confirmation of `nop`, `mov %edi,%eax` and `cpuid` (`0f a2`)
+  in the assembled objects.
+- **Also linked from:** `roadmap.md` (bundle item), `IMPLEMENTATION_ORDER.md`,
+  `IMPLEMENTATION_STATUS.md` (new `defined-not-implemented` row),
+  `AGENTE.md` §13 canonical development set.
+- **Gates (local):** `zig fmt --check` ok (no code touched);
+  `check_docs_links.py` 37 files ok; `check_diagnostic_docs.py` 182 codes
+  unchanged ok; `zig build` / `zig build test` / integration unaffected
+  (documentation only) and re-run green before the PR. CI runs on the PR.
+
 ## 2026-12-17 — Function attribute: `noreturn` (increment 5)
 
 - **Area:** function declarations and IR attributes (P1 increment 5 of the
@@ -62,7 +93,9 @@ not run.
   the first new code since the audit baseline); integration **424/0 in
   Debug and 424/0 in ReleaseSafe** (shim toolchain, reported as local;
   CI remains the authority for the gate claim). The integration run
-  itself executes both doc checks and the new IR greps.
+  itself executes both doc checks and the new IR greps. All gates ran in
+  CI on PR #119: **Build and test passed, 1m49s**; merged to `review` as
+  `3d75ad0`.
 - **Not done:** the remaining attributes in the audit table (each needs
   its own decision + increment); intrinsic recognition (queue: increment
   6 is the assembly design doc); no `noreturn` *type* (AD-15); a

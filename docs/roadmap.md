@@ -55,7 +55,11 @@ testable and useful to more than one area. One item per cycle.
       and section/export attributes — each with semantic and IR tests.
       (`noreturn` landed as its own slice on 2026-12-17 — grammar, `E0541`,
       divergence-aware end-reachability, LLVM `define`/`declare` attribute,
-      PR #119; see IMPLEMENTATION_LOG.md. The rest of the bundle remains.)
+      PR #119; see IMPLEMENTATION_LOG.md. Inline assembly has its written
+      design at `docs/development/INLINE_ASSEMBLY_DESIGN.md` (status:
+      proposed, resting on executed toolchain measurements); its
+      implementation follows §10 of that document. The rest of the bundle
+      remains.)
 - [ ] Control-flow completeness decision (`switch` vs `match`; `do`,
       labels, `goto`) recorded as a language decision before any syntax
       work.
