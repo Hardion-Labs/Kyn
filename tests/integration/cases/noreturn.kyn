@@ -1,0 +1,24 @@
+// A `noreturn` function never gives control back to its caller, so a call
+// to it ends the path it is on: a function may end on the call with no
+// `return` after it, and LLVM gets the matching `noreturn` attribute.
+noreturn fn spin() void {
+    while (true) {
+    }
+}
+
+// A C declaration with the same contract; the call below never returns.
+extern noreturn fn exit(code: i32) void;
+
+fn classify(x: i32) i32 {
+    if (x > 0) {
+        return 1;
+    }
+    // Diverges on every path that reaches it: no `return` follows, and the
+    // function's end-reachability is satisfied by the call alone.
+    exit(2);
+}
+
+fn main() i32 {
+    // classify(1) is 1, so this exits with 42.
+    exit(classify(1) + 41);
+}

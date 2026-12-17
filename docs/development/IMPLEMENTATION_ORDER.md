@@ -24,8 +24,16 @@ to more than one area. Correctness and diagnostics outrank features.
    `atomicrmw`/`cmpxchg`/`fence` with the requested orderings — never
    strengthened, never weakened; a relaxed fence emits no instruction; the
    x86_64 machine code is checked with `objdump`. See
-   `IMPLEMENTATION_LOG.md`. Next in queue: **Increment 5 — function
-   attributes (`noreturn` first)**.
+   `IMPLEMENTATION_LOG.md`.
+   **Increment 5 — function attributes (`noreturn` first)** is done
+   (2026-12-17): the `noreturn` keyword and grammar (either modifier
+   order), `E0541` for a body that returns, raises, or may reach its end,
+   end-reachability that counts a `noreturn` call as diverging, and the
+   LLVM `noreturn` attribute on `define` and `declare`. The remaining
+   attributes (section, callconv, inline, intrinsics) are recorded as
+   audit rows, not implemented. See `IMPLEMENTATION_LOG.md`. Next in
+   queue: **Increment 6 — `docs/development/INLINE_ASSEMBLY_DESIGN.md`
+   (design doc before any assembly)**.
 1. **Validated error handling — landed and merged** (PRs #77, #78 → `review`).
    `throws`/`raise`/`try`/`catch`/`errdefer`, with the transport-identity and
    handler-typing fixes from §66.

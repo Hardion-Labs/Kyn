@@ -368,11 +368,24 @@ extern fn c_add(a: i32, b: i32) i32;
 export fn zig_mul(a: i32, b: i32) i32 {
     return a * b;
 }
+
+noreturn fn spin() void {
+    while (true) {
+    }
+}
+
+extern noreturn fn exit(code: i32) void;
 ```
 
 - `extern fn` declares a function defined elsewhere with C ABI linkage. It has
   no body and ends with `;`.
 - `export fn` defines a function with external linkage under its Kyn name.
+- `noreturn` before `fn` — alone or combined with `extern`/`export` in either
+  order — declares a function that never gives control back to its caller.
+  Its body must not `return`, must not `raise`, and must not reach its end
+  (`E0541`); a call to it ends the path it is on, so no `return` is needed
+  after it. The emitted LLVM function carries the matching `noreturn`
+  attribute on both the `define` and any `declare`.
 - `fn main` also has external linkage, so the native linker can find it.
 - All other Kyn functions have internal linkage.
 - `export` may also prefix a global declaration (`export var`, `export let`,

@@ -136,19 +136,31 @@ pub const Parser = struct {
                 decl.span = Span.join(start, decl.span);
                 return decl;
             },
-            .kw_fn => return try self.parseFn(false, false),
+            .kw_fn => return try self.parseFn(false, false, false),
             .kw_extern => {
                 const start = self.advance().span;
+                const is_noreturn = self.check(.kw_noreturn);
+                if (is_noreturn) _ = self.advance();
                 if (!self.check(.kw_fn)) {
                     try self.reporter.err("E0202", self.peek().span, "expected 'fn' after 'extern'", .{});
                     return null;
                 }
                 _ = start;
-                return try self.parseFn(true, false);
+                return try self.parseFn(true, false, is_noreturn);
             },
             .kw_export => {
                 _ = self.advance();
-                if (self.check(.kw_fn)) return try self.parseFn(false, true);
+                const is_noreturn = self.check(.kw_noreturn);
+                if (is_noreturn) {
+                    _ = self.advance();
+                    // `parseFn` consumes the `fn` token itself.
+                    if (!self.check(.kw_fn)) {
+                        try self.reporter.err("E0201", self.peek().span, "expected 'fn' after 'noreturn', found {s}", .{token.describe(self.peek().kind)});
+                        return null;
+                    }
+                    return try self.parseFn(false, true, true);
+                }
+                if (self.check(.kw_fn)) return try self.parseFn(false, true, false);
                 // `export` also names a global variable's symbol, so a C object
                 // links against the spelling the declaration used.
                 if (self.check(.kw_const) or self.check(.kw_var) or self.check(.kw_let)) {
@@ -161,6 +173,35 @@ pub const Parser = struct {
                 }
                 try self.reporter.err("E0203", self.peek().span, "expected 'fn', 'const', 'var' or 'let' after 'export'", .{});
                 return null;
+            },
+            // `noreturn` is a function modifier like `extern` and `export`,
+            // and may stand before either of them or directly before `fn`:
+            // `noreturn fn`, `extern noreturn fn`, `noreturn export fn`.
+            .kw_noreturn => {
+                _ = self.advance();
+                if (self.check(.kw_extern)) {
+                    _ = self.advance();
+                    if (!self.check(.kw_fn)) {
+                        try self.reporter.err("E0202", self.peek().span, "expected 'fn' after 'extern'", .{});
+                        return null;
+                    }
+                    return try self.parseFn(true, false, true);
+                }
+                // `parseFn` consumes the `fn` token itself, so these branches
+                // only verify it is there.
+                if (self.check(.kw_export)) {
+                    _ = self.advance();
+                    if (!self.check(.kw_fn)) {
+                        try self.reporter.err("E0201", self.peek().span, "expected 'fn' after 'noreturn', found {s}", .{token.describe(self.peek().kind)});
+                        return null;
+                    }
+                    return try self.parseFn(false, true, true);
+                }
+                if (!self.check(.kw_fn)) {
+                    try self.reporter.err("E0201", self.peek().span, "expected 'fn' after 'noreturn', found {s}", .{token.describe(self.peek().kind)});
+                    return null;
+                }
+                return try self.parseFn(false, false, true);
             },
             .kw_struct => return try self.parseStruct(false, false, 0),
             .kw_union => return try self.parseStruct(true, false, 0),
@@ -292,7 +333,7 @@ pub const Parser = struct {
         return .bit_xor;
     }
 
-    fn parseFn(self: *Parser, is_extern: bool, is_export: bool) !?*ast.Decl {
+    fn parseFn(self: *Parser, is_extern: bool, is_export: bool, is_noreturn: bool) !?*ast.Decl {
         const start = self.peek().span;
         _ = try self.expect(.kw_fn, "to begin function declaration");
         if (!self.check(.identifier)) {
@@ -387,6 +428,7 @@ pub const Parser = struct {
             .body = body,
             .is_extern = is_extern,
             .is_export = is_export,
+            .is_noreturn = is_noreturn,
         };
 
         const decl = try self.allocator.create(ast.Decl);
@@ -2487,4 +2529,36 @@ test "catch is the lowest-precedence expression form" {
     // The whole `f() + 1` is the operand the catch attaches to.
     try testing.expectEqual(std.meta.Tag(ast.Expr.Kind).catch_expr, std.meta.activeTag(expr.kind));
     try testing.expectEqual(ast.BinaryOp.add, expr.kind.catch_expr.operand.kind.binary.op);
+}
+
+test "accepts noreturn as a function modifier in every order" {
+    var ctx: TestContext = undefined;
+    try ctx.init(
+        \\noreturn fn spin() void { while (true) {
+        \\} }
+        \\extern noreturn fn halt() void;
+        \\export noreturn fn boom() void { while (true) {
+        \\} }
+        \\noreturn extern fn halt2() void;
+    );
+    defer ctx.deinit();
+    const program = try parseTest(ctx.src.text, &ctx);
+    try testing.expect(!ctx.reporter.hasErrors());
+    try testing.expectEqual(@as(usize, 4), program.decls.len);
+    for (program.decls) |decl| {
+        try testing.expectEqual(std.meta.Tag(ast.Decl.Kind).fn_decl, std.meta.activeTag(decl.kind));
+        try testing.expect(decl.kind.fn_decl.is_noreturn);
+    }
+    try testing.expect(program.decls[1].kind.fn_decl.is_extern);
+    try testing.expect(program.decls[2].kind.fn_decl.is_export);
+    try testing.expect(program.decls[3].kind.fn_decl.is_extern);
+}
+
+test "rejects noreturn on something that is not a function" {
+    var ctx: TestContext = undefined;
+    try ctx.init("noreturn var x: i32 = 1;");
+    defer ctx.deinit();
+    const program = try parseTest(ctx.src.text, &ctx);
+    _ = program;
+    try testing.expect(ctx.reporter.hasErrors());
 }

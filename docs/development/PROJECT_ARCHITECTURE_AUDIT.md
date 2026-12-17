@@ -49,9 +49,10 @@ The issues found are concentrated in three areas:
 2. **Stale agent-facing documentation** — `AGENTE.md` describes an
    architecture, a repository layout, a primitive-type status and a release
    sequence that no longer match the code (F-5).
-3. **Deliberate capability gaps** — volatile/atomics are partial, and
-   low-level P1 features (inline asm, intrinsics, calling conventions,
-   `noreturn`) are absent. These are honest, documented gaps, not defects,
+3. **Deliberate capability gaps** — volatile/atomics are now complete, and
+   low-level P1 features (inline asm, intrinsics, calling conventions)
+   remain absent — `noreturn` landed 2026-12-17 (attribute, not a type;
+   AD-15). These are honest, documented gaps, not defects,
    but they are the language's critical path (F-9, F-10).
 
 Nothing found requires a rewrite. Everything found is fixable with
@@ -260,7 +261,7 @@ No test was weakened, removed or bypassed by this audit.
 | 3 | Finish the documentation alignment: `AGENTE.md` identity/prohibitions, spec index, roadmap phases, technical-debt register (done in this increment) | P0 | `AGENTE.md`, `docs/language/`, `docs/roadmap.md` |
 | 4 | Complete volatile lowering for aggregate assignment and slicing | P1 | `sema.zig`, `backend/llvm.zig` |
 | 5 | Complete atomics: exchange, CAS, fetch ops, fences, with IR tests | P1 | `sema.zig`, `ir.zig`, `backend/llvm.zig` |
-| 6 | Inline assembly, intrinsics, `noreturn`, calling-convention and section attributes — each with generated-code tests | P1 | parser, sema, backend |
+| 6 | Inline assembly, intrinsics, calling-convention and section attributes — each with generated-code tests (`noreturn` done 2026-12-17) | P1 | parser, sema, backend |
 | 7 | Close or reclassify `E0603`/`E0604` (F-4); document `llvm_name` deviation (F-3) | P2 | `sema.zig`, `docs/diagnostics.md` |
 | 8 | Configurable runtime checks only via an explicit language decision (AD-5) | P2 | docs first |
 | 9 | Allocator interface for `std` (explicit, caller-supplied) then collections | P3 | `std/` |

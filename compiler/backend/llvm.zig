@@ -213,6 +213,7 @@ pub const Lowering = struct {
                 // see the same type, which is what `expr.ty` carries.
                 .ret = if (fd.outcome_ty) |ot| ot else info.ret,
                 .linkage = linkage,
+                .noreturn = fd.is_noreturn,
             };
             try self.module.functions.append(self.allocator, function);
             return;
@@ -288,6 +289,7 @@ pub const Lowering = struct {
             .ret = ret_ty,
             .linkage = linkage,
             .variadic = fd.is_variadic,
+            .noreturn = fd.is_noreturn,
             .sret = ret_class.eql(.memory),
             .sret_type = sret_info,
         };
@@ -3565,7 +3567,11 @@ pub const Emitter = struct {
                     if (function.params.len > 0) try writer.writeAll(", ");
                     try writer.writeAll("...");
                 }
-                try writer.writeAll(")\n");
+                try writer.writeAll(")");
+                // `declare void @abort() noreturn` — the attribute tells LLVM
+                // the call never returns, so code after it is unreachable.
+                if (function.noreturn) try writer.writeAll(" noreturn");
+                try writer.writeAll("\n");
             } else {
                 try self.emitFunction(writer, function);
             }
@@ -3670,7 +3676,11 @@ pub const Emitter = struct {
             if (function.params.len > 0) try writer.writeAll(", ");
             try writer.writeAll("...");
         }
-        try writer.writeAll(") {\n");
+        try writer.writeAll(")");
+        // `define ... @f() noreturn {` — same attribute as the declaration,
+        // so a body that never returns is verified as one that never does.
+        if (function.noreturn) try writer.writeAll(" noreturn");
+        try writer.writeAll(" {\n");
 
         for (function.blocks.items, 0..) |block, index| {
             if (index == 0) {
@@ -5368,4 +5378,56 @@ test "the lowered integer info names the width a constant is emitted with" {
     try testing.expect(!char_info.signed);
     // A non-integer has no such answer.
     try testing.expect(loweredIntInfo(prims.f64) == null);
+}
+
+test "noreturn reaches the IR text on definitions and declarations" {
+    const lexer = @import("../lexer.zig");
+    const parser = @import("../parser.zig");
+    const source = @import("../source.zig");
+    const analyzer_mod = @import("../analyzer.zig");
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const text =
+        \\fn main() i32 {
+        \\    spin();
+        \\    return 0;
+        \\}
+        \\noreturn fn spin() void {
+        \\    while (true) {
+        \\    }
+        \\}
+        \\extern noreturn fn halt() void;
+    ;
+    var src = try source.Source.init(a, "test.kyn", text);
+    var reporter = diagnostics.Reporter.init(a, &src);
+    var prims = try types.Primitives.init(a);
+    var lx = lexer.Lexer.init(a, &src, &reporter);
+    const tokens = try lx.tokenize();
+    var p = parser.Parser.init(a, tokens, &reporter);
+    const program = try p.parse();
+    var sema = sema_mod.Sema.init(a, &reporter, &prims);
+    try sema.analyze(program);
+    var analyzer_pass = analyzer_mod.Analyzer.init(a, &reporter);
+    try analyzer_pass.analyze(program);
+    try testing.expect(!reporter.hasErrors());
+
+    var module = ir.Module.init(a);
+    var lowering = Lowering.init(a, &reporter, &module, .all);
+    try lowering.lower(program);
+    try testing.expect(!reporter.hasErrors());
+
+    var output: std.Io.Writer.Allocating = .init(a);
+    var emitter = Emitter.init(a, &module);
+    try emitter.emit(&output.writer);
+    const ll = try output.toOwnedSlice();
+
+    // The definition carries the attribute so LLVM verifies the body as one
+    // that never returns... (the definition's name is module-qualified.)
+    try testing.expect(std.mem.indexOf(u8, ll, "spin() noreturn {") != null);
+    // ...and so does the extern declaration, which is what makes a call to
+    // it end the caller's path.
+    try testing.expect(std.mem.indexOf(u8, ll, "declare void @halt() noreturn") != null);
 }
