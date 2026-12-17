@@ -52,6 +52,11 @@ not run.
   **434/0 Debug + 434/0 ReleaseSafe** (424 baseline + 3 cases + 5
   negative fixtures + 2 IR/objdump checks). CI is the gate authority
   on the PR.
+- **Promotion:** PR #122 (steps 1–3) merged to `review` as `b39bf20`
+  with CI pass 3m36s; PR #123 (steps 4–5) merged as `637b128` with CI
+  pass 4m32s; PR #124 promoted `review` (increments 7–8) to `main` —
+  CI pass 5m8s, merged as `69da2b9`. Inline assembly (design §10) is
+  now on both `review` and `main`.
 
 ## 2026-12-17 — Inline assembly: parse, sema, IR and emission (increment 7 — design §10, steps 1–3)
 
