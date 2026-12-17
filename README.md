@@ -47,6 +47,12 @@
 
 ## 🎯 Philosophy
 
+**Kyn is C 2.0** — a modern, safe and explicit evolution of C, inspired by
+Zig, for low-level systems programming. It keeps C's directness and control
+and Zig's explicitness and compile-time rigor, with a practical safety model
+that does **not** impose Rust's ownership philosophy. The binding identity
+document is [docs/language/design-principles.md](docs/language/design-principles.md).
+
 Kyn favors **explicitness over inference**, **provable correctness over convenience**, and **predictable code generation over hidden runtime machinery**.
 
 | Principle | What it means |
@@ -356,6 +362,8 @@ See [Diagnostic codes](docs/diagnostics.md) for the stable codes.
 
 | Document | Description |
 |:---|:---|
+| [📜 Design Principles](docs/language/design-principles.md) | The binding identity: C 2.0, non-negotiable principles, prohibited changes |
+| [🗂️ Specification Index](docs/language/README.md) | Entry point to the official language specification, with status labels |
 | [🧠 Language Design](docs/language-design.md) | Philosophy and design decisions |
 | [📖 Language Reference](docs/language-reference.md) | Syntax and semantics |
 | [🧩 Grammar](docs/grammar.md) · [EBNF](docs/grammar.ebnf) | Grammar and precedence |
@@ -373,10 +381,12 @@ See [Diagnostic codes](docs/diagnostics.md) for the stable codes.
 | [🚦 Release Checklist](docs/release-checklist.md) | Release readiness gate |
 | [🧭 Continuity Record](docs/continuity.md) | Validated technical state, contracts & next step |
 | [📋 Implementation Status](docs/development/IMPLEMENTATION_STATUS.md) | What exists today, per area, with evidence |
+| [🔬 Architecture Audit](docs/development/PROJECT_ARCHITECTURE_AUDIT.md) | Full project audit: findings, evidence, affected files, actions |
 | [🧾 Implementation Log](docs/development/IMPLEMENTATION_LOG.md) | What each cycle changed and what was actually run |
 | [📐 Implementation Order](docs/development/IMPLEMENTATION_ORDER.md) | Prioritised queue and blocked items |
 | [⚖️ Architecture Decisions](docs/development/ARCHITECTURE_DECISIONS.md) | Decisions future cycles must not reverse |
-| [🗺️ Roadmap](docs/roadmap.md) | Planned milestones |
+| [🛠️ Technical Debt](docs/development/TECHNICAL_DEBT.md) | Live register of structural debt with fixes and priorities |
+| [🗺️ Roadmap](docs/roadmap.md) | Priority phases P0–P5, planned milestones and release history |
 
 ---
 

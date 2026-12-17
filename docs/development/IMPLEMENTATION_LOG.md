@@ -1,8 +1,58 @@
 # Implementation log
 
-One entry per completed increment. Newest last. Each entry records what was
+One entry per completed increment. Newest first. Each entry records what was
 done, what was actually executed, and where it landed — never a claim that was
 not run.
+
+---
+
+## 2026-12-17 — master alignment: audit, identity and documentation consolidation
+
+- **Area:** architecture audit, identity, documentation.
+- **What happened:** a full project audit against the master alignment
+  directive (C 2.0 identity, C/Zig references, Zig compiler, LLVM backend).
+  The implementation was inspected directly — all 19 compiler modules, the
+  build system, tools, tests, `std/`, runtime, CI and 36 Markdown files —
+  not via README prose.
+- **What changed (documentation only, no code):**
+  - new `docs/development/PROJECT_ARCHITECTURE_AUDIT.md` — findings with
+    evidence, affected files and dependency-ordered actions;
+  - new `docs/language/README.md` — the official specification index with
+    the four status labels (implemented / defined-not-implemented /
+    proposed / unsupported), mapping each specification area to its
+    canonical document instead of duplicating content;
+  - new `docs/language/design-principles.md` — the binding identity
+    (C 2.0, non-negotiable principles table, prohibited architectural
+    changes, memory/safety/target/stdlib rules);
+  - new `docs/development/TECHNICAL_DEBT.md` — TD-1…TD-10 with evidence,
+    fixes and priorities;
+  - `AGENTE.md` rewritten in English (it was the only Portuguese document
+    in an English repository): corrected the stale pipeline diagram (D-1),
+    the repository layout that never matched the code (D-2), the
+    primitive-type "proposal" note (D-3) and the release sequence that
+    stopped at `alpha.3` (D-4); added the binding identity (§1), the
+    prohibited-changes section (§3a) and the standard-library/allocations
+    rules the directive requires (D-5);
+  - `docs/roadmap.md` gained the dependency-ordered priority phases P0–P5
+    (architectural integrity → systems capabilities → safety/compile-time
+    → stdlib → platforms → self-hosting) above the release history;
+  - `README.md` — C 2.0 philosophy statement, links to the identity and
+    specification index, audit and technical-debt rows in the docs table;
+  - `docs/language-design.md` links to the binding identity;
+  - `docs/development/IMPLEMENTATION_STATUS.md` header records this audit.
+- **What was actually executed:** `check_docs_links.py` (36 files OK),
+  `check_diagnostic_docs.py` (181 codes OK), plus direct source
+  verification of every audit claim (`token.zig`, `target.zig`,
+  `sema.zig`, `consteval.zig`, `backend/llvm.zig`, fixture directories).
+- **Not executed here:** `zig build test`, `zig build integration`,
+  `check_versions.py` — this environment has no Zig/Clang toolchain. The
+  last recorded runs (2026-12-11: 224/224 unit, 371/0 integration) stand
+  unchanged and must be re-run before merge.
+- **Key audit findings carried forward as work items:** TD-1 (member-offset
+  rule implemented twice in `sema`, P0), TD-2 (`sizeof`/`alignof` dual
+  evaluators — sema layout model vs LLVM constant expressions, P0/P1).
+  No identity conflicts were found: the implementation contains no
+  ownership, borrow-checking, GC or hidden-allocation machinery.
 
 ---
 
