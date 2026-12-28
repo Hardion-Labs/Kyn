@@ -36,3 +36,37 @@ fn find_byte(s: []const u8, needle: u8, out: *usize) bool {
     }
     return false;
 }
+
+// Finds the last occurrence of `needle` in `s`. Returns true and writes its
+// index to `*out` when found; returns false and leaves `*out` untouched
+// otherwise.
+fn find_last_byte(s: []const u8, needle: u8, out: *usize) bool {
+    var i: usize = s.len;
+    while (i > 0) {
+        i -= 1;
+        if (s[i] == needle) {
+            *out = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Returns the number of occurrences of `needle` in `s`.
+fn count_byte(s: []const u8, needle: u8) usize {
+    var count: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        if (s[i] == needle) {
+            count += 1;
+        }
+        i += 1;
+    }
+    return count;
+}
+
+// True when `needle` occurs at least once in `s`.
+fn contains_byte(s: []const u8, needle: u8) bool {
+    var ignored: usize = 0;
+    return find_byte(s, needle, &ignored);
+}

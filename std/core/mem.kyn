@@ -44,3 +44,21 @@ fn equal(a: []const u8, b: []const u8) bool {
     }
     return same;
 }
+
+// Sets every byte of `dst` to zero.
+fn zero(dst: []u8) {
+    fill(dst, 0);
+}
+
+// True when every byte of `s` is zero. An empty slice returns true.
+fn is_zero(s: []const u8) bool {
+    var i: usize = 0;
+    var all_zero: bool = true;
+    while (i < s.len) {
+        if (s[i] != 0) {
+            all_zero = false;
+        }
+        i += 1;
+    }
+    return all_zero;
+}
