@@ -112,6 +112,29 @@ to more than one area. Correctness and diagnostics outrank features.
 | Closures / lambdas | allocation and ownership model |
 | Generics / traits / operator overloading | out of scope for v0.1 |
 
+## Embedded and desktop plan (Phase 0 approved)
+
+### Phase 1 — Shared base
+1. Repeatable link inputs and linker selection in `kync` (depends on PR #125).
+2. Explicit allocator interface (design in `ARCHITECTURE_DECISIONS.md` before code) and fixed-buffer allocator.
+3. Minimal collections: dynamic vector (explicit allocator) and fixed-capacity ring buffer.
+
+### Phase 2 — Embedded
+1. Verify and implement freestanding linking for AArch64 and RISC-V 64 (before QEMU).
+2. QEMU in GitHub Actions to run AArch64 and RISC-V 64 freestanding fixtures (TD-8).
+3. 32-bit support: target-derived `usize`, layout, and aggregate C ABI (AAPCS) measured against `clang` (TD-3). First target: Cortex-M in QEMU.
+4. `section`, interrupt `callconv`, `naked`, and required intrinsics (decision in `ARCHITECTURE_DECISIONS.md` first).
+5. Startup, vector table, linker script, and MMIO access.
+6. Freestanding support in `kyn-build`.
+   - Acceptance: a UART + timer-interrupt example builds with `kyn-build` and passes in QEMU in CI.
+
+### Phase 3 — Desktop
+1. Hosted `std` outside `core/`: files, processes, time, and threads.
+2. Windows x64 aggregate C ABI, measured against `clang` (AD-3).
+3. Windows CI job that builds, links, and executes.
+4. Thin bindings for a C windowing library (e.g. SDL), optional and outside `std/core`.
+   - Acceptance: one program opens a window, handles events, and reads a file on Linux and Windows.
+
 ## Rule
 
 One item per cycle. Do not start the next before the current one has passed its

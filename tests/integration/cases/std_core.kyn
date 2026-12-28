@@ -60,5 +60,46 @@ fn main() i32 {
     mem.zero(target[..]);
     if (!mem.is_zero(target[..])) { return 27; }
     if (!mem.is_zero(target[..0])) { return 28; }
+
+    // compare: equal, less, greater, and prefix ordering.
+    var ca: [3]u8 = [1, 2, 3];
+    var cb: [3]u8 = [1, 2, 4];
+    if (mem.compare(ca[..], ca[..]) != 0) { return 29; }
+    if (mem.compare(ca[..], cb[..]) != -1) { return 30; }
+    if (mem.compare(cb[..], ca[..]) != 1) { return 31; }
+    if (mem.compare(ca[..2], ca[..]) != -1) { return 32; }
+    if (mem.compare(ca[..], ca[..2]) != 1) { return 33; }
+    if (mem.compare(ca[..0], cb[..0]) != 0) { return 34; }
+
+    // align_down: rounds down and rejects non-power-of-two alignments.
+    var dout: usize = 77;
+    if (!math.align_down(13, 4, &dout) || dout != 12) { return 35; }
+    if (!math.align_down(8, 4, &dout) || dout != 8) { return 36; }
+    if (math.align_down(13, 3, &dout) || dout != 8) { return 37; }
+    if (math.align_down(13, 0, &dout) || dout != 8) { return 38; }
+
+    // saturating_add_usize / saturating_sub_usize.
+    if (math.saturating_add_usize(3, 5) != 8) { return 39; }
+    if (math.saturating_add_usize(top, 1) != top) { return 40; }
+    if (math.saturating_add_usize(top - 2, 10) != top) { return 41; }
+    if (math.saturating_sub_usize(10, 3) != 7) { return 42; }
+    if (math.saturating_sub_usize(3, 10) != 0) { return 43; }
+    if (math.saturating_sub_usize(0, 1) != 0) { return 44; }
+
+    // ilog2_usize: zero fails cleanly, powers and non-powers return floor(log2).
+    var lout: usize = 77;
+    if (math.ilog2_usize(0, &lout) || lout != 77) { return 45; }
+    if (!math.ilog2_usize(1, &lout) || lout != 0) { return 46; }
+    if (!math.ilog2_usize(8, &lout) || lout != 3) { return 47; }
+    if (!math.ilog2_usize(15, &lout) || lout != 3) { return 48; }
+    if (!math.ilog2_usize(16, &lout) || lout != 4) { return 49; }
+
+    // next_power_of_two_usize: 0/1 -> 1, exact powers stay, overflow fails cleanly.
+    var pout: usize = 77;
+    if (!math.next_power_of_two_usize(0, &pout) || pout != 1) { return 50; }
+    if (!math.next_power_of_two_usize(1, &pout) || pout != 1) { return 51; }
+    if (!math.next_power_of_two_usize(5, &pout) || pout != 8) { return 52; }
+    if (!math.next_power_of_two_usize(8, &pout) || pout != 8) { return 53; }
+    if (math.next_power_of_two_usize(top, &pout) || pout != 8) { return 54; }
     return 0;
 }

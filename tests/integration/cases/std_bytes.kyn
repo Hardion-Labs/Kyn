@@ -49,5 +49,31 @@ fn main() i32 {
     if (!bytes.contains_byte(text, 99)) { return 23; }
     if (bytes.contains_byte(text, zed[0])) { return 24; }
     if (bytes.contains_byte(nothing, 99)) { return 25; }
+
+    // find_bytes: empty needle, prefix, middle, suffix, miss, and too long.
+    if (!bytes.find_bytes(text, nothing, &at) || at != 0) { return 26; }
+    if (!bytes.find_bytes(text, kyn[..], &at) || at != 0) { return 27; }
+    if (!bytes.find_bytes(text, core[..], &at) || at != 4) { return 28; }
+    var yn_c: [4]u8 = [121, 110, 32, 99];
+    if (!bytes.find_bytes(text, yn_c[..], &at) || at != 1) { return 29; }
+    if (bytes.find_bytes(text, zed[..], &miss) || miss != 99) { return 30; }
+    if (bytes.find_bytes(kyn[..], core[..], &miss) || miss != 99) { return 31; }
+
+    // contains_bytes.
+    if (!bytes.contains_bytes(text, core[..])) { return 32; }
+    if (!bytes.contains_bytes(text, nothing)) { return 33; }
+    if (bytes.contains_bytes(text, zed[..])) { return 34; }
+
+    // trim_left_byte / trim_right_byte / trim_byte: "  hi  " = 32 32 104 105 32 32.
+    var padded: [6]u8 = [32, 32, 104, 105, 32, 32];
+    let pad_s: []const u8 = padded[..];
+    let left_t: []const u8 = bytes.trim_left_byte(pad_s, 32);
+    if (left_t.len != 4 || left_t[0] != 104 || left_t[3] != 32) { return 35; }
+    let right_t: []const u8 = bytes.trim_right_byte(pad_s, 32);
+    if (right_t.len != 4 || right_t[0] != 32 || right_t[3] != 105) { return 36; }
+    let both_t: []const u8 = bytes.trim_byte(pad_s, 32);
+    if (both_t.len != 2 || both_t[0] != 104 || both_t[1] != 105) { return 37; }
+    if (bytes.trim_byte(pad_s[..2], 32).len != 0) { return 38; }
+    if (bytes.trim_byte(nothing, 32).len != 0) { return 39; }
     return 0;
 }

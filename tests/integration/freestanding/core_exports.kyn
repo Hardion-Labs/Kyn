@@ -29,3 +29,87 @@ export fn kyn_core_find_byte16(s: *const [16]u8, needle: u8, out: *usize) bool {
 export fn kyn_core_format_u64(value: u64, out: *[20]u8, written: *usize) bool {
     return fmt.format_u64(out[..], value, written);
 }
+
+export fn kyn_core_format_hex_u64(value: u64, out: *[16]u8, written: *usize) bool {
+    return fmt.format_hex_u64(out[..], value, written);
+}
+
+export fn kyn_core_format_hex_upper_u64(value: u64, out: *[16]u8, written: *usize) bool {
+    return fmt.format_hex_upper_u64(out[..], value, written);
+}
+
+export fn kyn_core_format_bin_u64(value: u64, out: *[64]u8, written: *usize) bool {
+    return fmt.format_bin_u64(out[..], value, written);
+}
+
+export fn kyn_core_format_i64(value: i64, out: *[20]u8, written: *usize) bool {
+    return fmt.format_i64(out[..], value, written);
+}
+
+export fn kyn_core_format_bool(value: bool, out: *[5]u8, written: *usize) bool {
+    return fmt.format_bool(out[..], value, written);
+}
+
+export fn kyn_core_find_last_byte16(s: *const [16]u8, needle: u8, out: *usize) bool {
+    return bytes.find_last_byte(s[..], needle, out);
+}
+
+export fn kyn_core_count_byte16(s: *const [16]u8, needle: u8) usize {
+    return bytes.count_byte(s[..], needle);
+}
+
+export fn kyn_core_contains_byte16(s: *const [16]u8, needle: u8) bool {
+    return bytes.contains_byte(s[..], needle);
+}
+
+export fn kyn_core_find_bytes16(s: *const [16]u8, needle: *const [4]u8, out: *usize) bool {
+    return bytes.find_bytes(s[..], needle[..], out);
+}
+
+export fn kyn_core_contains_bytes16(s: *const [16]u8, needle: *const [4]u8) bool {
+    return bytes.contains_bytes(s[..], needle[..]);
+}
+
+export fn kyn_core_trim_byte16(s: *const [16]u8, byte: u8) usize {
+    return bytes.trim_byte(s[..], byte).len;
+}
+
+export fn kyn_core_zero16(dst: *[16]u8) {
+    mem.zero(dst[..]);
+}
+
+export fn kyn_core_is_zero16(s: *const [16]u8) bool {
+    return mem.is_zero(s[..]);
+}
+
+export fn kyn_core_compare16(a: *const [16]u8, b: *const [16]u8) i32 {
+    return mem.compare(a[..], b[..]);
+}
+
+export fn kyn_core_align_down(value: usize, alignment: usize, out: *usize) bool {
+    return math.align_down(value, alignment, out);
+}
+
+export fn kyn_core_is_aligned(value: usize, alignment: usize) bool {
+    return math.is_aligned(value, alignment);
+}
+
+export fn kyn_core_clamp_usize(value: usize, lo: usize, hi: usize) usize {
+    return math.clamp_usize(value, lo, hi);
+}
+
+export fn kyn_core_saturating_add_usize(a: usize, b: usize) usize {
+    return math.saturating_add_usize(a, b);
+}
+
+export fn kyn_core_saturating_sub_usize(a: usize, b: usize) usize {
+    return math.saturating_sub_usize(a, b);
+}
+
+export fn kyn_core_ilog2_usize(value: usize, out: *usize) bool {
+    return math.ilog2_usize(value, out);
+}
+
+export fn kyn_core_next_power_of_two_usize(value: usize, out: *usize) bool {
+    return math.next_power_of_two_usize(value, out);
+}

@@ -94,3 +94,85 @@ fn format_i64(buf: []u8, value: i64, written: *usize) bool {
     *written = count;
     return true;
 }
+
+// Number of binary digits of `value`; zero has one digit.
+fn bin_digits(value: u64) usize {
+    var count: usize = 1;
+    var rest: u64 = value;
+    while (rest >= 2) {
+        rest = rest / 2;
+        count += 1;
+    }
+    return count;
+}
+
+// Writes `value` in binary (no `0b` prefix) into the front of `buf` and sets
+// `*written` to the number of bytes used. Returns false, writing neither the
+// buffer nor `*written`, when `buf` is shorter than the digits.
+fn format_bin_u64(buf: []u8, value: u64, written: *usize) bool {
+    let count: usize = bin_digits(value);
+    if (count > buf.len) {
+        return false;
+    }
+    var rest: u64 = value;
+    var i: usize = count;
+    while (i > 0) {
+        i -= 1;
+        buf[i] = (48 + rest % 2) as u8;
+        rest = rest / 2;
+    }
+    *written = count;
+    return true;
+}
+
+// Writes "true" or "false" into the front of `buf` and sets `*written` to the
+// number of bytes used (4 or 5). Returns false, writing neither the buffer nor
+// `*written`, when `buf` is too short.
+fn format_bool(buf: []u8, value: bool, written: *usize) bool {
+    if (value) {
+        if (buf.len < 4) {
+            return false;
+        }
+        buf[0] = 116;
+        buf[1] = 114;
+        buf[2] = 117;
+        buf[3] = 101;
+        *written = 4;
+        return true;
+    }
+    if (buf.len < 5) {
+        return false;
+    }
+    buf[0] = 102;
+    buf[1] = 97;
+    buf[2] = 108;
+    buf[3] = 115;
+    buf[4] = 101;
+    *written = 5;
+    return true;
+}
+
+// Writes `value` in uppercase hexadecimal (no `0x` prefix) into the front of
+// `buf` and sets `*written` to the number of bytes used. Returns false,
+// writing neither the buffer nor `*written`, when `buf` is shorter than the
+// digits.
+fn format_hex_upper_u64(buf: []u8, value: u64, written: *usize) bool {
+    let count: usize = hex_digits(value);
+    if (count > buf.len) {
+        return false;
+    }
+    var rest: u64 = value;
+    var i: usize = count;
+    while (i > 0) {
+        i -= 1;
+        let digit: u64 = rest % 16;
+        if (digit < 10) {
+            buf[i] = (48 + digit) as u8;
+        } else {
+            buf[i] = (55 + digit) as u8;
+        }
+        rest = rest / 16;
+    }
+    *written = count;
+    return true;
+}

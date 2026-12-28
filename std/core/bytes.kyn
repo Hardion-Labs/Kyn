@@ -70,3 +70,55 @@ fn contains_byte(s: []const u8, needle: u8) bool {
     var ignored: usize = 0;
     return find_byte(s, needle, &ignored);
 }
+
+// Finds the first occurrence of the subslice `needle` in `s`. An empty
+// `needle` matches at index 0. Returns true and writes the starting index to
+// `*out` when found; returns false and leaves `*out` untouched otherwise.
+fn find_bytes(s: []const u8, needle: []const u8, out: *usize) bool {
+    if (needle.len == 0) {
+        *out = 0;
+        return true;
+    }
+    if (needle.len > s.len) {
+        return false;
+    }
+    let limit: usize = s.len - needle.len;
+    var i: usize = 0;
+    while (i <= limit) {
+        if (equal(s[i..i + needle.len], needle)) {
+            *out = i;
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+// True when `needle` occurs at least once as a subslice of `s`.
+fn contains_bytes(s: []const u8, needle: []const u8) bool {
+    var ignored: usize = 0;
+    return find_bytes(s, needle, &ignored);
+}
+
+// Returns a subslice of `s` with leading occurrences of `byte` removed.
+fn trim_left_byte(s: []const u8, byte: u8) []const u8 {
+    var start: usize = 0;
+    while (start < s.len && s[start] == byte) {
+        start += 1;
+    }
+    return s[start..];
+}
+
+// Returns a subslice of `s` with trailing occurrences of `byte` removed.
+fn trim_right_byte(s: []const u8, byte: u8) []const u8 {
+    var end: usize = s.len;
+    while (end > 0 && s[end - 1] == byte) {
+        end -= 1;
+    }
+    return s[..end];
+}
+
+// Returns a subslice of `s` with leading and trailing occurrences of `byte` removed.
+fn trim_byte(s: []const u8, byte: u8) []const u8 {
+    return trim_right_byte(trim_left_byte(s, byte), byte);
+}
