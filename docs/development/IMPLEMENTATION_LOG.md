@@ -1200,3 +1200,17 @@ not run.
   not as a fix.
 - **Toolchain note:** Zig 0.17.1 at `/tmp/zigenv/lib/python3.11/site-packages/ziglang/zig`
   (the `/tmp/zigenv/bin` directory has no compiler).
+
+## 2026-12-28 — PR #127: `std/core` expansion (bytes, fmt, math, mem)
+
+- **Scope:** pure, zero-allocation freestanding helpers added across
+  `std/core/bytes.kyn`, `std/core/fmt.kyn`, `std/core/math.kyn` and
+  `std/core/mem.kyn`, with matching tests in `tests/integration/cases/std_*.kyn`,
+  freestanding export coverage in `tests/integration/freestanding/core_exports.kyn`,
+  and updated `std/README.md` / `CHANGELOG.md`.
+- **CI result:** `7cae864` passed `Build and test` in `2m39s`
+  (run `52412171012`, job `162126855007`), including unit tests, integration
+  tests and freestanding undefined-symbol checks across `x86_64`, `aarch64` and
+  `riscv64`.
+- **Local environment:** Zig and Clang are not installed in this sandbox; all
+  validation is from GitHub Actions CI.

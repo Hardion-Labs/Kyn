@@ -381,6 +381,45 @@ testable and useful to more than one area. One item per cycle.
   is `std/core` (`math`, `mem`); explicit allocator abstractions remain to be
   evaluated once ownership and failure rules are settled.
 
+## Embedded and desktop roadmap (approved)
+
+Out of scope for now: macOS, WebAssembly, big-endian, self-hosting,
+generics/traits, and a custom GUI framework.
+
+### Phase 1 — Shared base
+
+1. Repeatable link inputs and linker selection in `kync` (depends on PR #125).
+2. Explicit allocator interface (written decision in `ARCHITECTURE_DECISIONS.md`
+   before code) and fixed-buffer allocator.
+3. Minimal collections: dynamic vector with explicit allocator and fixed-capacity
+   ring buffer.
+
+### Phase 2 — Embedded
+
+1. Verify and implement freestanding linking for AArch64 and RISC-V 64 before
+   enabling QEMU execution.
+2. QEMU in GitHub Actions to execute AArch64 and RISC-V 64 freestanding
+   fixtures (TD-8).
+3. 32-bit support: target-derived `usize`, layout, and aggregate C ABI (AAPCS)
+   measured against `clang` (TD-3). First target: Cortex-M validated in QEMU.
+4. `section`, interrupt `callconv`, `naked`, and required intrinsics.
+5. Startup code, vector table, linker script, and MMIO access.
+6. Freestanding support in `kyn-build`.
+
+Acceptance: a UART and timer-interrupt example compiles with `kyn-build` and
+passes in QEMU in CI. Real hardware is claimed only after testing on a board.
+
+### Phase 3 — Desktop
+
+1. Hosted `std` outside `core/`: files, processes, time, and threads.
+2. Windows x64 aggregate C ABI, measured against `clang` (AD-3).
+3. Windows CI job that compiles, links, and executes.
+4. Thin bindings for a C windowing library (e.g. SDL), with no mandatory
+   dependency in `std/core`.
+
+Acceptance: one program opens a window, handles events, and reads a file on
+Linux and Windows (headless on CI where possible).
+
 ## Explicitly deferred
 
 - garbage collection;
