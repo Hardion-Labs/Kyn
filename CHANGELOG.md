@@ -42,12 +42,13 @@ promised between alpha releases.
   `contains_bytes`, `trim_left_byte`, `trim_right_byte` and `trim_byte` over
   byte slices, with no allocation and no trap.
 - **`std/core/fmt.kyn`**: `format_u64`, `format_hex_u64` (lowercase, no `0x`
-  prefix), `format_bin_u64` (no `0b` prefix), `format_i64` (safe for `i64` min
-  via `u64` magnitude), `format_bool`, `decimal_digits`, `hex_digits` and
-  `bin_digits` into a caller-supplied buffer. They write nothing unless the
-  whole result fits.
+  prefix), `format_hex_upper_u64` (uppercase, no `0x` prefix), `format_bin_u64`
+  (no `0b` prefix), `format_i64` (safe for `i64` min via `u64` magnitude),
+  `format_bool`, `decimal_digits`, `hex_digits` and `bin_digits` into a
+  caller-supplied buffer. They write nothing unless the whole result fits.
 - **`std/core/math.kyn`**: added `clamp_usize`, `is_aligned`, `align_down`,
-  `saturating_add_usize` and `saturating_sub_usize`.
+  `saturating_add_usize`, `saturating_sub_usize`, `ilog2_usize` and
+  `next_power_of_two_usize`.
 - **`std/core/mem.kyn`**: added `zero`, `is_zero` and `compare`.
 
 ### Fixed

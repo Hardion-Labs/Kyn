@@ -151,3 +151,28 @@ fn format_bool(buf: []u8, value: bool, written: *usize) bool {
     *written = 5;
     return true;
 }
+
+// Writes `value` in uppercase hexadecimal (no `0x` prefix) into the front of
+// `buf` and sets `*written` to the number of bytes used. Returns false,
+// writing neither the buffer nor `*written`, when `buf` is shorter than the
+// digits.
+fn format_hex_upper_u64(buf: []u8, value: u64, written: *usize) bool {
+    let count: usize = hex_digits(value);
+    if (count > buf.len) {
+        return false;
+    }
+    var rest: u64 = value;
+    var i: usize = count;
+    while (i > 0) {
+        i -= 1;
+        let digit: u64 = rest % 16;
+        if (digit < 10) {
+            buf[i] = (48 + digit) as u8;
+        } else {
+            buf[i] = (55 + digit) as u8;
+        }
+        rest = rest / 16;
+    }
+    *written = count;
+    return true;
+}

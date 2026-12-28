@@ -91,3 +91,39 @@ fn saturating_sub_usize(a: usize, b: usize) usize {
     }
     return a - b;
 }
+
+// Computes floor(log2(value)) and writes it to `*out`.
+// Returns false, leaving `*out` untouched, when `value == 0`. Never traps.
+fn ilog2_usize(value: usize, out: *usize) bool {
+    if (value == 0) {
+        return false;
+    }
+    var rest: usize = value;
+    var count: usize = 0;
+    while (rest > 1) {
+        rest = rest >> 1;
+        count += 1;
+    }
+    *out = count;
+    return true;
+}
+
+// Finds the smallest power of two >= `value` and writes it to `*out`.
+// Returns 1 for `value == 0`. Returns false, leaving `*out` untouched, when
+// the result would overflow `usize`. Never traps.
+fn next_power_of_two_usize(value: usize, out: *usize) bool {
+    if (value <= 1) {
+        *out = 1;
+        return true;
+    }
+    let max_pow2: usize = (1 as usize) << 63;
+    if (value > max_pow2) {
+        return false;
+    }
+    var p: usize = 1;
+    while (p < value) {
+        p = p << 1;
+    }
+    *out = p;
+    return true;
+}

@@ -89,5 +89,17 @@ fn main() i32 {
     if (fmt.format_bool(bool_small[..3], true, &bool_untouched) || bool_untouched != 99) { return 42; }
     if (fmt.format_bool(bool_small[..], false, &bool_untouched) || bool_untouched != 99) { return 43; }
     if (bool_small[0] != 88 || bool_small[3] != 88) { return 44; }
+
+    // Uppercase hexadecimal formatting: zero, A-F, and too-small buffer.
+    if (!fmt.format_hex_upper_u64(buf[..], 0, &written) || written != 1 || buf[0] != 48) { return 45; }
+    if (!fmt.format_hex_upper_u64(buf[..], 10, &written) || written != 1 || buf[0] != 65) { return 46; }
+    if (!fmt.format_hex_upper_u64(buf[..], 15, &written) || written != 1 || buf[0] != 70) { return 47; }
+    if (!fmt.format_hex_upper_u64(buf[..], 255, &written) || written != 2) { return 48; }
+    var hex_ff: [2]u8 = [70, 70];
+    if (!mem.equal(buf[..2], hex_ff[..])) { return 49; }
+    var husmall: [2]u8 = [88, 88];
+    var huuntouched: usize = 99;
+    if (fmt.format_hex_upper_u64(husmall[..], 256, &huuntouched) || huuntouched != 99) { return 50; }
+    if (husmall[0] != 88 || husmall[1] != 88) { return 51; }
     return 0;
 }
