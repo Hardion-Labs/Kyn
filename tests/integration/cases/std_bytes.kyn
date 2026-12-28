@@ -49,5 +49,14 @@ fn main() i32 {
     if (!bytes.contains_byte(text, 99)) { return 23; }
     if (bytes.contains_byte(text, zed[0])) { return 24; }
     if (bytes.contains_byte(nothing, 99)) { return 25; }
+
+    // find_bytes: empty needle, prefix, middle, suffix, miss, and too long.
+    if (!bytes.find_bytes(text, nothing, &at) || at != 0) { return 26; }
+    if (!bytes.find_bytes(text, kyn[..], &at) || at != 0) { return 27; }
+    if (!bytes.find_bytes(text, core[..], &at) || at != 4) { return 28; }
+    var yn_c: [4]u8 = [121, 110, 32, 99];
+    if (!bytes.find_bytes(text, yn_c[..], &at) || at != 1) { return 29; }
+    if (bytes.find_bytes(text, zed[..], &miss) || miss != 99) { return 30; }
+    if (bytes.find_bytes(kyn[..], core[..], &miss) || miss != 99) { return 31; }
     return 0;
 }

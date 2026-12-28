@@ -70,3 +70,26 @@ fn contains_byte(s: []const u8, needle: u8) bool {
     var ignored: usize = 0;
     return find_byte(s, needle, &ignored);
 }
+
+// Finds the first occurrence of the subslice `needle` in `s`. An empty
+// `needle` matches at index 0. Returns true and writes the starting index to
+// `*out` when found; returns false and leaves `*out` untouched otherwise.
+fn find_bytes(s: []const u8, needle: []const u8, out: *usize) bool {
+    if (needle.len == 0) {
+        *out = 0;
+        return true;
+    }
+    if (needle.len > s.len) {
+        return false;
+    }
+    let limit: usize = s.len - needle.len;
+    var i: usize = 0;
+    while (i <= limit) {
+        if (equal(s[i..i + needle.len], needle)) {
+            *out = i;
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
