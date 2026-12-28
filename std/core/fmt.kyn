@@ -94,3 +94,33 @@ fn format_i64(buf: []u8, value: i64, written: *usize) bool {
     *written = count;
     return true;
 }
+
+// Number of binary digits of `value`; zero has one digit.
+fn bin_digits(value: u64) usize {
+    var count: usize = 1;
+    var rest: u64 = value;
+    while (rest >= 2) {
+        rest = rest / 2;
+        count += 1;
+    }
+    return count;
+}
+
+// Writes `value` in binary (no `0b` prefix) into the front of `buf` and sets
+// `*written` to the number of bytes used. Returns false, writing neither the
+// buffer nor `*written`, when `buf` is shorter than the digits.
+fn format_bin_u64(buf: []u8, value: u64, written: *usize) bool {
+    let count: usize = bin_digits(value);
+    if (count > buf.len) {
+        return false;
+    }
+    var rest: u64 = value;
+    var i: usize = count;
+    while (i > 0) {
+        i -= 1;
+        buf[i] = (48 + rest % 2) as u8;
+        rest = rest / 2;
+    }
+    *written = count;
+    return true;
+}

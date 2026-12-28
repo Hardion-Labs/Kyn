@@ -62,5 +62,19 @@ fn main() i32 {
     var iuntouched: usize = 99;
     if (fmt.format_i64(ismall[..], -10, &iuntouched) || iuntouched != 99) { return 28; }
     if (ismall[0] != 88 || ismall[1] != 88) { return 29; }
+
+    // Binary formatting: zero, small values, exact fit, and too small.
+    if (!fmt.format_bin_u64(buf[..], 0, &written) || written != 1 || buf[0] != 48) { return 30; }
+    if (!fmt.format_bin_u64(buf[..], 1, &written) || written != 1 || buf[0] != 49) { return 31; }
+    if (!fmt.format_bin_u64(buf[..], 10, &written) || written != 4) { return 32; }
+    var bin10: [4]u8 = [49, 48, 49, 48];
+    if (!mem.equal(buf[..4], bin10[..])) { return 33; }
+    var bsmall: [3]u8 = [88, 88, 88];
+    var buntouched: usize = 99;
+    if (fmt.format_bin_u64(bsmall[..], 8, &buntouched) || buntouched != 99) { return 34; }
+    if (bsmall[0] != 88 || bsmall[1] != 88 || bsmall[2] != 88) { return 35; }
+    if (!fmt.format_bin_u64(bsmall[..], 5, &buntouched) || buntouched != 3) { return 36; }
+    var bin5: [3]u8 = [49, 48, 49];
+    if (!mem.equal(bsmall[..3], bin5[..])) { return 37; }
     return 0;
 }
