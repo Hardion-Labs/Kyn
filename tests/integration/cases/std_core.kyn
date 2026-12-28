@@ -42,5 +42,23 @@ fn main() i32 {
     let top: usize = ~(0 as usize);
     if (math.align_up(top, 2, &out) || out != 8) { return 16; }
     if (!math.align_up(top - 1, 1, &out) || out != top - 1) { return 17; }
+
+    // clamp_usize: below, inside, above, and inverted bounds.
+    if (math.clamp_usize(2, 5, 10) != 5) { return 18; }
+    if (math.clamp_usize(7, 5, 10) != 7) { return 19; }
+    if (math.clamp_usize(15, 5, 10) != 10) { return 20; }
+    if (math.clamp_usize(7, 10, 5) != 10) { return 21; }
+
+    // is_aligned: aligned, unaligned, and bad alignments.
+    if (!math.is_aligned(0, 8) || !math.is_aligned(16, 8)) { return 22; }
+    if (math.is_aligned(12, 8)) { return 23; }
+    if (math.is_aligned(8, 0) || math.is_aligned(8, 3)) { return 24; }
+    if (!math.is_aligned(7, 1)) { return 25; }
+
+    // zero / is_zero.
+    if (mem.is_zero(target[..])) { return 26; }
+    mem.zero(target[..]);
+    if (!mem.is_zero(target[..])) { return 27; }
+    if (!mem.is_zero(target[..0])) { return 28; }
     return 0;
 }

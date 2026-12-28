@@ -32,3 +32,65 @@ fn format_u64(buf: []u8, value: u64, written: *usize) bool {
     *written = count;
     return true;
 }
+
+// Number of hexadecimal digits of `value`; zero has one digit.
+fn hex_digits(value: u64) usize {
+    var count: usize = 1;
+    var rest: u64 = value;
+    while (rest >= 16) {
+        rest = rest / 16;
+        count += 1;
+    }
+    return count;
+}
+
+// Writes `value` in lowercase hexadecimal (no `0x` prefix) into the front of
+// `buf` and sets `*written` to the number of bytes used. Returns false,
+// writing neither the buffer nor `*written`, when `buf` is shorter than the
+// digits.
+fn format_hex_u64(buf: []u8, value: u64, written: *usize) bool {
+    let count: usize = hex_digits(value);
+    if (count > buf.len) {
+        return false;
+    }
+    var rest: u64 = value;
+    var i: usize = count;
+    while (i > 0) {
+        i -= 1;
+        let digit: u64 = rest % 16;
+        if (digit < 10) {
+            buf[i] = (48 + digit) as u8;
+        } else {
+            buf[i] = (87 + digit) as u8;
+        }
+        rest = rest / 16;
+    }
+    *written = count;
+    return true;
+}
+
+// Writes `value` in signed decimal into the front of `buf` and sets `*written`
+// to the number of bytes used. Handles the most negative `i64` without signed
+// overflow by computing the magnitude in `u64`. Returns false, writing neither
+// the buffer nor `*written`, when `buf` is shorter than the sign and digits.
+fn format_i64(buf: []u8, value: i64, written: *usize) bool {
+    if (value >= 0) {
+        return format_u64(buf, value as u64, written);
+    }
+    let mag: u64 = ((-(value + 1)) as u64) + 1;
+    let digits: usize = decimal_digits(mag);
+    let count: usize = digits + 1;
+    if (count > buf.len) {
+        return false;
+    }
+    buf[0] = 45;
+    var rest: u64 = mag;
+    var i: usize = count;
+    while (i > 1) {
+        i -= 1;
+        buf[i] = (48 + rest % 10) as u8;
+        rest = rest / 10;
+    }
+    *written = count;
+    return true;
+}

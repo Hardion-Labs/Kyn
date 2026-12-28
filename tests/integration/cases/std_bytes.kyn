@@ -29,5 +29,25 @@ fn main() i32 {
     var miss: usize = 99;
     if (bytes.find_byte(text, zed[0], &miss) || miss != 99) { return 12; }
     if (bytes.find_byte(nothing, 107, &miss) || miss != 99) { return 13; }
+
+    // find_last_byte: last index, and the out slot is untouched on a miss.
+    if (!bytes.find_last_byte(text, 101, &at) || at != 7) { return 14; }
+    if (!bytes.find_last_byte(text, 107, &at) || at != 0) { return 15; }
+    if (bytes.find_last_byte(text, zed[0], &miss) || miss != 99) { return 16; }
+    if (bytes.find_last_byte(nothing, 107, &miss) || miss != 99) { return 17; }
+
+    // Repeated bytes: "abaca" = 97 98 97 99 97.
+    var rep: [5]u8 = [97, 98, 97, 99, 97];
+    let rep_s: []const u8 = rep[..];
+    if (!bytes.find_last_byte(rep_s, 97, &at) || at != 4) { return 18; }
+    if (bytes.count_byte(rep_s, 97) != 3) { return 19; }
+    if (bytes.count_byte(rep_s, 98) != 1) { return 20; }
+    if (bytes.count_byte(rep_s, zed[0]) != 0) { return 21; }
+    if (bytes.count_byte(nothing, 97) != 0) { return 22; }
+
+    // contains_byte.
+    if (!bytes.contains_byte(text, 99)) { return 23; }
+    if (bytes.contains_byte(text, zed[0])) { return 24; }
+    if (bytes.contains_byte(nothing, 99)) { return 25; }
     return 0;
 }

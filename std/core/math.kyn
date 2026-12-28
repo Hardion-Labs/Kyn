@@ -41,3 +41,24 @@ fn align_up(value: usize, alignment: usize, out: *usize) bool {
     *out = (value + slack) & ~slack;
     return true;
 }
+
+// Restricts `value` to the inclusive range `[lo, hi]`.
+// When `lo > hi`, returns `lo`.
+fn clamp_usize(value: usize, lo: usize, hi: usize) usize {
+    if (value < lo) {
+        return lo;
+    }
+    if (value > hi) {
+        return hi;
+    }
+    return value;
+}
+
+// True when `alignment` is a power of two and `value` is a multiple of it.
+// Returns false for zero or non-power-of-two alignments; never traps.
+fn is_aligned(value: usize, alignment: usize) bool {
+    if (!is_power_of_two(alignment)) {
+        return false;
+    }
+    return (value & (alignment - 1)) == 0;
+}

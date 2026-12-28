@@ -70,7 +70,7 @@ wins; reconcile immediately. The long-form engineering record stays in
 
 | Item | Status | Evidence |
 | --- | --- | --- |
-| `std/` | `[PARTIAL]` | `std/core` (`math`, `mem`, `bytes`, `fmt`) is the freestanding slice; no allocator, OS or collections yet, and only decimal `u64` formatting |
+| `std/` | `[PARTIAL]` | `std/core` (`math`, `mem`, `bytes`, `fmt`) is the freestanding slice; no allocator, OS or collections yet. `fmt` covers `u64` decimal, lowercase hex, and signed `i64` decimal (new helpers added on `arena/4ab7b682-kyn`, pending Zig/Clang execution) |
 | `runtime/` | `[MISSING]` | only a README describing intent; the language has no hidden runtime |
 
 ## 4. Firmware, drivers, HAL/BSP, SDK, RTOS

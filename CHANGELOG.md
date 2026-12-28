@@ -37,10 +37,15 @@ promised between alpha releases.
   (`copy`, `fill`, `equal` over byte slices). No allocation, no global state, no
   OS call. Built for `x86_64`, `aarch64` and `riscv64` freestanding; the only
   undefined globals allowed are `memset`, `memcpy`, `memmove` and `memcmp`.
-- **`std/core/bytes.kyn`**: `starts_with`, `ends_with` and `find_byte` over byte
-  slices, with no allocation and no trap.
-- **`std/core/fmt.kyn`**: `format_u64` writes a `u64` in decimal into a
-  caller-supplied buffer. It writes nothing unless the whole result fits.
+- **`std/core/bytes.kyn`**: `starts_with`, `ends_with`, `find_byte`,
+  `find_last_byte`, `count_byte` and `contains_byte` over byte slices, with no
+  allocation and no trap.
+- **`std/core/fmt.kyn`**: `format_u64`, `format_hex_u64` (lowercase, no `0x`
+  prefix), `format_i64` (safe for `i64` min via `u64` magnitude),
+  `decimal_digits` and `hex_digits` into a caller-supplied buffer. They write
+  nothing unless the whole result fits.
+- **`std/core/math.kyn`**: added `clamp_usize` and `is_aligned`.
+- **`std/core/mem.kyn`**: added `zero` and `is_zero`.
 
 ### Fixed
 
