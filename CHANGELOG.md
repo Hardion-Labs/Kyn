@@ -38,14 +38,17 @@ promised between alpha releases.
   OS call. Built for `x86_64`, `aarch64` and `riscv64` freestanding; the only
   undefined globals allowed are `memset`, `memcpy`, `memmove` and `memcmp`.
 - **`std/core/bytes.kyn`**: `starts_with`, `ends_with`, `find_byte`,
-  `find_last_byte`, `count_byte`, `contains_byte` and `find_bytes` over byte
-  slices, with no allocation and no trap.
+  `find_last_byte`, `count_byte`, `contains_byte`, `find_bytes`,
+  `contains_bytes`, `trim_left_byte`, `trim_right_byte` and `trim_byte` over
+  byte slices, with no allocation and no trap.
 - **`std/core/fmt.kyn`**: `format_u64`, `format_hex_u64` (lowercase, no `0x`
   prefix), `format_bin_u64` (no `0b` prefix), `format_i64` (safe for `i64` min
-  via `u64` magnitude), `decimal_digits`, `hex_digits` and `bin_digits` into a
-  caller-supplied buffer. They write nothing unless the whole result fits.
-- **`std/core/math.kyn`**: added `clamp_usize` and `is_aligned`.
-- **`std/core/mem.kyn`**: added `zero` and `is_zero`.
+  via `u64` magnitude), `format_bool`, `decimal_digits`, `hex_digits` and
+  `bin_digits` into a caller-supplied buffer. They write nothing unless the
+  whole result fits.
+- **`std/core/math.kyn`**: added `clamp_usize`, `is_aligned`, `align_down`,
+  `saturating_add_usize` and `saturating_sub_usize`.
+- **`std/core/mem.kyn`**: added `zero`, `is_zero` and `compare`.
 
 ### Fixed
 

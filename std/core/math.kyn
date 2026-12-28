@@ -62,3 +62,32 @@ fn is_aligned(value: usize, alignment: usize) bool {
     }
     return (value & (alignment - 1)) == 0;
 }
+
+// Rounds `value` down to a multiple of `alignment`.
+// Returns false, and leaves `*out` untouched, when `alignment` is not a power
+// of two. Never traps.
+fn align_down(value: usize, alignment: usize, out: *usize) bool {
+    if (!is_power_of_two(alignment)) {
+        return false;
+    }
+    *out = value & ~(alignment - 1);
+    return true;
+}
+
+// Adds two `usize` values, clamping at the maximum `usize` on overflow.
+// Never traps.
+fn saturating_add_usize(a: usize, b: usize) usize {
+    let max: usize = ~(0 as usize);
+    if (a > max - b) {
+        return max;
+    }
+    return a + b;
+}
+
+// Subtracts `b` from `a`, clamping at 0 on underflow. Never traps.
+fn saturating_sub_usize(a: usize, b: usize) usize {
+    if (b >= a) {
+        return 0;
+    }
+    return a - b;
+}

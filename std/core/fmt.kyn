@@ -124,3 +124,30 @@ fn format_bin_u64(buf: []u8, value: u64, written: *usize) bool {
     *written = count;
     return true;
 }
+
+// Writes "true" or "false" into the front of `buf` and sets `*written` to the
+// number of bytes used (4 or 5). Returns false, writing neither the buffer nor
+// `*written`, when `buf` is too short.
+fn format_bool(buf: []u8, value: bool, written: *usize) bool {
+    if (value) {
+        if (buf.len < 4) {
+            return false;
+        }
+        buf[0] = 116;
+        buf[1] = 114;
+        buf[2] = 117;
+        buf[3] = 101;
+        *written = 4;
+        return true;
+    }
+    if (buf.len < 5) {
+        return false;
+    }
+    buf[0] = 102;
+    buf[1] = 97;
+    buf[2] = 108;
+    buf[3] = 115;
+    buf[4] = 101;
+    *written = 5;
+    return true;
+}

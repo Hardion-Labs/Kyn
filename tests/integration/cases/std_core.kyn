@@ -60,5 +60,30 @@ fn main() i32 {
     mem.zero(target[..]);
     if (!mem.is_zero(target[..])) { return 27; }
     if (!mem.is_zero(target[..0])) { return 28; }
+
+    // compare: equal, less, greater, and prefix ordering.
+    var ca: [3]u8 = [1, 2, 3];
+    var cb: [3]u8 = [1, 2, 4];
+    if (mem.compare(ca[..], ca[..]) != 0) { return 29; }
+    if (mem.compare(ca[..], cb[..]) != -1) { return 30; }
+    if (mem.compare(cb[..], ca[..]) != 1) { return 31; }
+    if (mem.compare(ca[..2], ca[..]) != -1) { return 32; }
+    if (mem.compare(ca[..], ca[..2]) != 1) { return 33; }
+    if (mem.compare(ca[..0], cb[..0]) != 0) { return 34; }
+
+    // align_down: rounds down and rejects non-power-of-two alignments.
+    var dout: usize = 77;
+    if (!math.align_down(13, 4, &dout) || dout != 12) { return 35; }
+    if (!math.align_down(8, 4, &dout) || dout != 8) { return 36; }
+    if (math.align_down(13, 3, &dout) || dout != 8) { return 37; }
+    if (math.align_down(13, 0, &dout) || dout != 8) { return 38; }
+
+    // saturating_add_usize / saturating_sub_usize.
+    if (math.saturating_add_usize(3, 5) != 8) { return 39; }
+    if (math.saturating_add_usize(top, 1) != top) { return 40; }
+    if (math.saturating_add_usize(top - 2, 10) != top) { return 41; }
+    if (math.saturating_sub_usize(10, 3) != 7) { return 42; }
+    if (math.saturating_sub_usize(3, 10) != 0) { return 43; }
+    if (math.saturating_sub_usize(0, 1) != 0) { return 44; }
     return 0;
 }

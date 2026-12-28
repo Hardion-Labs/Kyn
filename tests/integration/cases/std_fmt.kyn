@@ -76,5 +76,18 @@ fn main() i32 {
     if (!fmt.format_bin_u64(bsmall[..], 5, &buntouched) || buntouched != 3) { return 36; }
     var bin5: [3]u8 = [49, 48, 49];
     if (!mem.equal(bsmall[..3], bin5[..])) { return 37; }
+
+    // Boolean formatting: true, false, and too-small buffers.
+    if (!fmt.format_bool(buf[..], true, &written) || written != 4) { return 38; }
+    var t_bytes: [4]u8 = [116, 114, 117, 101];
+    if (!mem.equal(buf[..4], t_bytes[..])) { return 39; }
+    if (!fmt.format_bool(buf[..], false, &written) || written != 5) { return 40; }
+    var f_bytes: [5]u8 = [102, 97, 108, 115, 101];
+    if (!mem.equal(buf[..5], f_bytes[..])) { return 41; }
+    var bool_small: [4]u8 = [88, 88, 88, 88];
+    var bool_untouched: usize = 99;
+    if (fmt.format_bool(bool_small[..3], true, &bool_untouched) || bool_untouched != 99) { return 42; }
+    if (fmt.format_bool(bool_small[..], false, &bool_untouched) || bool_untouched != 99) { return 43; }
+    if (bool_small[0] != 88 || bool_small[3] != 88) { return 44; }
     return 0;
 }
