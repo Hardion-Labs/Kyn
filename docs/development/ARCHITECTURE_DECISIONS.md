@@ -207,10 +207,10 @@ Consequences accepted with it:
 - The entry must be defined by the program. The linker only warns when a named
   entry is missing and still writes a binary, so `kync` checks the emitted IR for
   a `define` of the entry and refuses otherwise (exit 2).
-- `--entry` and `--link-script` are single-valued because the shared option
-  parser keeps the last value of a repeated option, and that behaviour is
-  documented in `cli.zig`. Repeated link inputs need that parser to change first,
-  which is a separate increment.
+- `--entry` and `--link-script` remain single-valued: an ordinary repeated
+  option keeps its last value. Repeatable link inputs are opt-in through
+  `Spec.repeatable` and are covered by AD-16 rather than changing these two
+  options' meaning.
 - Divergence is a property of the loop, not an annotation. A `while (true)` or
   `for (;;)` with no `break` that leaves it ends a function without `return`.
   This is the one piece of `noreturn` the language has, and no `noreturn` type
@@ -233,3 +233,30 @@ Consequences accepted with it:
 - C's `_Noreturn` and Zig's `noreturn` are both spellings of a
   declaration-level promise; Kyn takes the declaration-level meaning and
   keeps the type system out of it.
+
+## AD-16 — Link inputs are ordered and the linker driver is explicit
+
+The shared option parser keeps its simple default: an ordinary repeated value
+option keeps the last value. A spec can opt into `repeatable = true`, which
+collects every value in argv order and exposes them through `Parsed.valuesFor`.
+A repeatable flag is rejected as a caller-table error. This is deliberately
+opt-in so existing single-valued options do not change meaning.
+
+`kync build` and `kync run` assemble with `--cc` and then link in a separate
+invocation. `--lib` values are passed verbatim after the module's own object,
+in argv order; they can name objects or archives, or supply `-L`/`-l` flags.
+There is no implicit library discovery, allocation, or runtime. `--linker`
+selects the link driver and defaults to `--cc`.
+
+With the default driver, an explicit `--target` is forwarded to the link step
+so a cross driver can select its libraries and sysroot. With an explicit
+`--linker`, the driver owns target selection and `kync` does not forward
+Clang's `-target`. The alternative of forwarding it to every driver was
+rejected after GCC rejected that option; `-fuse-ld` was also rejected as a
+mechanism because Zig 0.17.1's `zig cc` ignores it. A suitable cross driver
+and sysroot are still required, and no cross-link or hardware claim follows
+from this option alone.
+
+`--entry` and `--link-script` stay single-valued. Freestanding support in
+`kyn-build`, PIC/PIE, code-model control, and CPU feature flags remain separate
+work.

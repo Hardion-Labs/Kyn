@@ -444,8 +444,19 @@ kync emit-obj  file.kyn -o file.o --profile safe --cc clang
 kync build     file.kyn -o program --profile safe --cc clang
 ```
 
-`clang` assembles the IR and links the result. Kyn itself does not implement a
-linker or an object format.
+By default, `--cc` assembles the IR and links the result. For `build` and
+`run`, `kync` assembles to a temporary object and then invokes the linker
+separately. `--linker <driver>` selects that linker and defaults to `--cc`;
+`--cc` remains the assembler. Kyn itself does not implement a linker or an
+object format.
+
+`--lib <input>` is repeatable. Each value is passed verbatim to the linker
+after the module's own object, in argv order: an object or archive path, or a
+linker search flag such as `-Lvendor/lib` or `-lm`. For example:
+
+```sh
+kync build main.kyn --lib helper.o --lib -Lvendor/lib --lib -lm -o program
+```
 
 When combining Kyn with C, link all objects together:
 
@@ -544,8 +555,9 @@ has not been verified.
 
 Being in the matrix says **only** that the compiler's layout model can be
 trusted for that target. It does not say the object can be linked into a
-program (there is no cross sysroot or linker) or executed (no emulator is
-available here). The C aggregate ABI classifier remains `x86_64` Linux System V
+program (there is no cross sysroot or automatically configured cross linker)
+or executed (no emulator is available here). The C aggregate ABI classifier
+remains `x86_64` Linux System V
 only, so every other target still rejects an aggregate across the C boundary
 (`E0473`).
 
@@ -559,14 +571,17 @@ actually selects the machine code. One IR therefore compiles to `ELF64`
 `x86-64` or `ELF64` `AArch64` objects depending only on that flag, which the
 integration suite verifies by reading `e_machine` from the produced object.
 
-The target is resolved once, validated, and then carried explicitly to the two
+The target is resolved once, validated, and then carried explicitly to the
 consumers that need it:
 
 - the type checker, which decides whether an aggregate has a C ABI at all
   (see §1) — there is deliberately no code path that consults the *build*
   target, because two sources of truth would let a cross-compilation lower the
   host convention silently;
-- the external assembler, through `-target`.
+- the external assembler, through `-target`;
+- the default link driver, when `--target` was explicitly supplied and no
+  `--linker` override is present. An explicit linker owns its target selection
+  instead, as described in §8.3.
 
 `run` with a cross target produces an object for another machine and is not
 executable locally; `--target` therefore mainly matters for `emit-obj` and
@@ -596,13 +611,23 @@ no start code:
   write a binary with no start address;
 - `main` is not required. A freestanding program may define `main` or not.
 
-Options, all for `build` and `run` only:
+The executable-link options below are for `build` and `run` only; `--target`
+also applies to `emit-obj`:
 
 | Option | Meaning | Refused when |
 | --- | --- | --- |
 | `--target x86_64-unknown-none` | the LLVM bare-metal spelling of `x86_64-freestanding` | never; it is rewritten to Zig's spelling |
 | `--entry <symbol>` | entry symbol of the executable | the target is hosted (exit 2), the text is not an identifier (exit 2), the program does not define it as a function (exit 2) |
 | `--link-script <file>` | linker script, passed as `-T` | the file cannot be read (linker failure, exit 3) |
+| `--lib <input>` | repeatable extra object, archive, or verbatim `-L`/`-l` input, in argv order | outside `build`/`run`, or without a value (exit 2) |
+| `--linker <driver>` | link driver; defaults to `--cc` | outside `build`/`run`, or without a value (exit 2) |
+
+With the default link driver, an explicit `--target` is also forwarded to the
+link step for cross-driver library and sysroot selection. With an explicit
+`--linker`, that driver owns target selection and `kync` does not forward
+Clang's `-target`; the assembler still receives it. Thus a driver such as GCC
+can be used without receiving an option it does not understand. Cross-linking
+still requires a suitable driver and sysroot; this option does not provide one.
 
 `--freestanding` and `--no-runtime` are not options. The freestanding target
 already selects both behaviours, so a second flag would only restate it.

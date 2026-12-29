@@ -1200,3 +1200,43 @@ not run.
   not as a fix.
 - **Toolchain note:** Zig 0.17.1 at `/tmp/zigenv/lib/python3.11/site-packages/ziglang/zig`
   (the `/tmp/zigenv/bin` directory has no compiler).
+
+## 2026-12-28 — Repeatable link inputs and linker selection (Phase 1, item 1)
+
+- **Parser:** `compiler/cli.zig` now has opt-in `Spec.repeatable` support.
+  Ordinary value options keep the last value; repeatable specs collect every
+  value in argv order through `Parsed.valuesFor`. A repeatable flag is refused
+  as an invalid caller table. Four parser tests cover ordering, the first-value
+  compatibility read, absent/unknown ids, and the invalid spec.
+- **Driver:** `kync build` and `kync run` assemble to a temporary object and
+  link in a separate invocation. `--lib` is repeatable and passes objects,
+  archives, or verbatim `-L`/`-l` inputs after the module object in argv order.
+  `--linker` selects the link driver and defaults to `--cc`; `--cc` remains the
+  assembler. Link-time-only options are rejected for other commands with exit 2.
+- **Target rule (AD-16):** the assembler always receives `-target`. With the
+  default link driver, an explicit `--target` is also forwarded for cross
+  library/sysroot selection. An explicit `--linker` owns target selection and
+  does not receive Clang's `-target`; this fixes the reproduced GCC failure
+  without pretending to provide a cross sysroot.
+- **Tests:** real C inputs are linked and called through Kyn, including a
+  `-L`/`-l` archive case. A recording wrapper proves that an explicit linker is
+  selected and rejects any received `-target`; the same test performs a real
+  freestanding link. CLI checks cover missing values and use outside
+  `build`/`run`.
+- **Measured GCC regression:** `kync build
+  tests/integration/freestanding/start_trap.kyn --cc /tmp/zigcc --linker gcc
+  --target x86_64-freestanding` built successfully; the resulting program died
+  with the expected bounds-trap status 132 when executed.
+- **Gates:** `zig fmt --check build.zig compiler build-system tools` clean;
+  `zig build` and `zig build -Doptimize=ReleaseSafe` succeeded; `zig build test`
+  and `zig build test -Doptimize=ReleaseSafe` exited 0 (direct compiler tests
+  218/218 and tool tests 50/50); integration **441/0** with the default
+  toolchain and **441/0** through
+  `zig build integration -Doptimize=ReleaseSafe`. Diagnostic documentation
+  covers 187 codes, documentation links cover 37 Markdown files, and version
+  metadata is consistent at `0.1.0-alpha.6`.
+- **Documentation:** `docs/abi.md` §5/§8.3, `docs/build-system.md` §1, AD-14
+  and AD-16, the implementation queue/status, and the unreleased changelog now
+  describe the implemented surface. Freestanding `kyn-build` support, a cross
+  sysroot, PIC/PIE/code-model controls, CPU features, and QEMU execution remain
+  open.
