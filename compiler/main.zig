@@ -43,13 +43,15 @@ const usage_text =
     \\Options:
     \\  -o <path>          Output path
     \\  --profile <name>   debug | safe | release | fast (default: safe)
-    \\  --cc <path>        C compiler used for assembly/linking (default: clang)
+    \\  --cc <path>        C compiler used to assemble the module (default: clang)
     \\  --target <triple>  Code-generation target, e.g. x86_64-linux-gnu (default: native).
     \\                     Only confirmed 64-bit little-endian targets are accepted.
     \\                     Only x86_64 Linux lowers aggregate C ABI boundaries.
     \\  --keep-ir          Keep the generated .ll file
     \\  --entry <symbol>   Entry symbol of a freestanding executable (default: _start)
     \\  --link-script <f>  Linker script for an executable, passed to the linker with -T
+    \\  --lib <input>      Extra link input: object, archive or -l/-L flag; repeatable
+    \\  --linker <path>    Linker driver for build/run (default: the --cc value)
     \\  --                 Pass the remaining arguments to the program (run)
     \\  -h, --help         Show this help
     \\  --version          Show compiler version
@@ -68,6 +70,11 @@ const Options = struct {
     entry: ?[]const u8 = null,
     /// Linker script passed to the linker with `-T`.
     link_script: ?[]const u8 = null,
+    /// Extra link inputs in argv order: object files, archives, or `-l`/`-L`
+    /// flags, passed verbatim to the linker after the module's own object.
+    libs: []const []const u8 = &.{},
+    /// Linker driver for `build`/`run`; defaults to `cc`.
+    linker: ?[]const u8 = null,
     program_args: []const []const u8 = &.{},
 };
 
@@ -198,8 +205,8 @@ pub fn main(init: std.process.Init) !u8 {
     // symbol only for a freestanding one: a hosted program starts at `main`
     // through the C runtime, and overriding that start code is not this flag.
     const links_executable = opts.command == .build or opts.command == .run;
-    if ((opts.entry != null or opts.link_script != null) and !links_executable) {
-        try writeError(io, "kyn: --entry and --link-script apply to build and run only\n");
+    if ((opts.entry != null or opts.link_script != null or opts.linker != null or opts.libs.len > 0) and !links_executable) {
+        try writeError(io, "kyn: --entry, --link-script, --lib and --linker apply to build and run only\n");
         return 2;
     }
     if (opts.entry != null and target.osTag() != .freestanding) {
@@ -269,50 +276,72 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
 
-    var clang_args: std.ArrayList([]const u8) = .empty;
-    try clang_args.append(arena, ll_target);
     // The module carries no triple or datalayout: the assembler overrides both
-    // from its own `-target`, so this flag is what actually selects the
-    // machine code. It is passed for every command, including the native one,
-    // so the code path is identical whatever the target is.
-    try clang_args.appendSlice(arena, &.{ "-target", target.triple });
-    switch (opts.command) {
-        .emit_obj => {
-            const obj_path = opts.output orelse try std.fmt.allocPrint(arena, "{s}.o", .{stem});
-            try clang_args.appendSlice(arena, &.{ "-c", "-o", obj_path });
-            try clang_args.appendSlice(arena, opts.profile.optimizationFlags());
-            try clang_args.append(arena, "-fno-strict-aliasing");
-            const tool = try driver.runTool(arena, io, opts.cc, clang_args.items);
-            if (!opts.keep_ir) std.Io.Dir.cwd().deleteFile(io, ll_target) catch {};
-            if (!tool.ok) return 3;
-            try out.print("emitted {s}\n", .{obj_path});
-            try out.flush();
-            return 0;
-        },
-        .build, .run => {
-            // A freestanding executable links with no C runtime and no start
-            // code: the entry symbol is the program's own (`_start` by default).
-            if (target.osTag() == .freestanding) {
-                try clang_args.appendSlice(arena, &.{ "-nostdlib", "-static" });
-                try clang_args.append(arena, try std.fmt.allocPrint(arena, "-Wl,-e,{s}", .{opts.entry orelse "_start"}));
-            }
-            if (opts.link_script) |script| try clang_args.append(arena, try std.fmt.allocPrint(arena, "-Wl,-T,{s}", .{script}));
-            try clang_args.appendSlice(arena, &.{ "-o", exe_path });
-            try clang_args.appendSlice(arena, opts.profile.optimizationFlags());
-            try clang_args.append(arena, "-fno-strict-aliasing");
-            const tool = try driver.runTool(arena, io, opts.cc, clang_args.items);
-            if (!opts.keep_ir) std.Io.Dir.cwd().deleteFile(io, ll_target) catch {};
-            if (!tool.ok) return 3;
-            if (opts.command == .build) {
-                try out.print("built {s}\n", .{exe_path});
-                try out.flush();
-                return 0;
-            }
-            const code = try driver.runProgram(arena, io, exe_path, opts.program_args);
-            return code;
-        },
-        .check, .emit_llvm => unreachable,
+    // from its own `-target`, so this flag is what actually selects the machine
+    // code. It is passed for every assembly, including the native one, so the
+    // code path is identical whatever the target is.
+    var assemble_args: std.ArrayList([]const u8) = .empty;
+    try assemble_args.append(arena, ll_target);
+    try assemble_args.appendSlice(arena, &.{ "-target", target.triple });
+
+    if (opts.command == .emit_obj) {
+        const obj_path = opts.output orelse try std.fmt.allocPrint(arena, "{s}.o", .{stem});
+        try assemble_args.appendSlice(arena, &.{ "-c", "-o", obj_path });
+        try assemble_args.appendSlice(arena, opts.profile.optimizationFlags());
+        try assemble_args.append(arena, "-fno-strict-aliasing");
+        const tool = try driver.runTool(arena, io, opts.cc, assemble_args.items);
+        if (!opts.keep_ir) std.Io.Dir.cwd().deleteFile(io, ll_target) catch {};
+        if (!tool.ok) return 3;
+        try out.print("emitted {s}\n", .{obj_path});
+        try out.flush();
+        return 0;
     }
+
+    // `build` and `run` assemble the module first, then link it in a separate
+    // invocation, so the linker can be chosen independently of the compiler
+    // that assembled it. The intermediate object is removed afterwards, like
+    // the .ll file, and its name cannot collide with `emit-obj`'s output.
+    const object_path = try std.fmt.allocPrint(arena, "{s}.link.o", .{exe_path});
+    try assemble_args.appendSlice(arena, &.{ "-c", "-o", object_path });
+    try assemble_args.appendSlice(arena, opts.profile.optimizationFlags());
+    try assemble_args.append(arena, "-fno-strict-aliasing");
+    const assembled = try driver.runTool(arena, io, opts.cc, assemble_args.items);
+    if (!opts.keep_ir) std.Io.Dir.cwd().deleteFile(io, ll_target) catch {};
+    if (!assembled.ok) {
+        std.Io.Dir.cwd().deleteFile(io, object_path) catch {};
+        return 3;
+    }
+
+    const linker = opts.linker orelse opts.cc;
+    var link_args: std.ArrayList([]const u8) = .empty;
+    // With the default driver, a target named on the command line is repeated
+    // for the link step so a cross driver still selects that target's
+    // libraries and sysroot. An explicit `--linker` is instead responsible for
+    // selecting its own target: GCC, for example, does not accept Clang's
+    // `-target` option. The assembler always receives `-target` above.
+    if (opts.target != null and opts.linker == null) try link_args.appendSlice(arena, &.{ "-target", target.triple });
+    try link_args.appendSlice(arena, &.{ "-o", exe_path, object_path });
+    // Extra inputs follow the module's own object, so a library is scanned
+    // after the object that references it. Their order is the argv order.
+    for (opts.libs) |lib| try link_args.append(arena, lib);
+    // A freestanding executable links with no C runtime and no start code: the
+    // entry symbol is the program's own (`_start` by default).
+    if (target.osTag() == .freestanding) {
+        try link_args.appendSlice(arena, &.{ "-nostdlib", "-static" });
+        try link_args.append(arena, try std.fmt.allocPrint(arena, "-Wl,-e,{s}", .{opts.entry orelse "_start"}));
+    }
+    if (opts.link_script) |script| try link_args.append(arena, try std.fmt.allocPrint(arena, "-Wl,-T,{s}", .{script}));
+    const tool = try driver.runTool(arena, io, linker, link_args.items);
+    std.Io.Dir.cwd().deleteFile(io, object_path) catch {};
+    if (!tool.ok) return 3;
+
+    if (opts.command == .build) {
+        try out.print("built {s}\n", .{exe_path});
+        try out.flush();
+        return 0;
+    }
+    const code = try driver.runProgram(arena, io, exe_path, opts.program_args);
+    return code;
 }
 
 /// Which option a `cli.Spec.id` refers to.
@@ -324,6 +353,8 @@ const Opt = enum(u16) {
     keep_ir,
     entry,
     link_script,
+    lib,
+    linker,
     help,
     version,
 };
@@ -336,6 +367,8 @@ const option_specs = [_]cli.Spec{
     .{ .long = "keep-ir", .arity = .flag, .id = @backingInt(Opt.keep_ir) },
     .{ .long = "entry", .arity = .value, .id = @backingInt(Opt.entry) },
     .{ .long = "link-script", .arity = .value, .id = @backingInt(Opt.link_script) },
+    .{ .long = "lib", .arity = .value, .repeatable = true, .id = @backingInt(Opt.lib) },
+    .{ .long = "linker", .arity = .value, .id = @backingInt(Opt.linker) },
     .{ .short = "h", .long = "help", .arity = .flag, .id = @backingInt(Opt.help) },
     .{ .long = "version", .arity = .flag, .id = @backingInt(Opt.version) },
 };
@@ -378,6 +411,8 @@ fn parseArgs(arena: std.mem.Allocator, args: []const []const u8) !?ParseResult {
     options.keep_ir = parsed.has(@backingInt(Opt.keep_ir));
     if (parsed.value(@backingInt(Opt.entry))) |value| options.entry = value;
     if (parsed.value(@backingInt(Opt.link_script))) |value| options.link_script = value;
+    if (parsed.value(@backingInt(Opt.linker))) |value| options.linker = value;
+    options.libs = parsed.valuesFor(@backingInt(Opt.lib));
     if (parsed.value(@backingInt(Opt.profile))) |value| {
         options.profile = driver.Profile.parse(value) orelse {
             var message: [256]u8 = undefined;

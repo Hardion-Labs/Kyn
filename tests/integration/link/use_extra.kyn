@@ -1,0 +1,9 @@
+// Both C inputs must be linked and called through the C ABI.
+extern fn kyn_extra() i32;
+extern fn kyn_extra_more() i32;
+
+fn main() i32 {
+    if (kyn_extra() != 7) { return 1; }
+    if (kyn_extra_more() != 5) { return 2; }
+    return 0;
+}
