@@ -13,10 +13,16 @@
 //! - `--name=value` and `-ovalue` joined forms (both CLIs spell `-o value`);
 //! - clusterded short flags (`-abc`) and a combined `-h`/`--help` family;
 //! - subcommand routing (`kync` parses its command word itself, before this
-//!   parser sees the rest);
-//! - repeated options (the last value wins, which is what both callers do).
+//!   parser sees the rest).
 //!
-//! Adding any of them is a separate increment with its own fixtures.
+//! Repeating an option is implemented, but opt-in: a `Spec` with
+//! `repeatable = true` collects every occurrence in argv order and reads it
+//! back with `Parsed.valuesFor`, while a plain `.value` option keeps the last
+//! value, which is what the single-valued options rely on. A `.flag` cannot be
+//! repeatable -- its value is its presence -- and a table that marks one is
+//! refused as a caller bug rather than silently ignored.
+//!
+//! Adding anything else above is a separate increment with its own fixtures.
 
 const std = @import("std");
 
@@ -41,6 +47,12 @@ pub const Spec = struct {
     short: ?[]const u8 = null,
     arity: Arity = .flag,
     id: u16,
+    /// When true, every occurrence of this `.value` option is kept in argv
+    /// order and read back with `Parsed.valuesFor`, instead of the last one
+    /// winning. For options that name a set of things (link inputs such as
+    /// `--lib`). Meaningless on a `.flag` -- a flag's value is its presence --
+    /// so the parse refuses a spec that combines them.
+    repeatable: bool = false,
 };
 
 /// What happens at the `--` terminator.
@@ -58,13 +70,19 @@ pub const FailureKind = enum {
     unknown_option,
     missing_value,
     unexpected_positional,
+    /// A spec table error: `repeatable` on a `.flag`. This reports a bug in the
+    /// caller's table, not a mistake in `argv`, but it surfaces through the
+    /// same channel so no caller can silently ignore it.
+    bad_spec,
 };
 
 /// Why a parse failed, and which argument caused it.
 pub const Failure = struct {
     kind: FailureKind,
     /// The offending token, as it appeared in `argv`. For `missing_value` this
-    /// is the option that wanted one, not the (absent) value.
+    /// is the option that wanted one, not the (absent) value. For `bad_spec`
+    /// this is the option's primary spelling, taken from the spec table rather
+    /// than from `argv`.
     argument: []const u8,
     /// The spec the failure refers to, when one matched: a `missing_value` names
     /// the option, an `unknown_option` names nothing.
@@ -77,6 +95,7 @@ pub const Failure = struct {
             .unknown_option => std.fmt.bufPrint(buffer, "unknown option '{s}'", .{self.argument}) catch "unknown option",
             .missing_value => std.fmt.bufPrint(buffer, "option '{s}' needs a value", .{self.argument}) catch "option needs a value",
             .unexpected_positional => std.fmt.bufPrint(buffer, "unexpected argument '{s}'", .{self.argument}) catch "unexpected argument",
+            .bad_spec => std.fmt.bufPrint(buffer, "internal: option '{s}' is repeatable but takes no value", .{self.argument}) catch "internal: bad option spec",
         };
     }
 };
@@ -85,7 +104,13 @@ pub const Failure = struct {
 pub const Parsed = struct {
     specs: []const Spec,
     /// Parallel to `specs`: the value supplied for a `.value` option, or null.
+    /// For a repeated non-repeatable option this is the last value; for a
+    /// repeatable option it is the first one (see `valuesFor` for all).
     values: []const ?[]const u8,
+    /// Parallel to `specs`: every value supplied for a repeatable option, in
+    /// argv order. Empty for an option that did not appear and for a
+    /// non-repeatable one (whose occurrences are governed by `values`).
+    lists: []const []const []const u8,
     /// Parallel to `specs`: whether the option appeared at all. Kept separately
     /// from `values` so a flag and a value option read the same way.
     seen: []const bool,
@@ -110,10 +135,19 @@ pub const Parsed = struct {
     }
 
     /// The value supplied for the option with `id`, or null when it did not
-    /// appear.
+    /// appear. For a repeatable option this is its first value; a caller that
+    /// wants all of them reads `valuesFor`.
     pub fn value(self: Parsed, id: u16) ?[]const u8 {
         const i = self.indexOf(id) orelse return null;
         return self.values[i];
+    }
+
+    /// Every value supplied for the repeatable option with `id`, in argv order.
+    /// Empty when the option did not appear, and also for an id the table does
+    /// not declare -- the same forgiving reading as `has`/`value`.
+    pub fn valuesFor(self: Parsed, id: u16) []const []const u8 {
+        const i = self.indexOf(id) orelse return &.{};
+        return self.lists[i];
     }
 };
 
@@ -139,10 +173,22 @@ pub fn parseWith(
     specs: []const Spec,
     trailing: Trailing,
 ) error{OutOfMemory}!Outcome {
+    // A table that marks a `.flag` repeatable is a caller bug; refusing it here
+    // turns it into the same visible usage failure as everything else rather
+    // than a silent no-op. The primary spelling names it.
+    for (specs) |spec| {
+        if (spec.repeatable and spec.arity != .value) return .{ .failure = .{
+            .kind = .bad_spec,
+            .argument = spec.long orelse spec.short orelse "?",
+        } };
+    }
+
     const values = try allocator.alloc(?[]const u8, specs.len);
     @memset(values, null);
     const seen = try allocator.alloc(bool, specs.len);
     @memset(seen, false);
+    var lists = try allocator.alloc(std.ArrayList([]const u8), specs.len);
+    for (lists) |*list| list.* = .empty;
     var positionals: std.ArrayList([]const u8) = .empty;
     var tail: std.ArrayList([]const u8) = .empty;
 
@@ -176,7 +222,7 @@ pub fn parseWith(
                     .spec_id = specs[slot].id,
                 } };
                 i += 1;
-                values[slot] = argv[i];
+                try recordValue(allocator, &values[slot], &lists[slot], specs[slot].repeatable, argv[i]);
             }
             continue;
         }
@@ -194,7 +240,7 @@ pub fn parseWith(
                     .spec_id = specs[slot].id,
                 } };
                 i += 1;
-                values[slot] = argv[i];
+                try recordValue(allocator, &values[slot], &lists[slot], specs[slot].repeatable, argv[i]);
             }
             continue;
         }
@@ -211,13 +257,49 @@ pub fn parseWith(
         try positionals.append(allocator, arg);
     }
 
+    const list_slices = try allocator.alloc([]const []const u8, specs.len);
+    for (lists, list_slices, 0..) |*list, *slice, index| {
+        if (specs[index].repeatable) {
+            slice.* = try list.toOwnedSlice(allocator);
+        } else {
+            // A non-repeatable slot never appends, so there is nothing to
+            // deinit; doing it unconditionally keeps the cleanup honest if the
+            // rule ever changes.
+            list.deinit(allocator);
+            slice.* = &.{};
+        }
+    }
+    allocator.free(lists);
+
     return .{ .parsed = .{
         .specs = specs,
         .values = values,
+        .lists = list_slices,
         .seen = seen,
         .positionals = try positionals.toOwnedSlice(allocator),
         .trailing = try tail.toOwnedSlice(allocator),
     } };
+}
+
+/// Stores one occurrence of a value option. A repeatable option appends to its
+/// list and keeps `single` at the first value (so `value()` stays meaningful);
+/// a non-repeatable one overwrites, which is the last-value-wins rule the
+/// single-valued options rely on.
+fn recordValue(
+    allocator: std.mem.Allocator,
+    single: *?[]const u8,
+    list: *std.ArrayList([]const u8),
+    repeatable: bool,
+    value: []const u8,
+) !void {
+    if (repeatable) {
+        try list.append(allocator, value);
+        // `value()` stays meaningful for a repeatable option: it reports the
+        // first occurrence, and `valuesFor()` reports all of them.
+        if (single.* == null) single.* = value;
+        return;
+    }
+    single.* = value;
 }
 
 /// `--name`. A bare `--` is the terminator and is handled before this.
@@ -265,6 +347,19 @@ const test_specs = [_]Spec{
     .{ .short = "o", .arity = .value, .id = @backingInt(TestOpt.output) },
     .{ .long = "profile", .arity = .value, .id = @backingInt(TestOpt.profile) },
     .{ .long = "verbose", .arity = .flag, .id = @backingInt(TestOpt.verbose) },
+};
+
+/// A second table exercises `Spec.repeatable` without changing the semantics
+/// the other tests pin: `--lib` collects every occurrence, `--verbose` stays a
+/// plain flag.
+const RepeatOpt = enum(u16) {
+    lib,
+    verbose,
+};
+
+const repeat_specs = [_]Spec{
+    .{ .long = "lib", .arity = .value, .repeatable = true, .id = @backingInt(RepeatOpt.lib) },
+    .{ .long = "verbose", .arity = .flag, .id = @backingInt(RepeatOpt.verbose) },
 };
 
 fn expectParsed(outcome: Outcome) !Parsed {
@@ -381,6 +476,63 @@ test "a repeated option keeps the last value" {
     const argv = [_][]const u8{ "prog", "--profile", "debug", "--profile", "fast" };
     const parsed = try expectParsed(try parseWith(a, &argv, &test_specs, .reject));
     try testing.expectEqualStrings("fast", parsed.value(@backingInt(TestOpt.profile)).?);
+}
+
+test "a repeatable option collects every value in argv order" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const argv = [_][]const u8{ "prog", "--lib", "a.o", "--verbose", "--lib", "b.a", "--lib", "c.o" };
+    const parsed = try expectParsed(try parseWith(a, &argv, &repeat_specs, .reject));
+
+    const libs = parsed.valuesFor(@backingInt(RepeatOpt.lib));
+    try testing.expectEqual(@as(usize, 3), libs.len);
+    try testing.expectEqualStrings("a.o", libs[0]);
+    try testing.expectEqualStrings("b.a", libs[1]);
+    try testing.expectEqualStrings("c.o", libs[2]);
+    try testing.expect(parsed.has(@backingInt(RepeatOpt.verbose)));
+    // The position of the option in argv does not reorder the values.
+    try testing.expectEqual(@as(usize, 0), parsed.positionals.len);
+}
+
+test "value() reads the first occurrence of a repeatable option" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const argv = [_][]const u8{ "prog", "--lib", "first.o", "--lib", "second.o" };
+    const parsed = try expectParsed(try parseWith(a, &argv, &repeat_specs, .reject));
+    try testing.expectEqualStrings("first.o", parsed.value(@backingInt(RepeatOpt.lib)).?);
+}
+
+test "a repeatable option that does not appear reads as empty, and so does an unknown id" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const argv = [_][]const u8{"prog"};
+    const parsed = try expectParsed(try parseWith(a, &argv, &repeat_specs, .reject));
+    try testing.expectEqual(@as(usize, 0), parsed.valuesFor(@backingInt(RepeatOpt.lib)).len);
+    try testing.expectEqual(@as(usize, 0), parsed.valuesFor(999).len);
+    try testing.expectEqual(@as(?[]const u8, null), parsed.value(@backingInt(RepeatOpt.lib)));
+}
+
+test "a repeatable flag is a caller bug and is refused" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const bad_specs = [_]Spec{.{ .long = "lib", .arity = .flag, .repeatable = true, .id = 1 }};
+    const argv = [_][]const u8{ "prog", "--lib" };
+    try expectFailure(try parseWith(a, &argv, &bad_specs, .reject), .bad_spec, "lib");
+
+    var buf: [128]u8 = undefined;
+    const f: Failure = .{ .kind = .bad_spec, .argument = "lib" };
+    try testing.expectEqualStrings(
+        "internal: option 'lib' is repeatable but takes no value",
+        f.message(&buf),
+    );
 }
 
 test "positionals are collected in order" {
