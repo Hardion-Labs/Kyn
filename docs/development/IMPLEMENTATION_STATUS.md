@@ -4,10 +4,9 @@ Reconciled against the source tree, the test suites and `git log` on
 2026-12-11 (branch `arena/0376a18d-kyn`, base `e6a5787`). Audited again on
 2026-12-17 (branch `arena/332f8dda-kyn`, base `c900d2c`) — see
 [PROJECT_ARCHITECTURE_AUDIT.md](PROJECT_ARCHITECTURE_AUDIT.md); no status
-below changed, and the doc gates were re-run (36 files link-checked, 181
-diagnostic codes covered). The unit/integration counts in §5 are the last
-recorded execution (2026-12-11); they were not re-run in the audit
-environment, which has no Zig toolchain.
+below changed in that audit. The link-input increment was reconciled again on
+2026-12-28. The unit/integration counts in §5 are the latest recorded
+execution (2026-12-28).
 
 Legend: `[DONE]` implemented and validated · `[PARTIAL]` incomplete ·
 `[MISSING]` absent · `[BLOCKED]` depends on something absent ·
@@ -82,7 +81,7 @@ wins; reconcile immediately. The long-form engineering record stays in
 | Drivers (GPIO, UART, SPI, I2C, PWM) | `[MISSING]` |
 | HAL / BSP | `[MISSING]` |
 | Device definitions, memory maps, linker-script generator | `[MISSING]` |
-| Freestanding x86_64 executables | `[PARTIAL]` — `kync build --target x86_64-unknown-none` links a `_start` with `-nostdlib -static` and runs it on a Linux host (§79); `--entry`, `--link-script`. No intrinsics, volatile/atomics, interrupt ABI, `kyn-build` support, QEMU run |
+| Freestanding x86_64 executables | `[PARTIAL]` — `kync build --target x86_64-unknown-none` links a `_start` with `-nostdlib -static` and runs it on a Linux host (§79); `--entry`, `--link-script`, repeatable `--lib` and `--linker` (AD-16). No intrinsics, interrupt ABI, freestanding `kyn-build` support, QEMU run |
 | Atomic operations with memory orders (`atomic_load`, `atomic_store`, `atomic_exchange`, `atomic_compare_exchange`, `atomic_fetch_*`, `atomic_fence`) | `[IMPLEMENTED]` — integers up to 64 bits and pointers (fetch operations: integers only); orders checked per operation (`E0523`–`E0527`, including the compare-exchange failure rules: load ordering, never stronger than success); LLVM `load atomic`/`store atomic`/`atomicrmw`/`cmpxchg`/`fence`, relaxed fence emits no instruction; x86_64 `seq_cst` store checked as `xchg`, read-modify-write checked as `xchg`/locked instructions in `run.sh`; test-and-set/clear follow from exchange/store; no multi-thread run (language reference §5.12) |
 | `*volatile T` pointers: reads, writes and compound assignment through `*p` | `[IMPLEMENTED]` — qualifier in the type (`E0497` for repeats), volatile `load`/`store` in LLVM IR, `volatile_pointer` case and IR check in `run.sh`; member, element and bitfield access through a volatile pointer are volatile; aggregate assignment lowers as one volatile store of the complete value with no read-back (`volatile_aggregate_assign` case, `run.sh` IR check and a `zig build test` IR test); forming a slice from volatile memory stays rejected (`E0499`, slicing and cast forms) (language reference §5.11) |
 | `noreturn` function attribute (`noreturn fn`, combined with `extern`/`export` in either order) | `[IMPLEMENTED]` — keyword and grammar (either modifier order), `E0541` when the body returns, raises, or may reach its end; a call to a `noreturn` function ends the path it is on, so a function may end on the call with no `return` after it (the end-reachability analysis treats it as diverging, which also satisfies `E0414`); LLVM `noreturn` attribute emitted on both `define` and `declare`; positive case `noreturn.kyn` (exits 42) and IR checks in `run.sh` (language reference §3.3) |
@@ -101,10 +100,10 @@ silently claim one. The only machine-code target exercised today is
 | Gate | Current |
 | --- | --- |
 | `zig fmt --check build.zig compiler build-system tools` | clean |
-| `zig build test` | 224/224 (174 compiler + 50 tool tests) |
-| `bash tests/integration/run.sh --no-build` | 371/0 (Debug and ReleaseSafe) |
-| Diagnostic-documentation check | 163 codes |
-| Documentation-link check | 36 Markdown files |
+| `zig build test` | 268/268 (218 compiler + 50 tool tests), Debug; ReleaseSafe build/test exited 0 |
+| `tests/integration/run.sh --no-build` | 441/0 with the default and ReleaseSafe toolchains (local wrapper environment) |
+| Diagnostic-documentation check | 187 codes |
+| Documentation-link check | 37 Markdown files |
 | Version metadata | `0.1.0-alpha.6` consistent |
 | Robustness corpus | 902 inputs, deterministic |
 | Cross-compilation | object generation verified for supported targets by `e_machine`/class; ILP32, big-endian, wasm and unlisted triples are refused; no emulator, so cross objects are inspected, not executed |

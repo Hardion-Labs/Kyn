@@ -52,7 +52,7 @@ to more than one area. Correctness and diagnostics outrank features.
    infallible (`E0513`). 3 sema tests + 2 C↔Kyn round-trip fixtures held at Debug
    and ReleaseSafe + 1 negative fixture.
 3. **A reusable CLI argument parser — done** (§67, `compiler/cli.zig`, shared
-   by both tools, 13 unit tests + 9 integration checks).
+   by both tools, 17 unit tests + command-line and link integration checks).
 4. **ELF symbol/map inspection — done** (§68, `tools/elf.zig` + `kyn-elf`, 11
    unit tests + 10 integration checks, and a size summary that accounts for
    every byte of the file).
@@ -84,12 +84,13 @@ to more than one area. Correctness and diagnostics outrank features.
    design.
 
 9. **Freestanding x86_64 executables — partial** (§79, `abi.md` §8.3). Entry
-   points, no implicit CRT, a linker script and the divergence rule for entry
-   functions are in. Still open, in the order the bare-metal request lists them:
-   repeated link inputs and linker choice, inline assembly, intrinsics,
-   volatile/atomic access, interrupt and naked calling conventions, a kernel run
-   in QEMU. QEMU is not installed in this environment and cannot be installed
-   from the allowed hosts, so that last step is blocked.
+   points, no implicit CRT, a linker script, repeated `--lib` inputs and
+   `--linker` selection are in for `kync` (AD-16). Still open, in the order the
+   bare-metal request lists them: intrinsics, freestanding volatile/atomic
+   integration, interrupt and naked calling conventions, a kernel run in QEMU.
+   `kyn-build` freestanding support remains open too. QEMU is not installed in
+   this environment and cannot be installed from the allowed hosts, so that
+   last step is blocked.
 
 10. **Constant evaluation, `offsetof`, `_Static_assert` — partial** (`CONSTANT_EVALUATION_ROADMAP.md`,
    `constant-expressions.md`). One typed evaluator for every consumer; `const` globals

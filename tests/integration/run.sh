@@ -791,6 +791,14 @@ cli_case "kync unknown option" 2 "unknown option '--nope'" \
     "$KYNC" --nope "$ROOT/tests/integration/cases/hello.kyn"
 cli_case "kync option without a value" 2 "option '--profile' needs a value" \
     "$KYNC" build "$ROOT/tests/integration/cases/hello.kyn" --profile
+cli_case "kync --lib without a value" 2 "option '--lib' needs a value" \
+    "$KYNC" build "$ROOT/tests/integration/cases/hello.kyn" --lib
+cli_case "kync --linker without a value" 2 "option '--linker' needs a value" \
+    "$KYNC" build "$ROOT/tests/integration/cases/hello.kyn" --linker
+cli_case "kync --lib outside build and run" 2 "apply to build and run only" \
+    "$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" --lib extra.o
+cli_case "kync --linker outside build and run" 2 "apply to build and run only" \
+    "$KYNC" emit-obj "$ROOT/tests/integration/cases/hello.kyn" --linker gcc
 cli_case "kync unknown profile" 2 "unknown profile 'turbo'" \
     "$KYNC" check "$ROOT/tests/integration/cases/hello.kyn" --profile turbo
 cli_case "kync second source file" 2 "unexpected argument" \
@@ -1251,10 +1259,99 @@ else
     bad "a missing linker script is a link failure (exit 3)" "exit $status"
 fi
 
+echo "link inputs and linker selection"
+
+# `--lib` is repeatable and its values are link inputs, not source files. Build
+# two real C objects and call both from Kyn: a parser that keeps only the last
+# occurrence would leave one of these references undefined.
+CC=${CC:-clang}
+link_dir="$TMP/link-inputs"
+mkdir -p "$link_dir"
+link_status=0
+"$CC" -c "$ROOT/tests/integration/link/extra.c" -o "$link_dir/extra.o" \
+    >"$TMP/link-extra.out" 2>"$TMP/link-extra.err" || link_status=$?
+if [ "$link_status" -eq 0 ]; then
+    "$CC" -c "$ROOT/tests/integration/link/extra_more.c" -o "$link_dir/extra_more.o" \
+        >"$TMP/link-extra-more.out" 2>"$TMP/link-extra-more.err" || link_status=$?
+fi
+if [ "$link_status" -eq 0 ]; then
+    link_build_status=0
+    "$KYNC" build "$ROOT/tests/integration/link/use_extra.kyn" \
+        --lib "$link_dir/extra.o" --lib "$link_dir/extra_more.o" \
+        -o "$link_dir/use_extra" >"$TMP/link-build.out" 2>"$TMP/link-build.err" || link_build_status=$?
+    link_run_status=125
+    if [ "$link_build_status" -eq 0 ] && [ -x "$link_dir/use_extra" ]; then
+        link_run_status=0
+        "$link_dir/use_extra" >/dev/null 2>&1 || link_run_status=$?
+    fi
+    if [ "$link_build_status" -eq 0 ] && [ "$link_run_status" -eq 0 ]; then
+        ok "repeatable --lib links multiple C inputs"
+    else
+        bad "repeatable --lib links multiple C inputs" \
+            "build=$link_build_status run=$link_run_status $(cat "$TMP/link-build.err")"
+    fi
+else
+    bad "repeatable --lib links multiple C inputs" \
+        "could not compile C inputs: $(cat "$TMP/link-extra.err" "$TMP/link-extra-more.err")"
+fi
+
+# Values are passed verbatim, so the usual linker search flags work too. The
+# archive contains both helpers; `-L` and `-l` must survive the shared parser,
+# including their leading dashes, and be scanned after the Kyn object.
+if [ "$link_status" -eq 0 ]; then
+    ar rcs "$link_dir/libextra.a" "$link_dir/extra.o" "$link_dir/extra_more.o"
+    archive_status=0
+    "$KYNC" build "$ROOT/tests/integration/link/use_extra.kyn" \
+        --lib "-L$link_dir" --lib -lextra \
+        -o "$link_dir/use_archive" >"$TMP/link-archive.out" 2>"$TMP/link-archive.err" || archive_status=$?
+    archive_run_status=125
+    if [ "$archive_status" -eq 0 ] && [ -x "$link_dir/use_archive" ]; then
+        archive_run_status=0
+        "$link_dir/use_archive" >/dev/null 2>&1 || archive_run_status=$?
+    fi
+    if [ "$archive_status" -eq 0 ] && [ "$archive_run_status" -eq 0 ]; then
+        ok "--lib forwards -L and -l link inputs"
+    else
+        bad "--lib forwards -L and -l link inputs" \
+            "build=$archive_status run=$archive_run_status $(cat "$TMP/link-archive.err")"
+    fi
+else
+    bad "--lib forwards -L and -l link inputs" "C inputs were not compiled"
+fi
+
+# An explicit linker is a driver with its own target configuration. In
+# particular GCC does not accept Clang's `-target`; the assembler still gets
+# that flag, but the link step must not. This wrapper fails if it receives the
+# flag, records its argv to prove it was selected, and delegates to the real
+# C driver so the test also performs a real freestanding link.
+cat >"$link_dir/linker" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" >"$LINKER_LOG"
+for arg do
+    if [ "$arg" = "-target" ]; then
+        echo "explicit linker received assembler-only -target" >&2
+        exit 64
+    fi
+done
+exec "$LINKER_REAL_CC" "$@"
+EOF
+chmod +x "$link_dir/linker"
+linker_status=0
+LINKER_REAL_CC="$CC" LINKER_LOG="$link_dir/linker.args" \
+    "$KYNC" build "$ROOT/tests/integration/freestanding/start_trap.kyn" \
+    --target x86_64-freestanding --linker "$link_dir/linker" \
+    -o "$link_dir/start-trap" >"$TMP/linker-build.out" 2>"$TMP/linker-build.err" || linker_status=$?
+if [ "$linker_status" -eq 0 ] && [ -x "$link_dir/start-trap" ] \
+    && [ -s "$link_dir/linker.args" ] && ! grep -qx -- '-target' "$link_dir/linker.args"; then
+    ok "--linker selects a driver without forwarding -target"
+else
+    bad "--linker selects a driver without forwarding -target" \
+        "status=$linker_status args=$(cat "$link_dir/linker.args" 2>/dev/null) $(cat "$TMP/linker-build.err")"
+fi
+
 echo "interop (Kyn + C + Zig)"
 
 fixture_dir="$ROOT/tests/integration/abi"
-CC=${CC:-clang}
 
 interop_dir="$TMP/hybrid"
 mkdir -p "$interop_dir"

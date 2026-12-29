@@ -51,7 +51,11 @@ The rules it implements:
   and `-ovalue` spellings are not accepted, because neither tool ever wrote
   them and accepting them would double the spellings to test;
 - clustered short flags (`-vv`) are not accepted; a lone `-` is not an option;
-- a repeated option keeps its last value;
+- a repeated ordinary option keeps its last value;
+- a `Spec` marked `repeatable = true` instead collects every `.value`
+  occurrence in argv order, and the caller reads them with `valuesFor`;
+  `kync --lib` uses this opt-in form, while `kyn-build` declares no
+  repeatable command-line options;
 - `--` ends option parsing. For `kync run` the tail is captured verbatim as the
   program's argument vector; for `kync`'s other commands and for `kyn-build`
   a tail is rejected as an unexpected argument;

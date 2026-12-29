@@ -30,6 +30,17 @@ promised between alpha releases.
 - **Loops that do not return.** `while (true)` and `for (;;)` with no `break`
   that leaves them end a function without a `return`; before, they gave `E0414`.
 
+### Tooling
+
+- **Repeatable link inputs and linker selection.** `kync build` and `kync run`
+  accept repeatable `--lib <input>` values in argv order, including object or
+  archive paths and verbatim `-L`/`-l` flags. `--linker <driver>` selects the
+  link driver independently of the `--cc` assembler. An explicit linker does
+  not receive Clang's `-target` flag, so a driver such as GCC can link a
+  freestanding x86_64 executable; the driver remains responsible for its own
+  target configuration. The shared option parser now supports opt-in
+  repeatable specs without changing the last-value rule for ordinary options.
+
 ### Standard library
 
 - **`std/core` — the first freestanding slice.** `core/math.kyn` (`min_usize`,
